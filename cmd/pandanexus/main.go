@@ -1,0 +1,132 @@
+// pandanexus 中枢命令行入口。
+// 当前只包含本地验证所需的子命令：strm path / strm write / store migrate。
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+
+	"pandanexus/internal/store"
+	"pandanexus/internal/strm"
+)
+
+const version = "0.0.1-dev"
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		usage()
+		return errors.New("缺少子命令")
+	}
+	switch args[0] {
+	case "version":
+		fmt.Println("pandanexus", version)
+		return nil
+	case "strm":
+		return runStrm(args[1:])
+	case "store":
+		return runStore(args[1:])
+	default:
+		usage()
+		return fmt.Errorf("未知子命令 %q", args[0])
+	}
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `用法:
+  pandanexus version
+  pandanexus strm path  --kind movie|episode --title T [--year Y] [--category C] [--quality Q] [--season S --episode E]
+  pandanexus strm write --root DIR --rel REL --url URL
+  pandanexus store migrate --db FILE
+`)
+}
+
+func runStrm(args []string) error {
+	if len(args) == 0 {
+		return errors.New("strm: 缺少子命令 path|write")
+	}
+	switch args[0] {
+	case "path":
+		fs := flag.NewFlagSet("strm path", flag.ExitOnError)
+		kind := fs.String("kind", "movie", "movie|episode")
+		title := fs.String("title", "", "片名")
+		year := fs.Int("year", 0, "年份")
+		category := fs.String("category", "", "二级分类")
+		quality := fs.String("quality", "", "质量标记如 1080p")
+		season := fs.Int("season", 0, "季")
+		episode := fs.Int("episode", 0, "集")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		var (
+			p   string
+			err error
+		)
+		if *kind == "episode" {
+			p, err = strm.SeriesEpisodeRelPath(*category, *title, *year, *season, *episode, *quality)
+		} else {
+			p, err = strm.MovieRelPath(*category, *title, *year, *quality)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Println(p)
+		return nil
+	case "write":
+		fs := flag.NewFlagSet("strm write", flag.ExitOnError)
+		root := fs.String("root", "", "媒体库根目录")
+		rel := fs.String("rel", "", "相对路径")
+		url := fs.String("url", "", "115 直链 URL")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *root == "" || *rel == "" || *url == "" {
+			return errors.New("strm write: --root/--rel/--url 均必填")
+		}
+		changed, err := strm.WriteAtomic(*root, *rel, *url)
+		if err != nil {
+			return err
+		}
+		if changed {
+			fmt.Println("written:", *rel)
+		} else {
+			fmt.Println("unchanged:", *rel)
+		}
+		return nil
+	default:
+		return fmt.Errorf("strm: 未知子命令 %q", args[0])
+	}
+}
+
+func runStore(args []string) error {
+	if len(args) == 0 {
+		return errors.New("store: 缺少子命令 migrate")
+	}
+	if args[0] != "migrate" {
+		return fmt.Errorf("store: 未知子命令 %q", args[0])
+	}
+	fs := flag.NewFlagSet("store migrate", flag.ExitOnError)
+	db := fs.String("db", "pandanexus.db", "SQLite 文件路径")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	st, err := store.Open(*db)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Migrate(context.Background()); err != nil {
+		return err
+	}
+	fmt.Println("migrated:", *db)
+	return nil
+}

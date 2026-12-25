@@ -1,0 +1,54 @@
+# STRM 方案本地验证计划（v0.1）
+
+| 项 | 内容 |
+|---|---|
+| 日期 | 2026-12-25 |
+| 状态 | **进行中**：阶段 0–1 已完成，阶段 2 待开始 |
+| 相关 | [BR-05 媒体库与播放](br-05-library-playback.md)、[整体架构](architecture.md)、[待办总表](../todo.md) |
+| 边界 | 本阶段只在本机（Mac）跑，**不登盒子、不接 115/夸克真账号**；部署前不碰现网 |
+
+## 0. 为什么要先本地验证
+
+BR-5 定下「直链写入 `.strm` + 双地址单库」的方案，但其中有几条假设只能在有真实 115 直链、真实 Emby 实例时才能成立（V-1 / M-6 / M-7）。本地先把**不依赖外部账号**的部分做扎实，把可替换的边界（取链、渲染、写盘、入库）用接口切开，等真凭据到位只换适配器，不重写主干。
+
+## 1. 阶段划分
+
+| 阶段 | 内容 | 完成判据 | 状态 |
+|---|---|---|---|
+| P0 | 工程骨架：Go 模块、CLI 入口、SQLite schema（`media_item` / `strm_link` / `library_index_task`） | `go test ./...` 通过；`pandanexus store migrate` 建表成功且幂等 | ✅ 完成 |
+| P1 | `.strm` 渲染与原子写入：路径规范、内容规范、幂等判定、失败分类 | 单测覆盖路径/内容/覆盖/越界/哈希/失败分类；CLI `strm path` + `strm write` 冒烟通过 | ✅ 完成 |
+| P2 | 取链与续期主干（假适配器）：`LinkProvider` 接口 + 假 115 取链器、失效判定、续期分支、`library_index_task` 幂等键 | 用假 URL 走完「待识别 → 已整理 → 已刮削 → 已入库」，覆盖 url 不变 / 变 / 失效三种情形 | ⬜ 待做 |
+| P3 | 整理与刮削的桩：命名规范化、分类落目录、NFO 模板（TMDB 数据用本地假数据） | 给定假条目能产出规范路径 + 最小 NFO；未识别进 `未识别/` | ⬜ 待做 |
+| P4 | 真链路小样本（需凭据后才做）：真 115 直链 + 真实 Emby 起播 | V-1 判据：内外网起播、Range 拖动、302 Location 为原始直链、不经中枢 | ⬜ 阻塞在 M-2 / M-6 / M-8 |
+
+## 2. 阶段 0–1 已落地的代码
+
+| 路径 | 作用 |
+|---|---|
+| `go.mod` | 模块名 `pandanexus`，Go 1.27.5，唯一第三方依赖 `modernc.org/sqlite`（纯 Go，无 CGO） |
+| `cmd/pandanexus/main.go` | CLI：`version` / `strm path` / `strm write` / `store migrate` |
+| `internal/strm/strm.go` | 命名规则 `MovieRelPath` / `SeriesEpisodeRelPath`、内容渲染 `Render`、原子写 `WriteAtomic`、哈希 `URLHash`、失败分类 `ClassifyFailure` |
+| `internal/strm/strm_test.go` | 路径/内容/幂等/越界/哈希/失败分类测试 |
+| `internal/store/schema.sql` | 三张表 + 唯一索引（`strm_rel_path`、`p115_file_id`、`strm_link.media_item_id`、`library_index_task.idem_key`） |
+| `internal/store/store.go` | `Open` / `Migrate` / `InsertMediaItem` / `GetMediaItem` / `UpsertStrmLink` / `GetStrmLink` |
+| `internal/store/store_test.go` | 迁移幂等、条目读回、直链同 hash 幂等 / 新 hash 更新、唯一约束 |
+
+已固定的行为（后续不许悄悄改）：
+
+- `.strm` 内容 = 单行原始 URL + `\n`，**不写 CRLF、不加 `#EXTINF`、不加 BOM、不做 URL 改写**。
+- `Render` 拒绝：空、多行、含空白、带 `#EXTINF` 头、`file://`、含 `cookie`/`UID=` 等凭据参数的 URL。
+- `WriteAtomic` 拒绝越界与非法后缀（只接受 `.strm`），先写同目录临时文件再 `rename`；内容未变返回 `changed=false`（幂等）。
+- 失败分类：401/403 → `link_invalid`；404/410 → `resource_deleted`；其余（含 5xx/超时）→ `unknown`，**不自动改条目状态**。
+
+## 3. 阶段 2 的设计约束（下一步就要落）
+
+- 取链器走接口（`LinkProvider.Fetch(ctx, fileID) (url string, expireAt time.Time, err error)`），本地用假实现，真实现等 M-2（115 Cookie 接口清单）。
+- 续期分支用 M-6 的实测结论驱动：直链有 `expire` → 中枢定时续期 + 改写 `.strm`；无 expire → 只在失效时重取。**在 M-6 有结论前，代码里保留两个分支，靠配置切换，不删任一分支。**
+- `library_index_task.idem_key` 幂等键：`<media_item_id>:<组织任务id>`，重复触发只更新同一行。
+- 状态机只允许单向推进（`待识别 → 已识别 → 已整理 → 已刮削 → 已入库`），`已入库` 之后只允许转 `降级` / `失效`，不允许回退到中间态。
+
+## 4. 本地环境事实（记录一次）
+
+- Go 不在 `/usr/local` 也不在 Homebrew（brew 安装超时），装在 `~/.local/go`（go1.27.5 darwin/arm64）。
+- 模块代理必须用 `GOPROXY=https://goproxy.cn,direct`（`proxy.golang.org` 直连超时）。
+- 运行测试：`export PATH="$HOME/.local/go/bin:$PATH" && export GOPROXY=https://goproxy.cn,direct && go test ./...`。
