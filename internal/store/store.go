@@ -99,6 +99,24 @@ FROM media_item WHERE id = ?`, id).Scan(
 	return m, nil
 }
 
+// UpdateMediaItemState 更新条目状态与失效类型（状态机校验在 library 层，不在此处）。
+func (s *Store) UpdateMediaItemState(ctx context.Context, id int64, state, failureKind string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE media_item SET state = ?, failure_kind = ?, updated_at = ? WHERE id = ?`,
+		state, failureKind, nowRFC3339(), id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // Link 是 strm_link 记录（BR-5 §10）。
 type Link struct {
 	MediaItemID int64
@@ -138,8 +156,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		return false, err
 	case oldHash == l.URLHash:
 		_, err = s.db.ExecContext(ctx,
-			`UPDATE strm_link SET last_check_at = ?, check_result = ?, updated_at = ? WHERE media_item_id = ?`,
-			now, l.CheckResult, now, l.MediaItemID)
+			`UPDATE strm_link
+SET last_check_at = ?, check_result = ?, failure_kind = ?, raw_error = ?, expires_at = ?, updated_at = ?
+WHERE media_item_id = ?`,
+			now, l.CheckResult, l.FailureKind, l.RawError, l.ExpiresAt, now, l.MediaItemID)
 		return false, err
 	default:
 		_, err = s.db.ExecContext(ctx, `
@@ -166,6 +186,101 @@ FROM strm_link WHERE media_item_id = ?`, mediaItemID).Scan(
 		return l, err
 	}
 	return l, nil
+}
+
+// UpdateStrmLinkCheck 记录一次直链检测结果（last_check_at / check_result / failure_kind / raw_error）。
+// 只写 strm_link，不改 media_item.state（失效分类不自动改条目状态，状态迁移走 library 显式方法）。
+func (s *Store) UpdateStrmLinkCheck(ctx context.Context, mediaItemID int64, checkResult, failureKind, rawError string) error {
+	res, err := s.db.ExecContext(ctx, `
+UPDATE strm_link
+SET last_check_at = ?, check_result = ?, failure_kind = ?, raw_error = ?, updated_at = ?
+WHERE media_item_id = ?`,
+		nowRFC3339(), checkResult, failureKind, rawError, nowRFC3339(), mediaItemID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// LibraryIndexTask 是 library_index_task 记录（BR-5 §7.2 / §10）。
+type LibraryIndexTask struct {
+	ID             int64
+	MediaItemID    int64
+	OrganizeTaskID int64
+	IdemKey        string
+	State          string // pending | running | done | failed
+	Error          string
+	ElapsedMs      int64
+}
+
+// IndexTaskIdemKey 生成入库任务幂等键：<media_item_id>:<组织任务id>（BR-5 §7.2）。
+func IndexTaskIdemKey(mediaItemID, organizeTaskID int64) string {
+	return fmt.Sprintf("%d:%d", mediaItemID, organizeTaskID)
+}
+
+// UpsertLibraryIndexTask 按 idem_key 幂等写入入库任务：
+// 重复触发只更新同一行（state/error/elapsed_ms/updated_at），不新增行。
+// 返回任务 id 与是否新建（created）。
+func (s *Store) UpsertLibraryIndexTask(ctx context.Context, t LibraryIndexTask) (id int64, created bool, err error) {
+	if t.State == "" {
+		t.State = "pending"
+	}
+	if t.IdemKey == "" {
+		if t.MediaItemID == 0 {
+			return 0, false, errors.New("store: MediaItemID 不能为空")
+		}
+		t.IdemKey = IndexTaskIdemKey(t.MediaItemID, t.OrganizeTaskID)
+	}
+	now := nowRFC3339()
+	var existID int64
+	err = s.db.QueryRowContext(ctx,
+		`SELECT id FROM library_index_task WHERE idem_key = ?`, t.IdemKey).Scan(&existID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		res, err := s.db.ExecContext(ctx, `
+INSERT INTO library_index_task (media_item_id, organize_task_id, idem_key, state, error, elapsed_ms, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			t.MediaItemID, t.OrganizeTaskID, t.IdemKey, t.State, t.Error, t.ElapsedMs, now, now)
+		if err != nil {
+			return 0, false, err
+		}
+		id, err = res.LastInsertId()
+		return id, err == nil, err
+	case err != nil:
+		return 0, false, err
+	default:
+		_, err = s.db.ExecContext(ctx, `
+UPDATE library_index_task SET state = ?, error = ?, elapsed_ms = ?, updated_at = ? WHERE id = ?`,
+			t.State, t.Error, t.ElapsedMs, now, existID)
+		return existID, false, err
+	}
+}
+
+// GetLibraryIndexTaskByIdem 按幂等键读取入库任务；不存在时返回 sql.ErrNoRows。
+func (s *Store) GetLibraryIndexTaskByIdem(ctx context.Context, idemKey string) (LibraryIndexTask, error) {
+	var t LibraryIndexTask
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, media_item_id, organize_task_id, idem_key, state, error, elapsed_ms
+FROM library_index_task WHERE idem_key = ?`, idemKey).Scan(
+		&t.ID, &t.MediaItemID, &t.OrganizeTaskID, &t.IdemKey, &t.State, &t.Error, &t.ElapsedMs)
+	if err != nil {
+		return t, err
+	}
+	return t, nil
+}
+
+// CountLibraryIndexTasks 返回入库任务总行数（测试幂等不新增行 / 演示核对用）。
+func (s *Store) CountLibraryIndexTasks(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM library_index_task`).Scan(&n)
+	return n, err
 }
 
 func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339) }

@@ -1,0 +1,341 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"pandanexus/internal/linkprovider"
+	"pandanexus/internal/store"
+	"pandanexus/internal/strm"
+)
+
+// Config 是 library.Service 的配置。
+// 续期分支配置项为 RenewPolicy（值 expire|on_invalid），CLI 对应 --renew-policy。
+type Config struct {
+	Root        string           // 媒体库根目录：.strm 落盘根（演示/测试用临时目录）
+	RenewPolicy RenewPolicy      // 续期分支：expire | on_invalid（空 = expire）
+	RenewSkew   time.Duration    // 到期前多久开始续期（空 = 10m）
+	Now         func() time.Time // 时钟注入（测试/演示用），nil = time.Now
+}
+
+// Service 是入库与续期主干的领域服务。
+type Service struct {
+	st       *store.Store
+	provider linkprovider.Provider
+	cfg      Config
+}
+
+// NewService 构造服务；provider 为取链适配器（P2 用 linkprovider.FakeProvider）。
+func NewService(st *store.Store, p linkprovider.Provider, cfg Config) (*Service, error) {
+	if st == nil {
+		return nil, errors.New("library: store 不能为空")
+	}
+	if p == nil {
+		return nil, errors.New("library: provider 不能为空")
+	}
+	if cfg.RenewPolicy == "" {
+		cfg.RenewPolicy = RenewExpire
+	}
+	if _, err := ParseRenewPolicy(string(cfg.RenewPolicy)); err != nil {
+		return nil, err
+	}
+	if cfg.RenewSkew <= 0 {
+		cfg.RenewSkew = DefaultRenewSkew
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Service{st: st, provider: p, cfg: cfg}, nil
+}
+
+func (s *Service) now() time.Time { return s.cfg.Now().UTC() }
+
+// IndexResult 是 Index 的返回。
+type IndexResult struct {
+	TaskID      int64
+	IdemKey     string
+	TaskCreated bool
+	Written     bool // .strm 是否发生写入（false = 幂等跳过）
+	URLChanged  bool // strm_link url_hash 是否变化
+	URLHash     string
+	ExpireAt    time.Time
+	State       string
+}
+
+// RenewResult 是 Renew / Refresh 的返回。
+type RenewResult struct {
+	Action      string
+	Written     bool
+	URLChanged  bool
+	URLHash     string
+	ExpireAt    time.Time
+	RenewedAt   string
+	State       string
+	FailureKind string
+}
+
+// Advance 推进条目状态：只允许单向推进（CanTransition），非法回退返回错误且不落库。
+func (s *Service) Advance(ctx context.Context, itemID int64, to string) error {
+	m, err := s.st.GetMediaItem(ctx, itemID)
+	if err != nil {
+		return err
+	}
+	if err := CanTransition(m.State, to); err != nil {
+		return err
+	}
+	fk := m.FailureKind
+	switch to {
+	case StateDegraded:
+		fk = strm.FailureLinkInvalid
+	case StateInvalid:
+		fk = strm.FailureResourceDeleted
+	}
+	return s.st.UpdateMediaItemState(ctx, itemID, to, fk)
+}
+
+// Index 入库主干：取链 → 原子写 .strm（幂等）→ 记录 strm_link → 已刮削→已入库 → 幂等任务行 done。
+// 幂等键 <media_item_id>:<组织任务id>；重复触发只更新同一行。
+// 取链/写盘失败只把任务置 failed 并记录失败种类，不推进条目状态、不写空/半截 .strm。
+func (s *Service) Index(ctx context.Context, itemID, organizeTaskID int64) (IndexResult, error) {
+	m, err := s.st.GetMediaItem(ctx, itemID)
+	if err != nil {
+		return IndexResult{}, err
+	}
+	if m.StrmRelPath == "" {
+		return IndexResult{}, fmt.Errorf("library: 条目 %d 缺少 strm_rel_path", itemID)
+	}
+	start := s.now()
+	idem := store.IndexTaskIdemKey(itemID, organizeTaskID)
+	taskID, created, err := s.st.UpsertLibraryIndexTask(ctx, store.LibraryIndexTask{
+		MediaItemID: itemID, OrganizeTaskID: organizeTaskID, IdemKey: idem, State: "running",
+	})
+	if err != nil {
+		return IndexResult{}, err
+	}
+	res := IndexResult{TaskID: taskID, IdemKey: idem, TaskCreated: created}
+	markFailed := func(cause error) (IndexResult, error) {
+		kind := linkprovider.ClassifyError(cause)
+		_, _, upsertErr := s.st.UpsertLibraryIndexTask(ctx, store.LibraryIndexTask{
+			MediaItemID: itemID, OrganizeTaskID: organizeTaskID, IdemKey: idem, State: "failed",
+			Error: cause.Error(), ElapsedMs: s.now().Sub(start).Milliseconds(),
+		})
+		if upsertErr != nil {
+			return res, upsertErr
+		}
+		// 失败只记录种类，不改条目状态。
+		if _, getErr := s.st.GetStrmLink(ctx, itemID); getErr == nil {
+			_, _ = s.RecordFailure(ctx, itemID, cause)
+		}
+		_ = kind
+		return res, cause
+	}
+
+	u, expireAt, err := s.provider.Fetch(ctx, m.P115FileID)
+	if err != nil {
+		return markFailed(err)
+	}
+	changed, err := strm.WriteAtomic(s.cfg.Root, m.StrmRelPath, u)
+	if err != nil {
+		return markFailed(err)
+	}
+	hash := strm.URLHash(u)
+	linkChanged, err := s.st.UpsertStrmLink(ctx, store.Link{
+		MediaItemID: itemID, FileID: m.P115FileID, URL: u, URLHash: hash,
+		IssuedAt: s.now().Format(time.RFC3339), ExpiresAt: formatExpire(expireAt),
+		CheckResult: "ok",
+	})
+	if err != nil {
+		return markFailed(err)
+	}
+	if m.State != StateIndexed {
+		if err := s.Advance(ctx, itemID, StateIndexed); err != nil {
+			return markFailed(err)
+		}
+	}
+	if _, _, err := s.st.UpsertLibraryIndexTask(ctx, store.LibraryIndexTask{
+		MediaItemID: itemID, OrganizeTaskID: organizeTaskID, IdemKey: idem, State: "done",
+		ElapsedMs: s.now().Sub(start).Milliseconds(),
+	}); err != nil {
+		return res, err
+	}
+	res.Written = changed
+	res.URLChanged = linkChanged
+	res.URLHash = hash
+	res.ExpireAt = expireAt
+	res.State = StateIndexed
+	return res, nil
+}
+
+// Renew 定时续期分支（对应「有 expire 的直链：定时续期 + 改写 .strm」）：
+//   - 仅当配置 RenewPolicy=expire、strm_link.expires_at 非空且 now 到达 expires_at - RenewSkew 时才重取；
+//   - 否则返回 ActionSkipped（无 expire 或策略为 on_invalid → 只在失效时重取，见 Refresh）；
+//   - 重取成功后按 URL 是否变化改写 .strm（幂等）并更新 strm_link（变化时记 renewed_at）；
+//   - 重取失败只记录失败种类（RecordFailure，不改条目状态）。
+func (s *Service) Renew(ctx context.Context, itemID int64) (RenewResult, error) {
+	m, err := s.st.GetMediaItem(ctx, itemID)
+	if err != nil {
+		return RenewResult{}, err
+	}
+	l, err := s.st.GetStrmLink(ctx, itemID)
+	if err != nil {
+		return RenewResult{}, err
+	}
+	res := RenewResult{
+		Action: ActionSkipped, URLHash: l.URLHash, RenewedAt: l.RenewedAt,
+		State: m.State, FailureKind: l.FailureKind,
+	}
+	var expiresAt time.Time
+	if l.ExpiresAt != "" {
+		if t, parseErr := time.Parse(time.RFC3339, l.ExpiresAt); parseErr == nil {
+			expiresAt = t
+		}
+	}
+	if !RenewDue(s.cfg.RenewPolicy, expiresAt, s.now(), s.cfg.RenewSkew) {
+		return res, nil
+	}
+	return s.refetch(ctx, m, l, res)
+}
+
+// Refresh 失效时重取分支（对应「无 expire 的直链：只在失效时重取」）并做失效判定：
+//   - 取链成功 → 改写 .strm（幂等）/更新 strm_link（URL 变化记 renewed_at），清空失败标记；
+//   - 取链失败 → 先用 RecordFailure 只记录失败种类（不改状态），再显式迁移：
+//     link_invalid → 降级；resource_deleted → 失效；unknown → 保持原状态（下轮重试）；
+//   - 任何情况都不自动删除 .strm 文件（BR-5 §4.3）。
+func (s *Service) Refresh(ctx context.Context, itemID int64) (RenewResult, error) {
+	m, err := s.st.GetMediaItem(ctx, itemID)
+	if err != nil {
+		return RenewResult{}, err
+	}
+	l, err := s.st.GetStrmLink(ctx, itemID)
+	if err != nil {
+		return RenewResult{}, err
+	}
+	res := RenewResult{
+		URLHash: l.URLHash, RenewedAt: l.RenewedAt,
+		State: m.State, FailureKind: m.FailureKind,
+	}
+	u, expireAt, ferr := s.provider.Fetch(ctx, m.P115FileID)
+	if ferr != nil {
+		kind, recErr := s.RecordFailure(ctx, itemID, ferr)
+		if recErr != nil {
+			return res, recErr
+		}
+		res.FailureKind = kind
+		if kind == strm.FailureUnknown {
+			// unknown 不算失效：只记录种类，保持原状态。
+			res.Action = ActionFailedUnknown
+			return res, nil
+		}
+		if m.State == StateIndexed {
+			// 显式状态迁移：已入库 → 降级/失效（.strm 保留不动）。
+			if dErr := s.Degrade(ctx, itemID, kind); dErr != nil {
+				return res, dErr
+			}
+			m2, gErr := s.st.GetMediaItem(ctx, itemID)
+			if gErr != nil {
+				return res, gErr
+			}
+			res.State = m2.State
+		}
+		if kind == strm.FailureLinkInvalid {
+			res.Action = ActionDegraded
+		} else {
+			res.Action = ActionInvalidated
+		}
+		return res, nil
+	}
+
+	// 重取成功：复用与续期相同的写盘/落库路径。
+	res, err = s.applyFetched(ctx, m, l, res, u, expireAt)
+	return res, err
+}
+
+// refetch 是 Renew 命中后的重取路径；失败只记录失败种类（不改状态）。
+func (s *Service) refetch(ctx context.Context, m store.MediaItem, l store.Link, res RenewResult) (RenewResult, error) {
+	u, expireAt, err := s.provider.Fetch(ctx, m.P115FileID)
+	if err != nil {
+		kind, recErr := s.RecordFailure(ctx, m.ID, err)
+		if recErr != nil {
+			return res, recErr
+		}
+		res.FailureKind = kind
+		res.Action = ActionFailedUnknown
+		return res, err
+	}
+	return s.applyFetched(ctx, m, l, res, u, expireAt)
+}
+
+// applyFetched 把新取到的直链落盘并更新 strm_link（幂等）。
+func (s *Service) applyFetched(ctx context.Context, m store.MediaItem, l store.Link, res RenewResult, u string, expireAt time.Time) (RenewResult, error) {
+	changed, err := strm.WriteAtomic(s.cfg.Root, m.StrmRelPath, u)
+	if err != nil {
+		return res, err
+	}
+	hash := strm.URLHash(u)
+	linkChanged, err := s.st.UpsertStrmLink(ctx, store.Link{
+		MediaItemID: m.ID, FileID: m.P115FileID, URL: u, URLHash: hash,
+		IssuedAt: s.now().Format(time.RFC3339), ExpiresAt: formatExpire(expireAt),
+		CheckResult: "ok",
+	})
+	if err != nil {
+		return res, err
+	}
+	// 读取最新 renewed_at（URL 变化时 store 写入 renewed_at）。
+	l2, err := s.st.GetStrmLink(ctx, m.ID)
+	if err != nil {
+		return res, err
+	}
+	res.URLHash = hash
+	res.ExpireAt = expireAt
+	res.RenewedAt = l2.RenewedAt
+	res.Written = changed
+	res.URLChanged = linkChanged
+	res.FailureKind = ""
+	if linkChanged || changed {
+		res.Action = ActionRewritten
+	} else {
+		res.Action = ActionUnchanged
+	}
+	_ = l
+	return res, nil
+}
+
+// RecordFailure 只记录失败种类到 strm_link（check_result / failure_kind / raw_error），
+// 不修改 media_item.state（状态迁移只能由 Advance / Degrade 显式发起）。
+func (s *Service) RecordFailure(ctx context.Context, itemID int64, cause error) (string, error) {
+	kind := linkprovider.ClassifyError(cause)
+	raw := ""
+	if cause != nil {
+		raw = cause.Error()
+	}
+	if err := s.st.UpdateStrmLinkCheck(ctx, itemID, kind, kind, raw); err != nil {
+		return kind, err
+	}
+	return kind, nil
+}
+
+// Degrade 显式状态迁移：已入库 → 降级(link_invalid) / 失效(resource_deleted)。
+// unknown 不触发状态迁移（返回错误）；任何情况都不删除 .strm 文件。
+func (s *Service) Degrade(ctx context.Context, itemID int64, failureKind string) error {
+	to := StateForFailure(failureKind)
+	if to == "" {
+		return fmt.Errorf("library: 失效类型 %q 不触发状态迁移（unknown 仅记录，下轮重试）", failureKind)
+	}
+	m, err := s.st.GetMediaItem(ctx, itemID)
+	if err != nil {
+		return err
+	}
+	if err := CanTransition(m.State, to); err != nil {
+		return err
+	}
+	return s.st.UpdateMediaItemState(ctx, itemID, to, failureKind)
+}
+
+func formatExpire(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}

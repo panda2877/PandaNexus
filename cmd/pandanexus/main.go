@@ -1,5 +1,5 @@
 // pandanexus 中枢命令行入口。
-// 当前只包含本地验证所需的子命令：strm path / strm write / store migrate。
+// 当前包含本地验证所需的子命令：strm path / strm write / store migrate / demo run。
 package main
 
 import (
@@ -35,6 +35,8 @@ func run(args []string) error {
 		return runStrm(args[1:])
 	case "store":
 		return runStore(args[1:])
+	case "demo":
+		return runDemo(args[1:])
 	default:
 		usage()
 		return fmt.Errorf("未知子命令 %q", args[0])
@@ -47,6 +49,7 @@ func usage() {
   pandanexus strm path  --kind movie|episode --title T [--year Y] [--category C] [--quality Q] [--season S --episode E]
   pandanexus strm write --root DIR --rel REL --url URL
   pandanexus store migrate --db FILE
+  pandanexus demo run [--db FILE] [--root DIR] [--renew-policy expire|on_invalid]
 `)
 }
 
