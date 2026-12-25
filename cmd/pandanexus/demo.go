@@ -20,9 +20,13 @@ import (
 
 func runDemo(args []string) error {
 	if len(args) == 0 {
-		return errors.New("demo: 缺少子命令 run")
+		return errors.New("demo: 缺少子命令 run|p3")
 	}
-	if args[0] != "run" {
+	switch args[0] {
+	case "p3":
+		return runDemoP3(args[1:])
+	case "run":
+	default:
 		return fmt.Errorf("demo: 未知子命令 %q", args[0])
 	}
 	fs := flag.NewFlagSet("demo run", flag.ExitOnError)

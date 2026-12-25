@@ -66,6 +66,7 @@
 - **已完成**：BR-5 的 `.strm` 落地细化（直链生成归属、续期分支、双地址单库、Emby 配置、衔接与幂等、验收口径见 `docs/tech/br-05-library-playback.md`）
 - **已完成（本地）**：STRM 工程骨架 + `.strm` 渲染/原子写 + SQLite 三表 + P2 取链/续期主干（`docs/tech/strm-local-validation.md`）
 - **已完成（工具）**：V-1 / M-6 探测工具链 `pandanexus probe`（url/strm/emby/serve，含假 CDN 自检）——服务器恢复后照 `docs/tech/strm-verify-runbook.md` 实测
-- **当前路径**：等服务器/盒子恢复，在服务器上做实测验证（P3 命名与 NFO 桩待做）；不阻塞在 U-2/M 系列
+- **已完成（本地）**：P3 整理与刮削桩（命名/分类规则/NFO 模板/未识别/挂起恢复，`pandanexus demo p3` 跑通）
+- **当前路径**：服务器/盒子已恢复响应（Emby :8096 返回 302，本机已在 192.168.1.43）→ 按 `docs/tech/strm-verify-runbook.md` 做 M-6 / V-1 实测并回填 BR-5
 - **进盒子后**：V-1 / V-2 / M-6 / M-7 / M-8 连内网实测并回填 BR-5（尤其 M-6 定续期分支、M-7 核神医助手职责）
 - 其后：U-1（TMDB Key）、U-2（内网采集）、U-6（分类规则口径）

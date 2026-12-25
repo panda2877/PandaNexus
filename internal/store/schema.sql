@@ -57,3 +57,84 @@ CREATE TABLE IF NOT EXISTS library_index_task (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_library_index_task_idem
     ON library_index_task(idem_key);
+
+-- ===== P3 新增（BR-3 整理 / BR-4 刮削）=====
+
+CREATE TABLE IF NOT EXISTS organize_task (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_item_id INTEGER NOT NULL DEFAULT 0,
+    src_path      TEXT    NOT NULL,
+    target_path   TEXT    NOT NULL DEFAULT '',
+    state         TEXT    NOT NULL DEFAULT 'pending', -- pending|parsing|matching|moving|done|unmatched|failed
+    reason        TEXT    NOT NULL DEFAULT '',
+    tmdb_id       INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms    INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT    NOT NULL,
+    updated_at    TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_organize_task_src ON organize_task(src_path);
+CREATE INDEX IF NOT EXISTS idx_organize_task_media_item ON organize_task(media_item_id);
+
+CREATE TABLE IF NOT EXISTS unmatched_item (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_item_id INTEGER NOT NULL DEFAULT 0,
+    src_path      TEXT    NOT NULL,
+    file_name     TEXT    NOT NULL DEFAULT '',
+    parsed_json   TEXT    NOT NULL DEFAULT '',
+    reason        TEXT    NOT NULL DEFAULT '',
+    created_at    TEXT    NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_unmatched_item_src ON unmatched_item(src_path);
+
+CREATE TABLE IF NOT EXISTS metadata_task (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_item_id INTEGER NOT NULL DEFAULT 0,
+    tmdb_id       INTEGER NOT NULL DEFAULT 0,
+    kind          TEXT    NOT NULL DEFAULT '',
+    lang          TEXT    NOT NULL DEFAULT '',
+    state         TEXT    NOT NULL DEFAULT 'pending', -- pending|done|missing|failed|suspended_network
+    reason        TEXT    NOT NULL DEFAULT '',
+    elapsed_ms    INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT    NOT NULL,
+    updated_at    TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_metadata_task_item ON metadata_task(media_item_id);
+
+CREATE TABLE IF NOT EXISTS metadata_locked_field (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_item_id  INTEGER NOT NULL,
+    field          TEXT    NOT NULL,
+    value          TEXT    NOT NULL,
+    source         TEXT    NOT NULL DEFAULT 'manual',
+    original_value TEXT    NOT NULL DEFAULT '',
+    locked_at      TEXT    NOT NULL,
+    created_at     TEXT    NOT NULL,
+    updated_at     TEXT    NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_locked_field_item ON metadata_locked_field(media_item_id, field);
+
+CREATE TABLE IF NOT EXISTS metadata_missing (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_item_id INTEGER NOT NULL,
+    reason        TEXT    NOT NULL DEFAULT '',
+    created_at    TEXT    NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_missing_item_reason ON metadata_missing(media_item_id, reason);
+
+CREATE TABLE IF NOT EXISTS scrape_stat (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_item_id INTEGER NOT NULL,
+    source        TEXT    NOT NULL DEFAULT 'tmdb',
+    endpoint      TEXT    NOT NULL DEFAULT '',
+    lang          TEXT    NOT NULL DEFAULT '',
+    hit           INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms    INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scrape_stat_item ON scrape_stat(media_item_id);

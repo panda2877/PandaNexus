@@ -18,7 +18,7 @@ BR-5 定下「直链写入 `.strm` + 双地址单库」的方案，但其中有�
 | P0 | 工程骨架：Go 模块、CLI 入口、SQLite schema（`media_item` / `strm_link` / `library_index_task`） | `go test ./...` 通过；`pandanexus store migrate` 建表成功且幂等 | ✅ 完成 |
 | P1 | `.strm` 渲染与原子写入：路径规范、内容规范、幂等判定、失败分类 | 单测覆盖路径/内容/覆盖/越界/哈希/失败分类；CLI `strm path` + `strm write` 冒烟通过 | ✅ 完成 |
 | P2 | 取链与续期主干（假适配器）：`linkprovider.Provider` 接口 + 假 115 取链器（桩）、失效判定、续期两分支、状态机、`library_index_task` 幂等键 | 用假 URL 走完「待识别 → 已识别 → 已整理 → 已刮削 → 已入库」，覆盖 url 不变 / 变 / 失效三种情形；`pandanexus demo run` 本地跑通 | ✅ 完成（真 115 取链仍为假适配器桩，接真实现留 P4） |
-| P3 | 整理与刮削的桩：命名规范化、分类落目录、NFO 模板（TMDB 数据用本地假数据） | 给定假条目能产出规范路径 + 最小 NFO；未识别进 `未识别/`。P2 里 `已识别 → 已整理 → 已刮削` 由演示代码显式推进，P3 补自动产出 | ⬜ 待做 |
+| P3 | 整理与刮削的桩：命名规范化、分类落目录、NFO 模板（TMDB 数据用本地假数据） | 给定假条目能产出规范路径 + 最小 NFO；未识别进 `未识别/`。P2 里 `已识别 → 已整理 → 已刮削` 由演示代码显式推进，P3 补自动产出 | ✅ 完成（本地桩：`demo p3` 跑通整理 + NFO/图片落地 + 出网挂起恢复） |
 | P4 | 真链路小样本（需凭据后才做）：真 115 取链适配器（替换 P2 的假适配器桩）+ 真 115 直链 + 真实 Emby 起播 | V-1 判据：内外网起播、Range 拖动、302 Location 为原始直链、不经中枢；M-6 实测后确定 `--renew-policy` 默认分支 | ⬜ 阻塞在 M-2 / M-6 / M-8 |
 | P4a | 探测工具链（`pandanexus probe url|strm|emby` + `internal/fakecdn` 假 CDN）：脱敏 URL 形态、Range 拉流、过期 403、UA/Cookie 对照、Emby 302 链路判定 | `go test ./...` 全过；假 CDN 自检跑通；待服务器恢复后按 [strm-verify-runbook.md](strm-verify-runbook.md) 做真链路实测 | ✅ 工具就绪（本机自测）；⬜ 真环境实测待做 |
 
@@ -33,6 +33,22 @@ BR-5 定下「直链写入 `.strm` + 双地址单库」的方案，但其中有�
 | `internal/store/schema.sql` | 三张表 + 唯一索引（`strm_rel_path`、`p115_file_id`、`strm_link.media_item_id`、`library_index_task.idem_key`） |
 | `internal/store/store.go` | `Open` / `Migrate` / `InsertMediaItem` / `GetMediaItem` / `UpsertStrmLink` / `GetStrmLink` |
 | `internal/store/store_test.go` | 迁移幂等、条目读回、直链同 hash 幂等 / 新 hash 更新、唯一约束 |
+
+### 阶段 P3 已落地的代码（本地桩）
+
+| 路径 | 作用 |
+|---|---|
+| `internal/organize/parse.go` | 文件名解析 `ParseName`：片名/年份/季号/集号/质量/类型（movie/series）；非媒体后缀拒识 |
+| `internal/organize/rules.go` | 分类规则 `RuleSet` / `Condition` / `Classify` / `LoadRules`（JSON 文件可配置）/ `CompareCategories` 规则声明 vs 实际产出对照；缺省 `DefaultRules()` 为示例口径待校准 |
+| `internal/organize/service.go` | `Service.Organize`：`pending→parsing→matching→moving→done/unmatched/failed`；`Mover` 接口 + `LocalMover`；幂等（同源 done 任务 / 目标已存在 → skipped 不覆盖）；未识别进 `未识别/` + `unmatched_item` |
+| `internal/metadata/nfo.go` | `MovieNFO` / `TVShowNFO` / `EpisodeNFO`（合法 XML）；`ApplyLocks` 字段级锁定（title/original_title/overview/year/genres） |
+| `internal/metadata/writer.go` | `WriteDir` 本地原子落地（临时文件+rename，同内容不重写）；电影 movie.nfo/poster.jpg/fanart.jpg；剧集 tvshow.nfo/poster.jpg/fanart.jpg/seasonNN-poster.jpg/SxxEyy.nfo；空标题返回 `ErrEmptyCard` 绝不写空元数据 |
+| `internal/metadata/scraper.go` | `Scraper` 接口 + `FakeScraper`（假 TMDB，可注入 `ErrNetwork`）；`fetchCard` zh-CN 优先、缺字段回退 en-US（`mergeCard` 不覆盖中文已有字段/图片） |
+| `internal/metadata/service.go` | `Service.Scrape` / `Resume`：出网不可达 → 挂起整个队列 + 只告警一次 + 入队，恢复自动续跑；未命中/失败写 `metadata_missing` 且也推进 `已刮削`；`scrape_stat` 记命中与耗时 |
+| `internal/store/p3.go` + schema 追加 | `organize_task` / `unmatched_item` / `metadata_task` / `metadata_locked_field` / `metadata_missing` / `scrape_stat` 及读写方法；`UpdateMediaItemMeta` |
+| `cmd/pandanexus/demo_p3.go` | `pandanexus demo p3 [--db] [--root]`：离线假数据跑通整理（电影/剧集/未识别/幂等/规则对照）+ 刮削落地 + 挂起恢复 |
+
+P3 阶段简化说明：分类规则走 JSON 配置文件（`organize.LoadRules`）或 `DefaultRules()`，未落 `organize_rule` 表（后续需要界面编辑规则时再入库）；真实 TMDB 搜索/图片下载与真 115 同盘 move 仍留 P4。
 
 已固定的行为（后续不许悄悄改）：
 
