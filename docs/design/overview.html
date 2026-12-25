@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PandaNexus · 总览（原型）</title>
+<style>
+  :root { --font-sans: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--font-sans); font-size: 13px; line-height: 1.5;
+         color: var(--foreground); }
+  a { color: var(--info); text-decoration: none; }
+  code { font-family: var(--font-mono); font-size: 12px; background: var(--code-background);
+         padding: 1px 5px; border-radius: 4px; }
+
+  .wrap { display: flex; flex-direction: column; gap: 14px; }
+
+  /* 顶栏 */
+  .top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .brand { font-size: 16px; font-weight: 600; letter-spacing: .5px; }
+  .brand span { color: var(--muted-foreground); font-weight: 400; font-size: 12px; margin-left: 6px; }
+  .grow { flex: 1 1 auto; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+          border-radius: 999px; border: 1px solid var(--border); font-size: 12px;
+          background: var(--card); white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .ok   { color: var(--success); }   .ok   .dot { background: var(--success); }
+  .warn { color: var(--warning); }   .warn .dot { background: var(--warning); }
+  .bad  { color: var(--destructive); } .bad .dot { background: var(--destructive); }
+  .muted { color: var(--muted-foreground); }
+  .pill.ok-bg   { background: var(--success-surface, transparent); border-color: var(--success); }
+  .pill.warn-bg { background: var(--warning-surface, transparent); border-color: var(--warning); }
+  .pill.bad-bg  { background: var(--destructive-surface, transparent); border-color: var(--destructive); }
+
+  /* 导航 */
+  .nav { display: flex; gap: 4px; border-bottom: 1px solid var(--border); }
+  .nav a { padding: 7px 12px; border-radius: 6px 6px 0 0; color: var(--muted-foreground); font-size: 13px; }
+  .nav a.active { color: var(--foreground); background: var(--card); border: 1px solid var(--border);
+                  border-bottom-color: var(--card); margin-bottom: -1px; font-weight: 500; }
+
+  /* 卡片 */
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius, 10px);
+          padding: 14px; }
+  .card > header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+  .card h2 { font-size: 13px; margin: 0; font-weight: 600; }
+  .card h2 + .muted { font-size: 12px; }
+  .grid { display: grid; gap: 12px; }
+  .g4 { grid-template-columns: repeat(4, minmax(0,1fr)); }
+  .g3 { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .g2 { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  @media (max-width: 640px) { .g4, .g3, .g2 { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 900px) { .g2 { grid-template-columns: 1fr; } }
+  td.ok, td.warn, td.bad, td.num, .pill { white-space: nowrap; }
+
+  /* 指标 */
+  .metric .k { font-size: 12px; color: var(--muted-foreground); }
+  .metric .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .metric .s { font-size: 11px; color: var(--muted-foreground); }
+
+  /* 表 */
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 500; font-size: 12px; color: var(--muted-foreground);
+       padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td.num { font-variant-numeric: tabular-nums; }
+
+  /* 不变量 */
+  .inv { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--background); }
+  .inv.broken { border-color: var(--destructive); }
+  .inv + .inv { margin-top: 8px; }
+  .inv .hd { display: flex; align-items: center; gap: 8px; }
+  .inv .code { font-weight: 600; font-size: 12px; }
+  .inv .name { font-size: 12px; }
+  .inv .src { font-size: 11px; color: var(--muted-foreground); margin-top: 6px;
+              border-top: 1px dashed var(--border); padding-top: 6px; }
+  .inv .src b { color: var(--foreground); font-weight: 500; }
+
+  /* 信号条 */
+  .bars { display: flex; flex-direction: column; gap: 8px; }
+  .bar-row { display: grid; grid-template-columns: 150px 1fr 72px; align-items: center; gap: 10px; font-size: 12px; }
+  .track { height: 8px; border-radius: 4px; background: var(--secondary); overflow: hidden; }
+  .fill { height: 100%; border-radius: 4px; background: var(--info); }
+  .fill.warn { background: var(--warning); }
+  .fill.bad { background: var(--destructive); }
+  .bar-row .val { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+
+  /* 告警 */
+  .alerts { display: flex; flex-direction: column; }
+  .alert { display: grid; grid-template-columns: 62px 1fr auto; gap: 10px; padding: 8px 0;
+           border-bottom: 1px solid var(--border); align-items: baseline; }
+  .alert:last-child { border-bottom: 0; }
+  .lvl { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+  .alert .msg { font-size: 12.5px; }
+  .alert .msg small { color: var(--muted-foreground); display: block; font-size: 11px; margin-top: 1px; }
+  .alert .t { font-size: 11px; color: var(--muted-foreground); white-space: nowrap; }
+  .tag { font-size: 10.5px; padding: 0 5px; border-radius: 3px; border: 1px solid var(--border);
+         color: var(--muted-foreground); margin-left: 4px; }
+
+  /* 时间轴（固定高度） */
+  .spark { height: 64px; display: flex; align-items: flex-end; gap: 3px; padding-top: 6px; }
+  .spark i { flex: 1 1 0; background: var(--chart-1, var(--info)); border-radius: 2px 2px 0 0; min-height: 2px; }
+  .spark i.fail { background: var(--destructive); }
+  .axis { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted-foreground); margin-top: 3px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- 顶栏 -->
+  <div class="top">
+    <div class="brand">PandaNexus <span>个人娱乐影音管理中心 · 原型假数据</span></div>
+    <div class="grow"></div>
+    <span class="pill warn-bg warn"><span class="dot"></span>降级：刮削出口不可达</span>
+    <span class="pill"><span class="muted">最后巡检</span> 12:41:07 <span class="muted">· 38s 前</span></span>
+    <span class="pill muted">panda2877 ▾</span>
+  </div>
+
+  <nav class="nav">
+    <a class="active" href="#">总览</a>
+    <a href="#">入库流水</a>
+    <a href="#">搜盘</a>
+    <a href="#">媒体库</a>
+    <a href="#">报告</a>
+    <a href="#">配置与暴露面</a>
+  </nav>
+
+  <!-- 四个指标 -->
+  <div class="grid g4">
+    <div class="card metric">
+      <div class="k">已入库条目</div>
+      <div class="v">1 284</div>
+      <div class="s">电影 812 · 剧集 472 · 昨日 +7</div>
+    </div>
+    <div class="card metric">
+      <div class="k">可播比例（直链有效）</div>
+      <div class="v">99.6%</div>
+      <div class="s">失效 5 条 · 降级中 <span class="warn">5</span></div>
+    </div>
+    <div class="card metric">
+      <div class="k">卡在中间态</div>
+      <div class="v">3</div>
+      <div class="s">待整理 2 · 待刮削 0 · 待入库 1</div>
+    </div>
+    <div class="card metric">
+      <div class="k">不变量</div>
+      <div class="v ok" style="color:var(--success)">4 / 4</div>
+      <div class="s">未发现破坏 · 最近校验 12:41</div>
+    </div>
+  </div>
+
+  <div class="grid g2">
+
+    <!-- 应用单元 -->
+    <div class="card">
+      <header><h2>应用单元</h2><span class="muted">BR-7.1 存活 + 功能可用 · BR-7.2 · BR-7.4 交叉验证</span></header>
+      <table>
+        <thead>
+          <tr><th>单元</th><th>端口</th><th>存活</th><th>功能可用</th><th>最近探测</th><th>最近异常原因</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>中枢（本进程）</td><td><code>8099</code></td>
+            <td class="ok">● 存活</td><td class="ok">● 可用</td><td class="num">12:41:07</td><td class="muted">—</td>
+          </tr>
+          <tr>
+            <td>Emby</td><td><code>8096</code></td>
+            <td class="ok">● 存活</td><td class="ok">● 可用</td><td class="num">12:41:02</td>
+            <td class="muted">—</td>
+          </tr>
+          <tr>
+            <td>播放入口（Emby 协议路径）</td><td><code>8099 /emby</code></td>
+            <td class="ok">● 存活</td><td class="ok">● 可用</td><td class="num">12:41:02</td>
+            <td class="muted">—</td>
+          </tr>
+          <tr>
+            <td>SQLite / 数据卷</td><td><code>/data</code></td>
+            <td class="ok">● 存活</td><td class="ok">● 可用</td><td class="num">12:41:05</td>
+            <td class="muted">—</td>
+          </tr>
+          <tr>
+            <td>出网代理（刮削出口）</td><td><code>7890</code></td>
+            <td class="ok">● 存活</td><td class="bad">● 不可用</td><td class="num">12:40:58</td>
+            <td>TMDB 探测超时 8s（连续 3 次）</td>
+          </tr>
+          <tr>
+            <td>frp 隧道（家外入口）</td><td><code>公网:8099</code></td>
+            <td class="warn">● 存活</td><td class="warn">● 未验证</td><td class="num">12:40:55</td>
+            <td>对外探测超时（1 次，重试中）</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="muted" style="margin-top:8px;font-size:11.5px">
+        探测值来源：<code>GET /api/v1/health</code> · 每 60s 一轮 · 高频访问会触发宿主限流，故只对白名单端口探测
+      </div>
+    </div>
+
+    <!-- 不变量 -->
+    <div class="card">
+      <header><h2>不变量守护</h2><span class="muted">BR-8 · 破坏即 critical 告警，只告警不自动改</span></header>
+
+      <div class="inv">
+        <div class="hd"><span class="pill ok ok-bg"><span class="dot"></span>正常</span>
+          <span class="code">INV-1</span><span class="name">Emby 侧不刮削网盘元数据</span></div>
+        <div class="src">
+          <div><b>取值</b> 所有库 <code>metadataRefresh</code> = 关闭；2 个用户策略 <code>EnableVideoPlaybackTranscoding</code> 无关项不影响本项</div>
+          <div><b>来源</b> <code>GET /emby/Library/VirtualFolders</code> → <code>LibraryOptions.EnableInternetProviders</code> · 读到 12:40:58</div>
+        </div>
+      </div>
+
+      <div class="inv">
+        <div class="hd"><span class="pill ok ok-bg"><span class="dot"></span>正常</span>
+          <span class="code">INV-2</span><span class="name">禁止资源转码</span></div>
+        <div class="src">
+          <div><b>取值</b> 用户策略 <code>EnableVideoPlaybackTranscoding</code> = 关；系统转码选项 = 关</div>
+          <div><b>来源</b> <code>GET /emby/Users/{id}/Policy</code> · 字段 <code>EnableVideoPlaybackTranscoding</code> · 读到 12:40:58</div>
+        </div>
+      </div>
+
+      <div class="inv">
+        <div class="hd"><span class="pill ok ok-bg"><span class="dot"></span>正常</span>
+          <span class="code">INV-3</span><span class="name">元数据由中枢经代理刮削</span></div>
+        <div class="src">
+          <div><b>取值</b> 代理出口 <span class="bad">不可达</span> → 刮削队列 <span class="warn">已挂起 12 条</span>（<code>suspended_network</code>），队列未写空元数据</div>
+          <div><b>来源</b> <code>GET https://api.themoviedb.org/3/configuration</code> via 代理 · 读到 12:40:58 · <a href="#">查看刮削队列</a></div>
+        </div>
+      </div>
+
+      <div class="inv">
+        <div class="hd"><span class="pill warn warn-bg"><span class="dot"></span>风险</span>
+          <span class="code">INV-4</span><span class="name">客户端经中枢播放入口，而非 Emby 原生端口</span></div>
+        <div class="src">
+          <div><b>取值</b> 入口可用，但 frp 公网探测 1 次超时，家外入口<b>未验证</b>；Emby 原生端口仍对局域网开放</div>
+          <div><b>来源</b> <code>GET /api/v1/health</code> → <code>units[].tunnel</code> · 读到 12:40:55 · <a href="#">查看暴露面清单</a></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid g2">
+    <!-- 静默故障信号 -->
+    <div class="card">
+      <header><h2>静默故障信号</h2><span class="muted">BR-7.5 · 这类问题不会报错，只会静默停摆</span></header>
+      <div class="bars">
+        <div class="bar-row">
+          <span>刮削出口可达率（24h）</span>
+          <span class="track"><span class="fill bad" style="width:38%"></span></span>
+          <span class="val">38%</span>
+        </div>
+        <div class="bar-row">
+          <span>直链失效率（库内）</span>
+          <span class="track"><span class="fill warn" style="width:0.4%;min-width:4px"></span></span>
+          <span class="val">0.4%</span>
+        </div>
+        <div class="bar-row">
+          <span>115 风控信号（24h）</span>
+          <span class="track"><span class="fill" style="width:2%;min-width:4px"></span></span>
+          <span class="val">0 次</span>
+        </div>
+        <div class="bar-row">
+          <span>跨盘复制失败（24h）</span>
+          <span class="track"><span class="fill warn" style="width:11%"></span></span>
+          <span class="val">2 / 18</span>
+        </div>
+        <div class="bar-row">
+          <span>资源卡在待整理 &gt; 1h</span>
+          <span class="track"><span class="fill bad" style="width:30%"></span></span>
+          <span class="val">2 条</span>
+        </div>
+      </div>
+
+      <header style="margin-top:16px"><h2>昨日入库</h2><span class="muted">BR-11 · 每日入库数与失败数</span></header>
+      <div class="spark">
+        <i style="height:40%"></i><i style="height:55%"></i><i style="height:30%"></i><i style="height:70%"></i>
+        <i style="height:48%"></i><i style="height:62%"></i><i style="height:35%"></i><i style="height:80%"></i>
+        <i style="height:52%"></i><i style="height:44%"></i><i style="height:66%"></i><i style="height:90%"></i>
+        <i class="fail" style="height:12%"></i><i style="height:58%"></i>
+      </div>
+      <div class="axis"><span>-14d</span><span>7d</span><span>今天</span></div>
+      <div class="muted" style="font-size:11.5px;margin-top:6px">柱 = 入库条目数；红色 = 当日有失败（今天 1 条：整理失败，见下）</div>
+    </div>
+
+    <!-- 告警 -->
+    <div class="card">
+      <header><h2>最近告警</h2><span class="muted">BR-7.6 三级 · BR-7.8 恢复前不重复推送</span></header>
+      <div class="alerts">
+        <div class="alert">
+          <span class="lvl bad">crit</span>
+          <span class="msg">刮削出口不可达，刮削队列已挂起 12 条
+            <small>代理 7890 存活但 TMDB 探测超时 · 判定 INV-3 风险 · 队列不写空元数据</small></span>
+          <span class="t">12:40 <span class="tag">未恢复</span></span>
+        </div>
+        <div class="alert">
+          <span class="lvl warn">warn</span>
+          <span class="msg">跨盘复制失败 2 条（夸克 → 115）
+            <small>原因：115 上传分片超时；已保留夸克临时副本，可重试</small></span>
+          <span class="t">10:22 <span class="tag">已恢复</span></span>
+        </div>
+        <div class="alert">
+          <span class="lvl warn">warn</span>
+          <span class="msg">2 条资源卡在待整理目录超过 1 小时
+            <small>未识别：<code>沙丘2.2024.2160p.mkv</code> 等 · 进未识别目录，不阻塞其余</small></span>
+          <span class="t">09:15 <span class="tag">未恢复</span></span>
+        </div>
+        <div class="alert">
+          <span class="lvl warn">warn</span>
+          <span class="msg">frp 公网入口探活超时（1 次），家外入口待确认
+            <small>中枢内置探活 + 公网轻量探活 · 判定 INV-4 风险</small></span>
+          <span class="t">08:40 <span class="tag">观察中</span></span>
+        </div>
+        <div class="alert">
+          <span class="lvl info">info</span>
+          <span class="msg">宿主磁盘占用 78%（/data 剩余 42 GB）
+            <small>阈值 80% 告警 · 90% critical · 当前 78%</small></span>
+          <span class="t">昨天 22:10</span>
+        </div>
+      </div>
+      <div class="muted" style="margin-top:10px;font-size:11.5px">
+        推送渠道：飞书机器人 webhook（配置集中管理）· 推送失败会重试并留痕 · <a href="#">全部告警</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- 最近入库条目 -->
+  <div class="card">
+    <header><h2>最近入库</h2><span class="muted">BR-3.7 / BR-5.6 · 每条 media_item 的状态机推进（含失败原因）</span></header>
+    <table>
+      <thead>
+        <tr><th>时间</th><th>条目</th><th>类型</th><th>分类</th><th>状态</th><th>直链</th><th>备注</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="num">12:05</td><td>星际穿越 (2014)</td><td>电影</td><td>科幻</td>
+          <td class="ok">● 已入库</td><td class="ok">有效</td><td class="muted">—</td>
+        </tr>
+        <tr>
+          <td class="num">11:48</td><td>漫长的季节 (2023) S01E02</td><td>剧集</td><td>国产剧</td>
+          <td class="ok">● 已入库</td><td class="ok">有效</td><td class="muted">—</td>
+        </tr>
+        <tr>
+          <td class="num">11:20</td><td>沙丘 2 (2024)</td><td>电影</td><td>科幻</td>
+          <td class="warn">● 已刮削（队列挂起）</td><td class="muted">未写</td>
+          <td>等待代理恢复后续写 NFO 与 .strm</td>
+        </tr>
+        <tr>
+          <td class="num">10:40</td><td>某种物质 (2024)</td><td>电影</td><td>恐怖</td>
+          <td class="ok">● 已入库</td><td class="bad">失效</td>
+          <td>直链 403 → 降级；.strm 未自动删除，已触发重取</td>
+        </tr>
+        <tr>
+          <td class="num">09:12</td><td><code>沙丘2.2024.2160p.mkv</code></td><td class="muted">未识别</td><td class="muted">—</td>
+          <td class="warn">● 未识别</td><td class="muted">—</td>
+          <td><a href="#">按片名 / IMDb ID 匹配后重跑</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 底部说明 -->
+  <div class="muted" style="font-size:11.5px;padding-bottom:6px">
+    原型用途：确认「总览页信息层次与字段」。数据全为假；形态按 cross-cutting T-2.6——服务端渲染 + 原生 JS，无前端框架与构建链。
+    页面字段对应：BR-7.1 / 7.2 / 7.4 / 7.5 / 7.6 / 7.11 · BR-8.5 · BR-3.7 · BR-5.4 / 5.6 · BR-9.3 · BR-11。缺的是「首次失败时间与持续时长」列尚未展开到每行、报告页未画。
+  </div>
+
+</div>
+</body>
+</html>

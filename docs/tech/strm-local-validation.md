@@ -20,6 +20,7 @@ BR-5 定下「直链写入 `.strm` + 双地址单库」的方案，但其中有�
 | P2 | 取链与续期主干（假适配器）：`linkprovider.Provider` 接口 + 假 115 取链器（桩）、失效判定、续期两分支、状态机、`library_index_task` 幂等键 | 用假 URL 走完「待识别 → 已识别 → 已整理 → 已刮削 → 已入库」，覆盖 url 不变 / 变 / 失效三种情形；`pandanexus demo run` 本地跑通 | ✅ 完成（真 115 取链仍为假适配器桩，接真实现留 P4） |
 | P3 | 整理与刮削的桩：命名规范化、分类落目录、NFO 模板（TMDB 数据用本地假数据） | 给定假条目能产出规范路径 + 最小 NFO；未识别进 `未识别/`。P2 里 `已识别 → 已整理 → 已刮削` 由演示代码显式推进，P3 补自动产出 | ⬜ 待做 |
 | P4 | 真链路小样本（需凭据后才做）：真 115 取链适配器（替换 P2 的假适配器桩）+ 真 115 直链 + 真实 Emby 起播 | V-1 判据：内外网起播、Range 拖动、302 Location 为原始直链、不经中枢；M-6 实测后确定 `--renew-policy` 默认分支 | ⬜ 阻塞在 M-2 / M-6 / M-8 |
+| P4a | 探测工具链（`pandanexus probe url|strm|emby` + `internal/fakecdn` 假 CDN）：脱敏 URL 形态、Range 拉流、过期 403、UA/Cookie 对照、Emby 302 链路判定 | `go test ./...` 全过；假 CDN 自检跑通；待服务器恢复后按 [strm-verify-runbook.md](strm-verify-runbook.md) 做真链路实测 | ✅ 工具就绪（本机自测）；⬜ 真环境实测待做 |
 
 ## 2. 阶段 0–1 已落地的代码
 

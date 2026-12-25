@@ -20,7 +20,7 @@
 
 **整体架构**：见 [architecture.md](architecture.md)（运行拓扑、逻辑分层、主干实体 `media_item`、播放链路、故障域、资源预算）。
 **分能力的技术方案**：见 [第 5 节](#5-分能力技术方案)。跨能力域基线见 [cross-cutting.md](cross-cutting.md)。
-**STRM 本地验证计划**：见 [strm-local-validation.md](strm-local-validation.md)。
+**STRM 本地验证计划**：见 [strm-local-validation.md](strm-local-validation.md)。**服务器实战手册（V-1 / M-6）**：见 [strm-verify-runbook.md](strm-verify-runbook.md)。
 **待办总表**：见 [../todo.md](../todo.md)。
 
 ---

@@ -37,6 +37,8 @@ func run(args []string) error {
 		return runStore(args[1:])
 	case "demo":
 		return runDemo(args[1:])
+	case "probe":
+		return runProbe(args[1:])
 	default:
 		usage()
 		return fmt.Errorf("未知子命令 %q", args[0])
@@ -50,6 +52,10 @@ func usage() {
   pandanexus strm write --root DIR --rel REL --url URL
   pandanexus store migrate --db FILE
   pandanexus demo run [--db FILE] [--root DIR] [--renew-policy expire|on_invalid]
+  pandanexus probe url  --url URL [--range R] [--cookie C] [--follow] [--json]
+  pandanexus probe strm --file FILE.strm [--json]
+  pandanexus probe emby --base URL --item ID [--apikey K] [--expect-file FILE.strm]
+  pandanexus probe serve --addr 127.0.0.1:8888 [--ttl 30m] [--emit-strm FILE]
 `)
 }
 
