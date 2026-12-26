@@ -1,0 +1,22 @@
+[Unit]
+Description=PandaNexus hub (SSR + REST API)
+Documentation=https://github.com/pandanexus/docs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pandanexus
+Group=pandanexus
+ExecStart=/opt/pandanexus/bin/pandanexus serve --config /opt/pandanexus/config.yaml
+Restart=on-failure
+RestartSec=3
+# 资源上限按 architecture.md 预算（中枢 ≤300MB）
+MemoryMax=512M
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/pandanexus/data /opt/pandanexus/media
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

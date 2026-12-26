@@ -39,6 +39,8 @@ func run(args []string) error {
 		return runDemo(args[1:])
 	case "probe":
 		return runProbe(args[1:])
+	case "serve":
+		return runServe(args[1:])
 	default:
 		usage()
 		return fmt.Errorf("未知子命令 %q", args[0])
@@ -57,6 +59,7 @@ func usage() {
   pandanexus probe strm --file FILE.strm [--json]
   pandanexus probe emby --base URL --item ID [--apikey K] [--expect-file FILE.strm]
   pandanexus probe serve --addr 127.0.0.1:8888 [--ttl 30m] [--emit-strm FILE]
+  pandanexus serve [--config /opt/pandanexus/config.yaml] [--addr HOST:PORT]
 `)
 }
 

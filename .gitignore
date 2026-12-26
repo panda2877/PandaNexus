@@ -1,13 +1,9 @@
-.DS_Store
-
-# 构建产物
-bin/
-
-# 本地 SQLite 数据（凭据与直链，勿提交）
+# 本地构建产物
+/bin/
+# 数据库与运行时数据
 *.db
-*.db-wal
 *.db-shm
-
-# 本地环境
-.env
-.env.local
+*.db-wal
+# 真实配置（只提交 example）
+/config.yaml
+.DS_Store

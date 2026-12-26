@@ -54,6 +54,11 @@
    115（Cookie）       夸克（Cookie）      TMDB / 搜盘源 / webhook
 ```
 
+> **开发期宿主（2026-12-26）**：中枢先部署在 `xibei16g`（公网 16G / Debian 13 服务器，systemd 单服务），
+> 用 systemd 而非容器编排、`/media` 与 Emby 暂不同机（Emby 仍在 8G 盒子 192.168.1.180:8096），
+> 开发与测试通过后再按本文拓扑迁移到 8G 盒子（迁移步骤见 `deploy/README.md`）。
+> 其余约束不变：播放流不经中枢、公网只开一个口、中枢不代理播放。
+
 **不再存在的组件**：1Panel、MoviePilot（含 MP 的 115 STRM 插件）、PanSou、OpenList、18096 反代、对外暴露的 Emby 原生 8096。
 
 ## 3. 逻辑分层与模块（中枢内部 = 模块化单体）

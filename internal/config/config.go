@@ -1,0 +1,165 @@
+// Package config 加载中枢的静态配置（config.yaml）。
+// 密钥类字段（Cookie / API Key / 代理地址）不得进日志，读取时用 Redacted 输出。
+package config
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config 是中枢的静态配置（architecture.md §5 存储分层「配置」一行）。
+type Config struct {
+	Server   Server   `yaml:"server" json:"server"`
+	Data     Data     `yaml:"data" json:"data"`
+	Media    Media    `yaml:"media" json:"media"`
+	Proxy    Proxy    `yaml:"proxy" json:"proxy"`
+	Emby     Emby     `yaml:"emby" json:"emby"`
+	TMDB     TMDB     `yaml:"tmdb" json:"tmdb"`
+	Netdisk  Netdisk  `yaml:"netdisk" json:"netdisk"`
+	Organize Organize `yaml:"organize" json:"organize"`
+}
+
+type Server struct {
+	Addr    string `yaml:"addr" json:"addr"`         // 监听地址，如 127.0.0.1:8080
+	BaseURL string `yaml:"base_url" json:"base_url"` // 对外基地址（公网/内网），可空
+}
+
+type Data struct {
+	Dir string `yaml:"dir" json:"dir"` // 数据根：SQLite + raw + reports
+}
+
+type Media struct {
+	Root string `yaml:"root" json:"root"` // 媒体库根（.strm + nfo + 图片）
+}
+
+type Proxy struct {
+	URL string `yaml:"url" json:"url"` // 中枢出网代理（HTTP/SOCKS），如 http://127.0.0.1:7890
+}
+
+type Emby struct {
+	BaseURL        string `yaml:"base_url" json:"base_url"`
+	APIKey         string `yaml:"api_key" json:"api_key"`
+	LibraryRefresh bool   `yaml:"library_refresh" json:"library_refresh"`
+}
+
+type TMDB struct {
+	APIKey       string `yaml:"api_key" json:"api_key"`
+	Lang         string `yaml:"lang" json:"lang"`
+	FallbackLang string `yaml:"fallback_lang" json:"fallback_lang"`
+}
+
+type Netdisk struct {
+	P115Cookie  string `yaml:"p115_cookie" json:"p115_cookie"`
+	QuarkCookie string `yaml:"quark_cookie" json:"quark_cookie"`
+}
+
+type Organize struct {
+	Threshold float64 `yaml:"threshold" json:"threshold"`
+	RulesFile string  `yaml:"rules_file" json:"rules_file"`
+}
+
+// Default 返回缺省配置。
+func Default() Config {
+	return Config{
+		Server:   Server{Addr: "127.0.0.1:8080"},
+		Data:     Data{Dir: "/opt/pandanexus/data"},
+		Media:    Media{Root: "/opt/pandanexus/media"},
+		TMDB:     TMDB{Lang: "zh-CN", FallbackLang: "en-US"},
+		Organize: Organize{Threshold: 0.5},
+	}
+}
+
+// Load 读取 config.yaml 并套用缺省值与校验。
+func Load(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: 读取 %s: %w", path, err)
+	}
+	c := Default()
+	if err := yaml.Unmarshal(data, &c); err != nil {
+		return Config{}, fmt.Errorf("config: 解析 %s: %w", path, err)
+	}
+	c.ApplyDefaults()
+	if err := c.Validate(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
+// ApplyDefaults 补齐空字段。
+func (c *Config) ApplyDefaults() {
+	d := Default()
+	if strings.TrimSpace(c.Server.Addr) == "" {
+		c.Server.Addr = d.Server.Addr
+	}
+	if strings.TrimSpace(c.Data.Dir) == "" {
+		c.Data.Dir = d.Data.Dir
+	}
+	if strings.TrimSpace(c.Media.Root) == "" {
+		c.Media.Root = d.Media.Root
+	}
+	if strings.TrimSpace(c.TMDB.Lang) == "" {
+		c.TMDB.Lang = d.TMDB.Lang
+	}
+	if strings.TrimSpace(c.TMDB.FallbackLang) == "" {
+		c.TMDB.FallbackLang = d.TMDB.FallbackLang
+	}
+	if c.Organize.Threshold <= 0 {
+		c.Organize.Threshold = d.Organize.Threshold
+	}
+}
+
+// Validate 校验必要字段。
+func (c Config) Validate() error {
+	if _, _, err := net.SplitHostPort(c.Server.Addr); err != nil {
+		return fmt.Errorf("config: server.addr 非法 %q: %w", c.Server.Addr, err)
+	}
+	if strings.TrimSpace(c.Data.Dir) == "" {
+		return fmt.Errorf("config: data.dir 不能为空")
+	}
+	if strings.TrimSpace(c.Media.Root) == "" {
+		return fmt.Errorf("config: media.root 不能为空")
+	}
+	return nil
+}
+
+// DBPath / RawDir / ReportsDir 基于 data.dir 派生。
+func (c Config) DBPath() string     { return filepath.Join(c.Data.Dir, "pandanexus.db") }
+func (c Config) RawDir() string     { return filepath.Join(c.Data.Dir, "raw") }
+func (c Config) ReportsDir() string { return filepath.Join(c.Data.Dir, "reports") }
+
+// EnsureDirs 创建运行所需目录（幂等）。
+func (c Config) EnsureDirs() error {
+	for _, d := range []string{c.Data.Dir, c.RawDir(), c.ReportsDir(), c.Media.Root} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return fmt.Errorf("config: 创建目录 %s: %w", d, err)
+		}
+	}
+	return nil
+}
+
+// Redacted 返回脱敏副本（密钥类字段一律替换为 ***），用于日志与 /api/v1/config。
+func (c Config) Redacted() Config {
+	out := c
+	if out.Proxy.URL != "" {
+		out.Proxy.URL = "***"
+	}
+	if out.Emby.APIKey != "" {
+		out.Emby.APIKey = "***"
+	}
+	if out.TMDB.APIKey != "" {
+		out.TMDB.APIKey = "***"
+	}
+	if out.Netdisk.P115Cookie != "" {
+		out.Netdisk.P115Cookie = "***"
+	}
+	if out.Netdisk.QuarkCookie != "" {
+		out.Netdisk.QuarkCookie = "***"
+	}
+	return out
+}

@@ -1,0 +1,33 @@
+# PandaNexus 中枢配置示例（复制到 /opt/pandanexus/config.yaml 后按需填写）
+# 密钥类字段（Cookie / API Key / 代理地址）不会出现在日志与 /api/v1/config 里。
+
+server:
+  addr: "127.0.0.1:8080"      # 开发期只绑回环；对外由入口层/Caddy 统一暴露
+  base_url: ""                # 对外基地址（公网/内网），可空
+
+data:
+  dir: "/opt/pandanexus/data" # SQLite + raw + reports
+
+media:
+  root: "/opt/pandanexus/media"  # 媒体库根：只放 .strm + nfo + 图片
+
+proxy:
+  url: ""                     # 中枢出网代理（HTTP/SOCKS），TMDB 等境外源用
+
+emby:
+  base_url: ""                # 如 http://192.168.1.180:8096
+  api_key: ""
+  library_refresh: true
+
+tmdb:
+  api_key: ""
+  lang: "zh-CN"
+  fallback_lang: "en-US"
+
+netdisk:
+  p115_cookie: ""
+  quark_cookie: ""
+
+organize:
+  threshold: 0.5              # 片名+年份匹配阈值
+  rules_file: ""              # 二级分类规则文件（JSON），空则用内置口径
