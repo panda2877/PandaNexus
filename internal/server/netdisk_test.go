@@ -32,10 +32,11 @@ func fake115(t *testing.T, confirmed *bool) (*httptest.Server, *httptest.Server)
 		case strings.Contains(r.URL.Path, "/login/qrcode/"):
 			_, _ = w.Write([]byte(`{"state":1,"code":0,"data":{"cookie":{"UID":"uid-1_A1_abcdef","CID":"cid","SEID":"seid","KID":"kid"},"user_id":12345678}}`))
 		case strings.Contains(r.URL.Path, "/check/sso"):
+			// 实测语义：state=0 + data.user_id 为有效；state=1 为要求重新登录
 			if strings.Contains(r.Header.Get("Cookie"), "UID=uid-1_A1_abcdef") {
-				_, _ = w.Write([]byte(`{"state":true,"message":"ok"}`))
+				_, _ = w.Write([]byte(`{"state":0,"check_ssd":true,"data":{"user_id":12345678}}`))
 			} else {
-				_, _ = w.Write([]byte(`{"state":false,"message":"invalid"}`))
+				_, _ = w.Write([]byte(`{"state":1,"code":40101032,"message":"请重新登录"}`))
 			}
 		default:
 			http.NotFound(w, r)
