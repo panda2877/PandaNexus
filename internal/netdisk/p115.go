@@ -245,20 +245,36 @@ func (p *P115) CheckCookie(ctx context.Context, cookie string) (bool, string, er
 		State   any    `json:"state"`
 		Code    int    `json:"code"`
 		Message string `json:"message"`
+		Data    struct {
+			UserID any `json:"user_id"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
 		return false, "", nil // 无法判定，按无效处理但不算错误
 	}
+	// 实测语义（2026-12-27，xibei16g）：
+	//   有效   {"state":0,"check_ssd":true,"data":{"user_id":594267360,...}}
+	//   无效   {"state":1,"code":40101032,"message":"请重新登录"}
+	// 即 state=0 才表示有效；state=1 是「已重新登录/失败」。
 	ok := false
 	switch v := env.State.(type) {
 	case bool:
-		ok = v
+		ok = !v
 	case float64:
-		ok = v == 1
+		ok = v == 0
+	case string:
+		ok = v == "0" || v == ""
+	}
+	if env.Code != 0 || env.Data.UserID == nil {
+		ok = false
 	}
 	msg := env.Message
 	if msg == "" {
-		msg = "ok"
+		if ok {
+			msg = "有效"
+		} else {
+			msg = "无效"
+		}
 	}
 	return ok, msg, nil
 }
