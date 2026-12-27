@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"pandanexus/internal/netdisk"
 	"pandanexus/internal/probe"
 	"pandanexus/internal/store"
+	"pandanexus/internal/strm"
 	"pandanexus/internal/transfer"
 )
 
@@ -24,8 +27,9 @@ import (
 func runLibrary(args []string) error {
 	fs := flag.NewFlagSet("library", flag.ExitOnError)
 	cfgPath := fs.String("config", "/opt/pandanexus/config.yaml", "config.yaml 路径")
-	action := fs.String("action", "index", "index | show | reset")
+	action := fs.String("action", "index", "index | show | reset | refresh | play | probe")
 	pickcode := fs.String("pickcode", "", "115 pickcode（必填）")
+	ua := fs.String("ua", "", "模拟播放器 UA（play/probe 用，缺省用已学习的 PlayerUA）")
 	fileID := fs.String("file-id", "", "115 file_id（可选）")
 	rel := fs.String("rel", "", "媒体库内 .strm 相对路径（index 必填）")
 	title := fs.String("title", "", "片名（新建条目用）")
@@ -113,6 +117,37 @@ func runLibrary(args []string) error {
 			return rerr
 		}
 		fmt.Printf("已复位为 302 换链地址: item=%d\n", item.ID)
+	case "refresh":
+		res, rerr := svc.Refresh(ctx, item.ID)
+		if rerr != nil {
+			return fmt.Errorf("refresh: %w", rerr)
+		}
+		fmt.Printf("刷新完成: action=%s state=%s written=%v url_changed=%v failure=%q expire_at=%v\n",
+			res.Action, res.State, res.Written, res.URLChanged, res.FailureKind, res.ExpireAt)
+	case "play":
+		useUA := *ua
+		if useUA == "" {
+			if l, lerr := st.GetStrmLink(ctx, item.ID); lerr == nil && l.PlayerUA != "" {
+				useUA = l.PlayerUA
+			}
+		}
+		if useUA == "" {
+			useUA = cfg.Playback.DefaultUA
+		}
+		t, perr := svc.ResolveRedirect(ctx, *pickcode, useUA)
+		if perr != nil {
+			return fmt.Errorf("play: %w", perr)
+		}
+		fmt.Printf("302 → mode=%s writeback=%v expire_at=%v\n", t.Mode, t.Writeback, t.ExpireAt)
+		fmt.Printf("target(脱敏): %s\n", probe.Mask(t.URL))
+	case "check":
+		if err := checkStrmLink(ctx, cfg, st, svc, item, *ua); err != nil {
+			return err
+		}
+	case "probe":
+		if err := probeStrm(ctx, cfg, st, item, *ua); err != nil {
+			return err
+		}
 	case "show":
 	default:
 		return fmt.Errorf("library: 未知 action %q", *action)
@@ -133,5 +168,97 @@ func runLibrary(args []string) error {
 			fmt.Printf(".strm(%s): 读不到（%v）\n", item.StrmRelPath, rerr)
 		}
 	}
+	return nil
+}
+
+// checkStrmLink 探测已存直链（不放取链），把 HTTP 结果归类回写：
+// 403/401 → link_invalid（降级）；404/410 → resource_deleted（失效）；超时/5xx → unknown（只记录）。
+// 用于 BR-5 步骤 4 的失效演练（B-4.1 / B-4.2）。
+func checkStrmLink(ctx context.Context, cfg config.Config, st *store.Store, svc *library.Service, item store.MediaItem, ua string) error {
+	l, err := st.GetStrmLink(ctx, item.ID)
+	if err != nil {
+		return err
+	}
+	useUA := ua
+	if useUA == "" {
+		useUA = l.PlayerUA
+	}
+	if useUA == "" {
+		useUA = cfg.Playback.DefaultUA
+	}
+	opts := probe.DefaultOptions()
+	opts.UA = useUA
+	opts.NoFollow = true
+	r := probe.ProbeURL(ctx, l.URL, opts)
+	fmt.Printf("check: mode=%s status=%d verdict=%s\n", l.Mode, r.Status, r.Verdict())
+	if r.Playable() {
+		if uerr := st.UpdateStrmLinkCheck(ctx, item.ID, "ok", "", ""); uerr != nil {
+			return uerr
+		}
+		fmt.Println("check: 可拉流，状态不变")
+		return nil
+	}
+	var cause error
+	if r.Status >= 400 {
+		cause = &linkprovider.FetchError{Status: r.Status, Body: r.BodyPrefix}
+	} else {
+		cause = errors.New("probe failed: " + r.Err)
+	}
+	kind, rerr := svc.RecordFailure(ctx, item.ID, cause)
+	if rerr != nil {
+		return rerr
+	}
+	fmt.Printf("check: failure_kind=%s\n", kind)
+	if kind == strm.FailureUnknown {
+		fmt.Println("check: unknown → 不迁状态（下轮重试）")
+		return nil
+	}
+	if derr := svc.Degrade(ctx, item.ID, kind); derr != nil {
+		fmt.Printf("check: 状态迁移未执行（%v）\n", derr)
+		return nil
+	}
+	m2, gerr := st.GetMediaItem(ctx, item.ID)
+	if gerr == nil {
+		fmt.Printf("check: 条目状态 → %s\n", m2.State)
+	}
+	return nil
+}
+
+// probeStrm 模拟播放器拉取 .strm 里的地址（不跟 302）：打印状态码，用于失效演练判定。
+func probeStrm(ctx context.Context, cfg config.Config, st *store.Store, item store.MediaItem, ua string) error {
+	p := filepath.Join(cfg.Media.Root, item.StrmRelPath)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	target := strings.TrimSpace(string(b))
+	if ua == "" {
+		if l, lerr := st.GetStrmLink(ctx, item.ID); lerr == nil && l.PlayerUA != "" {
+			ua = l.PlayerUA
+		}
+	}
+	if ua == "" {
+		ua = cfg.Playback.DefaultUA
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Range", "bytes=0-0")
+	client := &http.Client{
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	fmt.Printf("probe: ua=%q status=%d location=%s\n", ua, resp.StatusCode, probe.Mask(resp.Header.Get("Location")))
+	fmt.Printf("probe: accept-ranges=%q content-range=%q\n", resp.Header.Get("Accept-Ranges"), resp.Header.Get("Content-Range"))
 	return nil
 }

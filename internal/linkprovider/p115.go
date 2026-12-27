@@ -70,11 +70,14 @@ func (p *P115Provider) FetchWithUA(ctx context.Context, pickcode, ua string) (st
 }
 
 // p115Status 把 115 业务错误码映射成 HTTP 语义状态：
-// 登录失效/无权限 → 401（link_invalid 分支）；其余 → 502（unknown，不轻判失效）。
+// 登录失效/无权限 → 401（link_invalid 分支）；文件不存在/已删除（50015）→ 404（resource_deleted）；
+// 其余 → 502（unknown，不轻判失效）。
 func p115Status(code int) int {
 	switch code {
 	case 99, 401, 990001, 50003:
 		return 401
+	case 50015:
+		return 404
 	}
 	return 502
 }

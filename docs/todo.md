@@ -116,10 +116,11 @@
 
 ### 步骤 4 — 失效与续期
 
-- B-4.1 直链过期 → 403 → Refresh 判 link_invalid → 降级/续期重写 `.strm` → 再播成功
-- B-4.2 115 文件被删 → 404 → 标失效不删 `.strm`
-- B-4.3 中枢停机时已写好的 `.strm` 仍可播（BR-A9）
-- 验收：三条场景各跑一遍并留记录
+- ✅ B-4.1 直链过期 → 403 → `library --action check` 判 link_invalid → 降级（`.strm` 保留）→ `--action refresh` 重签改写 `.strm` → probe 206
+- ✅ B-4.2 115 文件不存在（errno 50015）→ 映射 404 → resource_deleted → 状态「失效」、`.strm` 不删
+- ✅ B-4.3 中枢停机（`systemctl stop pandanexus`）时已回写的直链 `.strm` 直接 curl → 206（不经中枢）
+- ✅ 验收记录已写入 `docs/tech/br-05-library-playback.md` §13
+- 遗留：降级/失效为终态（P3+ 自动恢复）；Renew/Refresh 尚无周期调度（BR-7 巡检接入）
 
 ### 步骤 5 — 风控与观测
 

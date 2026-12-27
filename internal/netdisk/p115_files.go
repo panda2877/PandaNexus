@@ -159,8 +159,10 @@ func (p *P115) DownloadURLWithUA(ctx context.Context, cookie, pickcode, ua strin
 	var env struct {
 		State   bool        `json:"state"`
 		Code    any         `json:"code"`
+		Errno   any         `json:"errno"`
 		Error   string      `json:"error"`
 		Message string      `json:"message"`
+		Msg     string      `json:"msg"`
 		Data    interface{} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
@@ -172,9 +174,17 @@ func (p *P115) DownloadURLWithUA(ctx context.Context, cookie, pickcode, ua strin
 			msg = env.Message
 		}
 		if msg == "" {
+			msg = env.Msg
+		}
+		if msg == "" {
 			msg = string(body)
 		}
-		return nil, &ErrP115API{Code: intOf(env.Code), Msg: msg}
+		// 115 的业务错误码在 errno 字段（如 50015 = 文件不存在或已删除），旧接口用 code。
+		code := intOf(env.Code)
+		if code == 0 {
+			code = intOf(env.Errno)
+		}
+		return nil, &ErrP115API{Code: code, Msg: msg}
 	}
 
 	var raw []byte

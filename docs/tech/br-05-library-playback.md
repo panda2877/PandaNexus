@@ -295,3 +295,24 @@ BR-2 转存/跨盘复制 done
 - 神医助手若依赖旧环境（MP 插件体系），迁移后可能失效（方案已不依赖它做核心链路）
 - 中枢若代理了 115 流量，会把公网带宽重新吃满（必须验证 302 原样透传、不缓冲不代理）
 - 失效判定把网络抖动误当失效（用 `unknown` 状态区分，连续失败才判失效）
+
+### 13. 失效与降级演练记录（2026-12-27，xibei16g 真实环境）
+
+演练脚本化入口（新增 CLI，`pandanexus library --action <name>`）：
+`index | show | reset | refresh | play --ua <UA> | probe | check`。
+其中 `check` = 对已存直链做只读探测（`probe.ProbeURL`，Range 0-0、不跟 302），按 HTTP 结果归类回写并触发状态迁移：
+403/401 → `link_invalid` → 降级；404/410 → `resource_deleted` → 失效；超时/5xx → `unknown` 只记录（不迁状态）。
+
+| # | 场景 | 操作 | 实测结果 |
+|---|---|---|---|
+| B-4.1 | 直链过期 → 403 → 失效判定 → 重签 → 再播 | 对 115 `.torrent`（140121 B，TTL≈906 s）建条目（id=2）→ `play --ua Infuse/7.6` 两次（第 1 次 302 换链、第 2 次 UA 学习成功回写直链，`mode=direct hits=2`）→ 等到 `expires_at`(16:24:28Z) 之后 `check` | `status=403 verdict=不可拉流（失败分类 link_invalid）` → `CheckResult=link_invalid` → 条目状态 已入库 → **降级**；`.strm` 文件保留未删。随后 `refresh`：`action=rewritten state=降级 url_changed=true expire_at=16:40:29Z` → `probe` 返回 **206**（`content-range: bytes 0-0/140121`），条目 `check=ok` |
+| B-4.2 | 115 文件被删 → 404 → 标失效，不删 `.strm` | 用不存在的 pickcode（`zzzznonexistentpc9`）建条目（id=3，redirect 模式入库不取链）→ `refresh` 触发取链 | 115 返回 `state=false errno=50015 msg=文件不存在或已删除` → 适配器映射 50015 → HTTP 404 → `action=invalidated failure=resource_deleted` → 条目状态 **失效**；`.strm` 保留 |
+| B-4.3 | 中枢停机时已回写的 `.strm` 仍可播（BR-A9） | 条目 id=2 处于 `mode=direct` 时 `systemctl stop pandanexus`（服务 inactive）→ 直接 `curl -r 0-1023 -A Infuse/7.6 <strm 里的 CDN URL>` | **206 Partial Content**（`Server: AliyunOSS`，不经中枢）；随后 `systemctl start` 恢复 `health=200` |
+
+补充修复（演练中暴露）：`netdisk` 取链失败响应原本只解析 `code`，115 新接口把业务码放在 `errno` 且文案在 `msg`，
+导致「文件不存在/已删除」被归为 unknown(502)。已在 `internal/netdisk/p115_files.go` 解析 `errno`/`msg`，
+`internal/linkprovider/p115.go` 的 `p115Status` 映射 `50015 → 404`。
+
+遗留（已知、P3+ 处理）：
+- 降级/失效在 P2 是终态（`library.CanTransition` 不允许自动回滚）。上表 B-4.1 重签成功后 `.strm` 已恢复可播、`check=ok`，但条目状态仍停在「降级」——自动恢复策略留待后续版本。
+- `Renew`/`Refresh` 目前只能由 CLI 或后续巡检任务触发，`serve` 尚无周期性续期/失效巡检调度（BR-7 巡检接入时补）。
