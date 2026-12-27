@@ -138,3 +138,284 @@ CREATE TABLE IF NOT EXISTS scrape_stat (
 );
 
 CREATE INDEX IF NOT EXISTS idx_scrape_stat_item ON scrape_stat(media_item_id);
+
+-- ===== BR-1 资源发现 =====
+CREATE TABLE IF NOT EXISTS source (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT    NOT NULL,
+    kind          TEXT    NOT NULL DEFAULT '',    -- tg-channel | site
+    priority      INTEGER NOT NULL DEFAULT 0,
+    tags          TEXT    NOT NULL DEFAULT '',
+    enabled       INTEGER NOT NULL DEFAULT 1,
+    status        TEXT    NOT NULL DEFAULT 'ok',  -- ok | degraded | failed
+    fail_count    INTEGER NOT NULL DEFAULT 0,
+    last_ok_at    TEXT    NOT NULL DEFAULT '',
+    last_error    TEXT    NOT NULL DEFAULT '',
+    backoff_until TEXT    NOT NULL DEFAULT '',
+    created_at    TEXT    NOT NULL,
+    updated_at    TEXT    NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_source_name ON source(name);
+
+CREATE TABLE IF NOT EXISTS search_request (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    keyword      TEXT    NOT NULL,
+    keyword_norm TEXT    NOT NULL,
+    started_at   TEXT    NOT NULL,
+    elapsed_ms   INTEGER NOT NULL DEFAULT 0,
+    hit_sources  INTEGER NOT NULL DEFAULT 0,
+    source_count INTEGER NOT NULL DEFAULT 0,
+    detail_json  TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_search_request_norm ON search_request(keyword_norm, started_at);
+
+CREATE TABLE IF NOT EXISTS search_result (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id   INTEGER NOT NULL,
+    source       TEXT    NOT NULL,
+    title        TEXT    NOT NULL,
+    share_url    TEXT    NOT NULL,
+    pan_type     TEXT    NOT NULL DEFAULT '',
+    quality      TEXT    NOT NULL DEFAULT '',
+    in_library   INTEGER NOT NULL DEFAULT 0,
+    published_at TEXT    NOT NULL DEFAULT '',
+    created_at   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_search_result_req ON search_result(request_id);
+
+CREATE TABLE IF NOT EXISTS upstream_notice (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo    TEXT    NOT NULL DEFAULT '',
+    sha     TEXT    NOT NULL DEFAULT '',
+    kind    TEXT    NOT NULL DEFAULT '',  -- added | removed | fixed | other
+    plugin  TEXT    NOT NULL DEFAULT '',
+    title   TEXT    NOT NULL DEFAULT '',
+    seen_at TEXT    NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_upstream_notice_sha_plugin ON upstream_notice(sha, plugin);
+
+-- ===== BR-2 转存与跨盘复制 =====
+CREATE TABLE IF NOT EXISTS credential (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT    NOT NULL,
+    ciphertext      TEXT    NOT NULL,
+    nonce           TEXT    NOT NULL DEFAULT '',
+    status          TEXT    NOT NULL DEFAULT 'ok',  -- ok | auth_invalid | rate_limited
+    last_checked_at TEXT    NOT NULL DEFAULT '',
+    updated_at      TEXT    NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_credential_name ON credential(name);
+
+CREATE TABLE IF NOT EXISTS transfer_task (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    idem_key      TEXT    NOT NULL,
+    kind          TEXT    NOT NULL DEFAULT 'share',  -- share | crosspan
+    state         TEXT    NOT NULL DEFAULT 'pending',
+    share_url     TEXT    NOT NULL DEFAULT '',
+    target_dir    TEXT    NOT NULL DEFAULT '',
+    failure_reason TEXT   NOT NULL DEFAULT '',
+    raw_error     TEXT    NOT NULL DEFAULT '',
+    elapsed_ms    INTEGER NOT NULL DEFAULT 0,
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT    NOT NULL,
+    updated_at    TEXT    NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transfer_task_idem ON transfer_task(idem_key);
+CREATE INDEX IF NOT EXISTS idx_transfer_task_state ON transfer_task(state);
+
+CREATE TABLE IF NOT EXISTS transfer_subtask (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id        INTEGER NOT NULL,
+    file_path      TEXT    NOT NULL DEFAULT '',
+    size           INTEGER NOT NULL DEFAULT 0,
+    uploaded_parts INTEGER NOT NULL DEFAULT 0,
+    total_parts    INTEGER NOT NULL DEFAULT 0,
+    state          TEXT    NOT NULL DEFAULT 'pending', -- pending|done|failed|skipped
+    reason         TEXT    NOT NULL DEFAULT '',
+    created_at     TEXT    NOT NULL,
+    updated_at     TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_subtask_task ON transfer_subtask(task_id);
+
+CREATE TABLE IF NOT EXISTS transfer_record (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    idem_key   TEXT    NOT NULL,
+    task_id    INTEGER NOT NULL DEFAULT 0,
+    result     TEXT    NOT NULL DEFAULT '',
+    created_at TEXT    NOT NULL,
+    updated_at TEXT    NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transfer_record_idem ON transfer_record(idem_key);
+
+-- ===== BR-7 健康与告警 =====
+CREATE TABLE IF NOT EXISTS probe_record (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    round_id   TEXT    NOT NULL DEFAULT '',
+    target     TEXT    NOT NULL,
+    kind       TEXT    NOT NULL DEFAULT 'liveness', -- liveness | function | deep
+    result     TEXT    NOT NULL,                    -- ok | fail | no_signal
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    detail     TEXT    NOT NULL DEFAULT '',
+    raw        TEXT    NOT NULL DEFAULT '',
+    created_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_probe_record_target_time ON probe_record(target, created_at);
+
+CREATE TABLE IF NOT EXISTS alert_state (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedupe_key       TEXT    NOT NULL,
+    level            TEXT    NOT NULL DEFAULT 'warning', -- critical | warning | info
+    state            TEXT    NOT NULL DEFAULT 'open',    -- open | resolved
+    title            TEXT    NOT NULL DEFAULT '',
+    detail           TEXT    NOT NULL DEFAULT '',
+    first_seen_at    TEXT    NOT NULL DEFAULT '',
+    resolved_at      TEXT    NOT NULL DEFAULT '',
+    last_notified_at TEXT    NOT NULL DEFAULT '',
+    updated_at       TEXT    NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_state_key ON alert_state(dedupe_key);
+
+CREATE TABLE IF NOT EXISTS notifier (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT    NOT NULL,
+    kind       TEXT    NOT NULL DEFAULT 'feishu', -- feishu | wecom | agent | webhook
+    endpoint   TEXT    NOT NULL DEFAULT '',
+    secret     TEXT    NOT NULL DEFAULT '',
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT    NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notifier_name ON notifier(name);
+
+CREATE TABLE IF NOT EXISTS notify_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    notifier   TEXT    NOT NULL DEFAULT '',
+    dedupe_key TEXT    NOT NULL DEFAULT '',
+    level      TEXT    NOT NULL DEFAULT '',
+    title      TEXT    NOT NULL DEFAULT '',
+    attempts   INTEGER NOT NULL DEFAULT 1,
+    ok         INTEGER NOT NULL DEFAULT 0,
+    error      TEXT    NOT NULL DEFAULT '',
+    created_at TEXT    NOT NULL
+);
+
+-- ===== BR-8 不变量守护 =====
+CREATE TABLE IF NOT EXISTS invariant_check (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    invariant  TEXT    NOT NULL,
+    api        TEXT    NOT NULL DEFAULT '',
+    field_path TEXT    NOT NULL DEFAULT '',
+    value      TEXT    NOT NULL DEFAULT '',
+    verdict    TEXT    NOT NULL DEFAULT '',  -- ok | violated | no_signal
+    read_at    TEXT    NOT NULL DEFAULT '',
+    detail     TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_invariant_check_inv ON invariant_check(invariant, read_at);
+
+CREATE TABLE IF NOT EXISTS invariant_state (
+    invariant     TEXT PRIMARY KEY,
+    state         TEXT NOT NULL DEFAULT 'ok',
+    first_seen_at TEXT NOT NULL DEFAULT '',
+    updated_at    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS emby_sync_audit (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    operator    TEXT    NOT NULL DEFAULT '',
+    switch_name TEXT    NOT NULL DEFAULT '',
+    old_value   TEXT    NOT NULL DEFAULT '',
+    new_value   TEXT    NOT NULL DEFAULT '',
+    reason      TEXT    NOT NULL DEFAULT '',
+    created_at  TEXT    NOT NULL
+);
+
+-- ===== BR-9 容量与配额 =====
+CREATE TABLE IF NOT EXISTS capacity_snapshot (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    target      TEXT    NOT NULL,                  -- p115 | quark | host_disk | library_index
+    total       INTEGER NOT NULL DEFAULT 0,
+    used        INTEGER NOT NULL DEFAULT 0,
+    free        INTEGER NOT NULL DEFAULT 0,
+    source      TEXT    NOT NULL DEFAULT '',
+    signal      TEXT    NOT NULL DEFAULT 'ok',     -- ok | no_signal
+    detail      TEXT    NOT NULL DEFAULT '',
+    captured_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_capacity_target_time ON capacity_snapshot(target, captured_at);
+
+-- ===== BR-10 统一入口与认证 =====
+CREATE TABLE IF NOT EXISTS exposure_item (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    service        TEXT    NOT NULL,
+    addr           TEXT    NOT NULL DEFAULT '',
+    public_visible INTEGER NOT NULL DEFAULT 0,
+    auth_state     TEXT    NOT NULL DEFAULT '',
+    risk_level     TEXT    NOT NULL DEFAULT '',
+    updated_at     TEXT    NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_exposure_service ON exposure_item(service);
+
+CREATE TABLE IF NOT EXISTS login_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    username   TEXT    NOT NULL DEFAULT '',
+    ip         TEXT    NOT NULL DEFAULT '',
+    ua         TEXT    NOT NULL DEFAULT '',
+    ok         INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_log_time ON login_log(ip, created_at);
+
+CREATE TABLE IF NOT EXISTS session (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    token      TEXT    NOT NULL,
+    username   TEXT    NOT NULL DEFAULT '',
+    expires_at TEXT    NOT NULL DEFAULT '',
+    created_at TEXT    NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_session_token ON session(token);
+
+CREATE TABLE IF NOT EXISTS account (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    username    TEXT    NOT NULL,
+    pw_hash     TEXT    NOT NULL,
+    pw_salt     TEXT    NOT NULL DEFAULT '',
+    must_change INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT    NOT NULL,
+    updated_at  TEXT    NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_account_username ON account(username);
+
+-- ===== BR-11 报告、留存与配置快照 =====
+CREATE TABLE IF NOT EXISTS report (
+    id           TEXT    PRIMARY KEY,
+    started_at   TEXT    NOT NULL,
+    elapsed_ms   INTEGER NOT NULL DEFAULT 0,
+    ok           INTEGER NOT NULL DEFAULT 0,
+    summary_json TEXT    NOT NULL DEFAULT '',
+    created_at   TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS report_artifact (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id  TEXT    NOT NULL DEFAULT '',
+    day        TEXT    NOT NULL DEFAULT '',
+    kind       TEXT    NOT NULL DEFAULT '',  -- raw | summary
+    path       TEXT    NOT NULL DEFAULT '',
+    bytes      INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_report_artifact_day ON report_artifact(day, kind);
+
+CREATE TABLE IF NOT EXISTS config_snapshot (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    sha          TEXT    NOT NULL DEFAULT '',
+    content_json TEXT    NOT NULL DEFAULT '',
+    created_at   TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS retention_policy (
+    name         TEXT    PRIMARY KEY,
+    raw_days     INTEGER NOT NULL DEFAULT 7,
+    summary_days INTEGER NOT NULL DEFAULT 90,
+    max_bytes    INTEGER NOT NULL DEFAULT 209715200,
+    updated_at   TEXT    NOT NULL
+);
