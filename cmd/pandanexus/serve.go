@@ -44,6 +44,9 @@ func runServe(args []string) error {
 	}
 
 	srv := server.New(cfg, st, version)
+	if err := srv.SeedExposures(ctx); err != nil {
+		log.Printf("serve: 写入暴露面清单失败: %v", err)
+	}
 	listen := cfg.Server.Addr
 	if *addr != "" {
 		listen = *addr

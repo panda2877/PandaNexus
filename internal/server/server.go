@@ -6,13 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"html/template"
 	"net/http"
 	"time"
 
+	"pandanexus/internal/auth"
 	"pandanexus/internal/config"
+	"pandanexus/internal/onboard"
+	"pandanexus/internal/report"
+	"pandanexus/internal/search"
 	"pandanexus/internal/store"
+	"pandanexus/internal/transfer"
 )
 
 // Server 是中枢 HTTP 服务。
@@ -22,6 +25,13 @@ type Server struct {
 	version string
 	started time.Time
 	mux     *http.ServeMux
+
+	// 简易版前端与认证所需的服务（见 web.go prepareWeb）。
+	auth     *auth.Service
+	report   *report.Service
+	transfer *transfer.Service
+	agg      *search.Aggregator
+	onboard  onboard.Info
 }
 
 // New 构造服务并注册路由。
@@ -30,11 +40,31 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 		cfg: cfg, st: st, version: version, started: time.Now(),
 		mux: http.NewServeMux(),
 	}
+	s.prepareWeb()
+
+	// 公开（不需会话）：探活、登录/设置/退出、Emby 协议路径（Emby 自认证，BR-10.3）。
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /api/v1/health", s.handleAPIHealth)
-	s.mux.HandleFunc("GET /api/v1/config", s.handleAPIConfig)
-	s.mux.HandleFunc("GET /api/v1/version", s.handleAPIVersion)
-	s.mux.HandleFunc("GET /", s.handleHome)
+	s.mux.HandleFunc("GET /login", s.handleLoginPage)
+	s.mux.HandleFunc("POST /login", s.handleLogin)
+	s.mux.HandleFunc("POST /setup", s.handleSetup)
+	s.mux.HandleFunc("POST /logout", s.handleLogout)
+	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} {
+		s.mux.HandleFunc(m+" /emby/", s.handleEmbyProxy)
+	}
+
+	// 需要会话（BR-10.1/10.2）：页面与 API。
+	s.mux.HandleFunc("GET /api/v1/config", s.withAuth(s.handleAPIConfig))
+	s.mux.HandleFunc("GET /api/v1/version", s.withAuth(s.handleAPIVersion))
+	s.mux.HandleFunc("GET /", s.withAuth(s.handleHomePage))
+	s.mux.HandleFunc("GET /search", s.withAuth(s.handleSearchPage))
+	s.mux.HandleFunc("GET /transfers", s.withAuth(s.handleTransfersPage))
+	s.mux.HandleFunc("POST /transfers", s.withAuth(s.handleTransferSubmit))
+	s.mux.HandleFunc("POST /transfers/retry", s.withAuth(s.handleTransferRetry))
+	s.mux.HandleFunc("GET /health", s.withAuth(s.handleHealthPage))
+	s.mux.HandleFunc("GET /onboard", s.withAuth(s.handleOnboardPage))
+	s.mux.HandleFunc("GET /reports", s.withAuth(s.handleReportsPage))
+	s.mux.HandleFunc("GET /reports/export", s.withAuth(s.handleReportExport))
 	return s
 }
 
@@ -113,79 +143,6 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleAPIVersion(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"version": s.version})
-}
-
-type homeData struct {
-	Version   string
-	Addr      string
-	DataDir   string
-	MediaRoot string
-	Uptime    string
-	BaseURL   string
-	HasProxy  bool
-	HasEmby   bool
-	HasTMDB   bool
-}
-
-var homeTpl = template.Must(template.New("home").Parse(`<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PandaNexus 中枢</title>
-<style>
-  :root { color-scheme: light dark; }
-  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; padding: 32px; line-height: 1.6; }
-  main { max-width: 720px; margin: 0 auto; }
-  h1 { margin: 0 0 4px; font-size: 22px; }
-  .sub { opacity: .65; font-size: 13px; margin-bottom: 24px; }
-  table { border-collapse: collapse; width: 100%; font-size: 14px; }
-  td { padding: 6px 0; border-bottom: 1px solid rgba(127,127,127,.25); vertical-align: top; }
-  td:first-child { width: 160px; opacity: .65; }
-  code { font-size: 12px; padding: 1px 5px; border-radius: 4px; background: rgba(127,127,127,.18); }
-  a { color: inherit; }
-</style>
-</head>
-<body>
-<main>
-  <h1>PandaNexus 中枢</h1>
-  <div class="sub">v{{.Version}} · 运行 {{.Uptime}}</div>
-  <table>
-    <tr><td>监听</td><td><code>{{.Addr}}</code>{{if .BaseURL}} · 对外 <code>{{.BaseURL}}</code>{{end}}</td></tr>
-    <tr><td>数据目录</td><td><code>{{.DataDir}}</code></td></tr>
-    <tr><td>媒体库根</td><td><code>{{.MediaRoot}}</code></td></tr>
-    <tr><td>出网代理</td><td>{{if .HasProxy}}已配置{{else}}未配置{{end}}</td></tr>
-    <tr><td>Emby</td><td>{{if .HasEmby}}已配置{{else}}未配置{{end}}</td></tr>
-    <tr><td>TMDB</td><td>{{if .HasTMDB}}已配置{{else}}未配置{{end}}</td></tr>
-    <tr><td>健康检查</td><td><a href="/api/v1/health">/api/v1/health</a></td></tr>
-    <tr><td>脱敏配置</td><td><a href="/api/v1/config">/api/v1/config</a></td></tr>
-  </table>
-  <p style="margin-top:28px;font-size:13px;opacity:.6">中枢：搜盘 → 转存 → 整理 → 刮削 → .strm 入库 → Emby 302 播放；播放流量不经过中枢。</p>
-</main>
-</body>
-</html>`))
-
-func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
-		return
-	}
-	red := s.cfg.Redacted()
-	data := homeData{
-		Version:   s.version,
-		Addr:      s.cfg.Server.Addr,
-		DataDir:   s.cfg.Data.Dir,
-		MediaRoot: s.cfg.Media.Root,
-		Uptime:    time.Since(s.started).Round(time.Second).String(),
-		BaseURL:   s.cfg.Server.BaseURL,
-		HasProxy:  red.Proxy.URL != "",
-		HasEmby:   red.Emby.BaseURL != "",
-		HasTMDB:   red.TMDB.APIKey != "",
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := homeTpl.Execute(w, data); err != nil {
-		http.Error(w, fmt.Sprintf("template: %v", err), http.StatusInternalServerError)
-	}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

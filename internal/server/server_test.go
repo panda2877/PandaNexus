@@ -31,6 +31,27 @@ func newTestServer(t *testing.T) (*Server, *store.Store) {
 	return New(cfg, st, "test"), st
 }
 
+// login 创建账号并登录，返回带会话 cookie 的请求构造器。
+func login(t *testing.T, s *Server) func(method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	_ = s.auth.CreateAccount(t.Context(), "tester", "password123")
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=tester&password=password123"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("login code=%d", rec.Code)
+	}
+	cookie := rec.Result().Cookies()[0]
+	return func(method, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		r.AddCookie(cookie)
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, r)
+		return rr
+	}
+}
+
 func TestHealthz(t *testing.T) {
 	s, _ := newTestServer(t)
 	rec := httptest.NewRecorder()
@@ -58,8 +79,8 @@ func TestAPIHealth(t *testing.T) {
 
 func TestAPIConfigRedacted(t *testing.T) {
 	s, _ := newTestServer(t)
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
+	do := login(t, s)
+	rec := do(http.MethodGet, "/api/v1/config")
 	body := rec.Body.String()
 	if strings.Contains(body, "SECRET") {
 		t.Fatalf("secret leaked: %s", body)
@@ -71,8 +92,14 @@ func TestAPIConfigRedacted(t *testing.T) {
 
 func TestHome(t *testing.T) {
 	s, _ := newTestServer(t)
+	// 未登录跳转登录页
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("unauthenticated /: want 303, got %d", rec.Code)
+	}
+	do := login(t, s)
+	rec = do(http.MethodGet, "/")
 	if rec.Code != 200 {
 		t.Fatalf("code=%d", rec.Code)
 	}
@@ -81,8 +108,7 @@ func TestHome(t *testing.T) {
 		t.Errorf("home body: %s", body)
 	}
 	// 未知路径 404
-	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
+	rec = do(http.MethodGet, "/nope")
 	if rec.Code != 404 {
 		t.Errorf("want 404, got %d", rec.Code)
 	}

@@ -122,8 +122,8 @@ func (p *vP115) Quota(_ context.Context) (int64, int64, error) {
 }
 
 type vQuark struct {
-	files   []transfer.ShareFile
-	deleted []string
+	files    []transfer.ShareFile
+	deleted  []string
 	failNext error
 }
 
@@ -490,7 +490,7 @@ func verifyBR5(ctx context.Context, st *store.Store, v *verifier, root string) {
 	rel, _ := strm.MovieRelPath("科幻", title, 2014, "1080p")
 	itemID, _ := st.InsertMediaItem(ctx, store.MediaItem{
 		Kind: "movie", Title: title, Year: 2014, P115FileID: fileID,
-		P115Path: "/电影/科幻/" + title + " (2014)/" + title + " (2014) - 1080p.mkv",
+		P115Path:    "/电影/科幻/" + title + " (2014)/" + title + " (2014) - 1080p.mkv",
 		StrmRelPath: rel, Category: "科幻",
 	})
 	for _, to := range []string{library.StateIdentified, library.StateOrganized, library.StateScraped} {
@@ -647,7 +647,7 @@ func verifyBR9(ctx context.Context, st *store.Store, v *verifier, root string) {
 }
 
 type countingQuota struct {
-	n          *int
+	n           *int
 	total, used int64
 }
 

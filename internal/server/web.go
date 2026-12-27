@@ -1,0 +1,738 @@
+// web.go 简易版前端：登录页、总览、搜盘、转存任务、健康、客户端接入、报告。
+// 方案约束：SSR + 原生 JS，无前端框架与构建链（docs/tech/cross-cutting.md T-2.6）。
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"html/template"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/skip2/go-qrcode"
+
+	"pandanexus/internal/auth"
+	"pandanexus/internal/onboard"
+	"pandanexus/internal/report"
+	"pandanexus/internal/search"
+	"pandanexus/internal/transfer"
+)
+
+const sessionCookie = "pn_session"
+
+// ---------- 布局与共享资源 ----------
+
+const layoutHead = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · PandaNexus</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; padding: 0 24px 40px; line-height: 1.6; }
+  main { max-width: 860px; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px; padding: 18px 0 10px; border-bottom: 1px solid rgba(127,127,127,.25); margin-bottom: 20px; }
+  header h1 { margin: 0; font-size: 18px; }
+  nav a { margin-right: 12px; font-size: 14px; color: inherit; text-decoration: none; opacity: .8; }
+  nav a.cur { opacity: 1; font-weight: 600; text-decoration: underline; }
+  .sub { opacity: .6; font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  td, th { padding: 6px 8px 6px 0; border-bottom: 1px solid rgba(127,127,127,.2); text-align: left; vertical-align: top; }
+  th { opacity: .6; font-weight: 600; }
+  code { font-size: 12px; padding: 1px 5px; border-radius: 4px; background: rgba(127,127,127,.18); word-break: break-all; }
+  a { color: inherit; }
+  form.inline { display: inline; }
+  input[type=text], input[type=password], input[type=url] { font: inherit; padding: 6px 8px; border: 1px solid rgba(127,127,127,.4); border-radius: 6px; background: transparent; color: inherit; }
+  button { font: inherit; padding: 6px 14px; border: 1px solid rgba(127,127,127,.4); border-radius: 6px; background: rgba(127,127,127,.12); color: inherit; cursor: pointer; }
+  .ok { color: #2e7d32; } .warn { color: #b26a00; } .bad { color: #c62828; }
+  .card { border: 1px solid rgba(127,127,127,.25); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+  .big { font-size: 22px; font-weight: 600; }
+  .err { color: #c62828; }
+</style>
+</head>
+<body>
+<main>
+{{if .Nav}}<header>
+  <h1>PandaNexus 中枢</h1>
+  <nav>
+    <a href="/" class="{{if eq .Nav "home"}}cur{{end}}">总览</a>
+    <a href="/search" class="{{if eq .Nav "search"}}cur{{end}}">搜盘</a>
+    <a href="/transfers" class="{{if eq .Nav "transfers"}}cur{{end}}">转存</a>
+    <a href="/health" class="{{if eq .Nav "health"}}cur{{end}}">健康</a>
+    <a href="/onboard" class="{{if eq .Nav "onboard"}}cur{{end}}">客户端接入</a>
+    <a href="/reports" class="{{if eq .Nav "reports"}}cur{{end}}">报告</a>
+  </nav>
+  <form class="inline" method="post" action="/logout" style="margin-left:auto"><button>退出</button></form>
+</header>{{end}}
+{{.Body}}
+</main>
+</body>
+</html>`
+
+type layoutData struct {
+	Title string
+	Nav   string
+	Body  template.HTML
+}
+
+type viewData struct {
+	Title string
+	Nav   string
+	Data  any
+}
+
+var bodyTpls = map[string]*template.Template{}
+
+func render(w http.ResponseWriter, name string, nav string, title string, data any) {
+	t := bodyTpls[name]
+	if t == nil {
+		http.Error(w, "template missing: "+name, http.StatusInternalServerError)
+		return
+	}
+	var body strings.Builder
+	if err := t.Execute(&body, data); err != nil {
+		http.Error(w, fmt.Sprintf("模板渲染失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = layoutTpl.Execute(w, layoutData{Title: title, Nav: nav, Body: template.HTML(body.String())})
+}
+
+var layoutTpl = template.Must(template.New("layout").Parse(layoutHead))
+
+func addPage(name, src string) {
+	bodyTpls[name] = template.Must(template.New(name).Parse(src))
+}
+
+func init() {
+	addPage("login", `{{if .Setup}}
+<h1>首次设置</h1>
+<p class="sub">尚无账号。创建唯一的登录账号（口令至少 8 位），之后所有中枢页面需登录访问。</p>
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<div class="card">
+<form method="post" action="/setup">
+  <p>用户名 <input type="text" name="username" value="panda" required></p>
+  <p>口令　 <input type="password" name="password" required minlength="8"></p>
+  <button>创建账号</button>
+</form>
+</div>
+{{else}}
+<h1>登录</h1>
+<p class="sub">PandaNexus 中枢</p>
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<div class="card">
+<form method="post" action="/login">
+  <p>用户名 <input type="text" name="username" required autofocus></p>
+  <p>口令　 <input type="password" name="password" required></p>
+  <button>登录</button>
+</form>
+</div>
+{{end}}`)
+
+	addPage("home", `<div class="sub">v{{.Version}} · 运行 {{.Uptime}}</div>
+<div class="grid" style="margin-top:14px">
+  <div class="card"><div class="sub">转存任务</div><div class="big">{{.TransferCount}}</div><a href="/transfers" class="sub">查看</a></div>
+  <div class="card"><div class="sub">未识别条目</div><div class="big">{{.Unmatched}}</div><div class="sub">BR-3 整理</div></div>
+  <div class="card"><div class="sub">缺失元数据</div><div class="big">{{.MetaMissing}}</div><div class="sub">BR-4 刮削</div></div>
+  <div class="card"><div class="sub">入库任务</div><div class="big">{{.IndexTasks}}</div><div class="sub">BR-5 入库</div></div>
+</div>
+<div class="card">
+  <table>
+    <tr><td>监听</td><td><code>{{.Addr}}</code>{{if .BaseURL}} · 对外 <code>{{.BaseURL}}</code>{{end}}</td></tr>
+    <tr><td>数据目录</td><td><code>{{.DataDir}}</code></td></tr>
+    <tr><td>媒体库根</td><td><code>{{.MediaRoot}}</code></td></tr>
+    <tr><td>出网代理</td><td>{{if .HasProxy}}<span class="ok">已配置</span>{{else}}未配置{{end}}</td></tr>
+    <tr><td>Emby</td><td>{{if .HasEmby}}<span class="ok">已配置</span>{{else}}未配置{{end}}</td></tr>
+    <tr><td>TMDB</td><td>{{if .HasTMDB}}<span class="ok">已配置</span>{{else}}未配置{{end}}</td></tr>
+    <tr><td>健康检查</td><td><a href="/api/v1/health">/api/v1/health</a></td></tr>
+    <tr><td>脱敏配置</td><td><a href="/api/v1/config">/api/v1/config</a></td></tr>
+  </table>
+</div>
+<p class="sub">中枢：搜盘 → 转存 → 整理 → 刮削 → .strm 入库 → Emby 302 播放；播放流量不经过中枢。</p>`)
+
+	addPage("search", `<h1>搜盘</h1>
+<p class="sub">按来源分组显示结果，不排序；已入库的条目标记出来。也可直接粘贴分享链接转存。</p>
+<div class="card">
+<form method="get" action="/search">
+  <input type="text" name="q" value="{{.Q}}" placeholder="片名，如 星际穿越" style="width:60%">
+  <button>搜索</button>
+</form>
+</div>
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+{{if .Searched}}
+  {{if .Sources}}
+  <div class="card">
+    <div class="sub">关键词「{{.Q}}」 · 来源 {{len .Sources}} 个 · 耗时 {{.ElapsedMS}}ms</div>
+    {{range .Sources}}
+      <h3 style="margin:14px 0 6px;font-size:15px">{{.Source}} <span class="sub">({{.Status}} · {{.ElapsedMS}}ms)</span>{{if .Err}} <span class="bad">{{.Err}}</span>{{end}}</h3>
+      {{if .Items}}
+      <table>
+        <tr><th>标题</th><th>网盘</th><th>画质</th><th>入库</th><th></th></tr>
+        {{range .Items}}
+        <tr>
+          <td>{{.Title}}</td><td>{{.PanType}}</td><td>{{.Quality}}</td>
+          <td>{{if .InLibrary}}<span class="ok">已在库</span>{{else}}—{{end}}</td>
+          <td>{{if .ShareURL}}<form class="inline" method="post" action="/transfers">{{with $.TargetDir}}<input type="hidden" name="target_dir" value="{{.}}">{{end}}<input type="hidden" name="share_url" value="{{.ShareURL}}"><button>转存</button></form>{{end}}</td>
+        </tr>
+        {{end}}
+      </table>
+      {{else}}<p class="sub">无结果</p>{{end}}
+    {{end}}
+  </div>
+  {{else}}
+  <p class="sub">尚未配置搜盘来源（BR-1 基线见 docs/todo.md M-1）。可先在下方粘贴分享链接直接转存。</p>
+  {{end}}
+{{end}}
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">直接粘贴链接转存</h3>
+  <form method="post" action="/transfers">
+    <p>分享链接 <input type="text" name="share_url" placeholder="https://..." style="width:60%" required></p>
+    <p>目标目录 <input type="text" name="target_dir" value="{{.TargetDir}}" style="width:60%" required></p>
+    <button>提交转存任务</button>
+  </form>
+</div>`)
+
+	addPage("transfers", `<h1>转存任务</h1>
+<p class="sub">全局单写 worker，串行执行；重复提交同一链接与目录不会新建任务（幂等）。</p>
+<div class="card">
+<form method="post" action="/transfers">
+  <p>分享链接 <input type="text" name="share_url" placeholder="https://..." style="width:60%" required></p>
+  <p>目标目录 <input type="text" name="target_dir" value="{{.TargetDir}}" style="width:60%" required></p>
+  <button>提交</button>
+</form>
+</div>
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<div class="card">
+{{if .Tasks}}
+<table>
+  <tr><th>#</th><th>类型</th><th>状态</th><th>链接</th><th>目标目录</th><th>失败原因</th><th></th></tr>
+  {{range .Tasks}}
+  <tr>
+    <td>{{.ID}}</td><td>{{.Kind}}</td><td>{{.State}}</td>
+    <td><code>{{.ShareURL}}</code></td><td>{{.TargetDir}}</td>
+    <td>{{if .FailureReason}}<span class="bad">{{.FailureReason}}</span>{{else}}—{{end}}</td>
+    <td>{{if or (eq .State "failed") (eq .State "rate_limited") (eq .State "auth_invalid")}}<form class="inline" method="post" action="/transfers/retry"><input type="hidden" name="id" value="{{.ID}}"><button>重试</button></form>{{end}}</td>
+  </tr>
+  {{end}}
+</table>
+{{else}}<p class="sub">暂无任务。</p>{{end}}
+</div>`)
+
+	addPage("health", `<h1>健康与状态</h1>
+<p class="sub">巡检探测、告警、不变量与容量快照，数据来自库里最近记录。</p>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">最近探测</h3>
+  {{if .Probes}}
+  <table><tr><th>目标</th><th>类型</th><th>结果</th><th>耗时</th><th>详情</th><th>时间</th></tr>
+  {{range .Probes}}<tr><td>{{.Target}}</td><td>{{.Kind}}</td><td>{{if eq .Result "ok"}}<span class="ok">{{.Result}}</span>{{else}}<span class="bad">{{.Result}}</span>{{end}}</td><td>{{.ElapsedMS}}ms</td><td>{{.Detail}}</td><td class="sub">{{.CreatedAt}}</td></tr>{{end}}
+  </table>{{else}}<p class="sub">暂无探测记录。</p>{{end}}
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">告警</h3>
+  {{if .Alerts}}
+  <table><tr><th>级别</th><th>状态</th><th>标题</th><th>首次</th><th>恢复</th></tr>
+  {{range .Alerts}}<tr><td>{{.Level}}</td><td>{{if eq .State "open"}}<span class="bad">{{.State}}</span>{{else}}<span class="ok">{{.State}}</span>{{end}}</td><td>{{.Title}}{{if .Detail}} <span class="sub">{{.Detail}}</span>{{end}}</td><td class="sub">{{.FirstSeenAt}}</td><td class="sub">{{.ResolvedAt}}</td></tr>{{end}}
+  </table>{{else}}<p class="sub">暂无告警。</p>{{end}}
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">不变量（BR-8）</h3>
+  {{if .Invariants}}
+  <table><tr><th>不变量</th><th>判定</th><th>字段</th><th>值</th><th>时间</th></tr>
+  {{range .Invariants}}<tr><td>{{.Invariant}}</td><td>{{if eq .Verdict "ok"}}<span class="ok">{{.Verdict}}</span>{{else if eq .Verdict "violated"}}<span class="bad">{{.Verdict}}</span>{{else}}<span class="warn">{{.Verdict}}</span>{{end}}</td><td>{{.FieldPath}}</td><td>{{.Value}}</td><td class="sub">{{.ReadAt}}</td></tr>{{end}}
+  </table>{{else}}<p class="sub">暂无巡检记录。</p>{{end}}
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">容量（BR-9）</h3>
+  {{if .Capacity}}
+  <table><tr><th>目标</th><th>已用</th><th>总量</th><th>剩余</th><th>信号</th><th>采集</th></tr>
+  {{range .Capacity}}<tr><td>{{.Target}}</td><td>{{.Used}}</td><td>{{.Total}}</td><td>{{.Free}}</td><td>{{.Signal}}</td><td class="sub">{{.CapturedAt}}</td></tr>{{end}}
+  </table>{{else}}<p class="sub">暂无容量快照。</p>{{end}}
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">暴露面（BR-10.5）</h3>
+  {{if .Exposures}}
+  <table><tr><th>服务</th><th>地址</th><th>对外</th><th>认证</th><th>风险</th></tr>
+  {{range .Exposures}}<tr><td>{{.Service}}</td><td><code>{{.Addr}}</code></td><td>{{if .PublicVisible}}<span class="warn">是</span>{{else}}否{{end}}</td><td>{{.AuthState}}</td><td>{{.RiskLevel}}</td></tr>{{end}}
+  </table>{{else}}<p class="sub">暂无暴露面清单（启动时自动写入）。</p>{{end}}
+</div>`)
+
+	addPage("onboard", `<h1>客户端接入</h1>
+<p class="sub">所有客户端优先接推荐地址（走中枢入口 /emby，原样透传 302，不覆盖 Emby 认证）；播放流量不经过中枢。</p>
+<div class="card" style="text-align:center">
+  {{if .Info.QRPayload}}
+  {{if .QRDataURI}}<img src="{{.QRDataURI}}" alt="二维码" width="180" height="180" style="background:#fff;padding:6px;border-radius:8px">{{end}}
+  {{end}}
+  <div class="sub">推荐接入地址</div>
+  <div class="big" style="word-break:break-all">{{.Info.RecommendedBaseURL}}</div>
+  {{if .Info.WanURL}}<div class="sub">家外：{{.Info.WanURL}}</div>{{end}}
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">各设备步骤</h3>
+  {{range .Info.Profiles}}
+  <p><strong>{{.Device}} · {{.Client}}</strong></p>
+  <ol class="sub">{{range .Steps}}<li>{{.}}</li>{{end}}</ol>
+  {{end}}
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">可复制配置</h3>
+  <pre style="margin:0;font-size:12px;white-space:pre-wrap">{{.Snippet}}</pre>
+</div>
+<p class="sub">{{.Info.DiffNote}} {{.Info.AuthNote}}</p>`)
+
+	addPage("reports", `<h1>报告</h1>
+<p class="sub">按日健康摘要与巡检报告（BR-11）。</p>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">导出健康摘要</h3>
+  <form method="get" action="/reports/export">
+    从 <input type="text" name="from" value="{{.From}}" placeholder="YYYYMMDD" size="10">
+    到 <input type="text" name="to" value="{{.To}}" placeholder="YYYYMMDD" size="10">
+    <select name="format"><option value="md">Markdown</option><option value="json">JSON</option></select>
+    <button>导出</button>
+  </form>
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">最近报告</h3>
+  {{if .Reports}}
+  <table><tr><th>ID</th><th>开始时间</th><th>耗时</th><th>结果</th><th>摘要</th></tr>
+  {{range .Reports}}<tr><td>{{.ID}}</td><td class="sub">{{.StartedAt}}</td><td>{{.ElapsedMS}}ms</td><td>{{if .OK}}<span class="ok">ok</span>{{else}}<span class="bad">failed</span>{{end}}</td><td><code>{{.SummaryJSON}}</code></td></tr>{{end}}
+  </table>{{else}}<p class="sub">暂无报告。</p>{{end}}
+</div>`)
+}
+
+// ---------- 登录 / 会话 ----------
+
+type loginView struct {
+	Setup bool
+	Err   string
+}
+
+func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
+	if s.currentSession(r) != "" {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	render(w, "login", "", "登录", loginView{Setup: !s.auth.HasAccount(r.Context())})
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if s.auth.HasAccount(r.Context()) {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	_ = r.ParseForm()
+	username := strings.TrimSpace(r.FormValue("username"))
+	password := r.FormValue("password")
+	if err := s.auth.CreateAccount(r.Context(), username, password); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		render(w, "login", "", "首次设置", loginView{Setup: true, Err: err.Error()})
+		return
+	}
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	username := strings.TrimSpace(r.FormValue("username"))
+	password := r.FormValue("password")
+	ip := clientIP(r)
+	token, err := s.auth.Authenticate(r.Context(), username, password, ip, r.UserAgent())
+	if err != nil {
+		msg := "用户名或密码错误"
+		if errors.Is(err, auth.ErrTooManyAttempts) {
+			msg = "登录失败次数过多，请稍后再试"
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		render(w, "login", "", "登录", loginView{Err: msg})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: token, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, MaxAge: 7 * 24 * 3600,
+	})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		_ = s.auth.Logout(r.Context(), c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (s *Server) currentSession(r *http.Request) string {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return ""
+	}
+	if _, ok := s.auth.Verify(r.Context(), c.Value); !ok {
+		return ""
+	}
+	return c.Value
+}
+
+// withAuth 保护页面与 API：未登录的页面跳登录，API 返回 401。
+func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.currentSession(r) == "" {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "未登录"})
+				return
+			}
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func clientIP(r *http.Request) string {
+	if v := r.Header.Get("X-Forwarded-For"); v != "" {
+		if i := strings.IndexByte(v, ','); i > 0 {
+			v = v[:i]
+		}
+		return strings.TrimSpace(v)
+	}
+	host := r.RemoteAddr
+	if i := strings.LastIndexByte(host, ':'); i > 0 {
+		host = host[:i]
+	}
+	return host
+}
+
+// ---------- 页面 ----------
+
+type homeView struct {
+	Version       string
+	Uptime        string
+	Addr          string
+	BaseURL       string
+	DataDir       string
+	MediaRoot     string
+	HasProxy      bool
+	HasEmby       bool
+	HasTMDB       bool
+	TransferCount int
+	Unmatched     int
+	MetaMissing   int
+	IndexTasks    int
+}
+
+func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	red := s.cfg.Redacted()
+	v := homeView{
+		Version: s.version, Uptime: time.Since(s.started).Round(time.Second).String(),
+		Addr: s.cfg.Server.Addr, BaseURL: s.cfg.Server.BaseURL,
+		DataDir: s.cfg.Data.Dir, MediaRoot: s.cfg.Media.Root,
+		HasProxy: red.Proxy.URL != "", HasEmby: red.Emby.BaseURL != "", HasTMDB: red.TMDB.APIKey != "",
+	}
+	if s.st != nil {
+		v.TransferCount, _ = s.st.CountTransferTasks(r.Context())
+		v.Unmatched, _ = s.st.CountUnmatchedItems(r.Context())
+		v.MetaMissing, _ = s.st.CountMetadataMissing(r.Context())
+		v.IndexTasks, _ = s.st.CountLibraryIndexTasks(r.Context())
+	}
+	render(w, "home", "home", "总览", v)
+}
+
+type searchView struct {
+	Q         string
+	TargetDir string
+	Searched  bool
+	ElapsedMS int64
+	Sources   []search.SourceOutcome
+	Err       string
+}
+
+func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	v := searchView{Q: q, TargetDir: r.URL.Query().Get("target_dir")}
+	if v.TargetDir == "" {
+		v.TargetDir = "/pandanexus-transfer"
+	}
+	if q != "" && s.agg != nil {
+		resp, err := s.agg.Search(r.Context(), q)
+		if err != nil {
+			v.Err = err.Error()
+		} else {
+			v.Searched = true
+			v.ElapsedMS = resp.ElapsedMS
+			v.Sources = resp.Sources
+		}
+	}
+	render(w, "search", "search", "搜盘", v)
+}
+
+type transfersView struct {
+	Tasks     []transferTaskView
+	TargetDir string
+	Err       string
+}
+
+type transferTaskView struct {
+	ID            int64
+	Kind          string
+	State         string
+	ShareURL      string
+	TargetDir     string
+	FailureReason string
+}
+
+func (s *Server) handleTransfersPage(w http.ResponseWriter, r *http.Request) {
+	v := transfersView{TargetDir: "/pandanexus-transfer"}
+	if s.st != nil {
+		if tasks, err := s.st.ListTransferTasks(r.Context(), 100); err == nil {
+			for _, t := range tasks {
+				v.Tasks = append(v.Tasks, transferTaskView{
+					ID: t.ID, Kind: t.Kind, State: t.State, ShareURL: t.ShareURL,
+					TargetDir: t.TargetDir, FailureReason: t.FailureReason,
+				})
+			}
+		}
+	}
+	render(w, "transfers", "transfers", "转存", v)
+}
+
+func (s *Server) handleTransferSubmit(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	shareURL := strings.TrimSpace(r.FormValue("share_url"))
+	targetDir := strings.TrimSpace(r.FormValue("target_dir"))
+	if targetDir == "" {
+		targetDir = "/pandanexus-transfer"
+	}
+	if _, _, err := s.transfer.Submit(r.Context(), shareURL, targetDir, r.FormValue("kind")); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		render(w, "transfers", "transfers", "转存", transfersView{TargetDir: targetDir, Err: err.Error()})
+		return
+	}
+	http.Redirect(w, r, "/transfers", http.StatusSeeOther)
+}
+
+func (s *Server) handleTransferRetry(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	var id int64
+	_, _ = fmt.Sscanf(r.FormValue("id"), "%d", &id)
+	if id > 0 {
+		_ = s.transfer.Retry(r.Context(), id)
+	}
+	http.Redirect(w, r, "/transfers", http.StatusSeeOther)
+}
+
+type healthView struct {
+	Probes     probeRow
+	Alerts     []alertRow
+	Invariants []invRow
+	Capacity   []capRow
+	Exposures  []expoRow
+}
+
+type probeRow = []probeItem
+type probeItem = struct {
+	Target, Kind, Result, Detail, CreatedAt string
+	ElapsedMS                               int64
+}
+
+type alertRow = alertItem
+type alertItem = struct {
+	Level, State, Title, Detail, FirstSeenAt, ResolvedAt string
+}
+
+type invRow = invItem
+type invItem = struct {
+	Invariant, Verdict, FieldPath, Value, ReadAt string
+}
+
+type capRow = capItem
+type capItem = struct {
+	Target, Signal, CapturedAt string
+	Used, Total, Free          int64
+}
+
+type expoRow = expoItem
+type expoItem = struct {
+	Service, Addr, AuthState, RiskLevel string
+	PublicVisible                       bool
+}
+
+func (s *Server) handleHealthPage(w http.ResponseWriter, r *http.Request) {
+	v := healthView{}
+	if s.st != nil {
+		ctx := r.Context()
+		if recs, err := s.st.LatestProbeRecords(ctx, 60); err == nil {
+			for _, p := range recs {
+				v.Probes = append(v.Probes, probeItem{Target: p.Target, Kind: p.Kind, Result: p.Result, Detail: p.Detail, CreatedAt: p.CreatedAt, ElapsedMS: p.ElapsedMS})
+			}
+		}
+		if as, err := s.st.ListAlertStates(ctx, ""); err == nil {
+			for _, a := range as {
+				v.Alerts = append(v.Alerts, alertItem{Level: a.Level, State: a.State, Title: a.Title, Detail: a.Detail, FirstSeenAt: a.FirstSeenAt, ResolvedAt: a.ResolvedAt})
+			}
+		}
+		if cs, err := s.st.LatestInvariantChecks(ctx, ""); err == nil {
+			for _, c := range cs {
+				v.Invariants = append(v.Invariants, invItem{Invariant: c.Invariant, Verdict: c.Verdict, FieldPath: c.FieldPath, Value: c.Value, ReadAt: c.ReadAt})
+			}
+		}
+		if caps, err := s.st.LatestCapacity(ctx); err == nil {
+			for _, c := range caps {
+				v.Capacity = append(v.Capacity, capItem{Target: c.Target, Signal: c.Signal, CapturedAt: c.CapturedAt, Used: c.Used, Total: c.Total, Free: c.Free})
+			}
+		}
+		if ex, err := s.st.ListExposureItems(ctx); err == nil {
+			for _, e := range ex {
+				v.Exposures = append(v.Exposures, expoItem{Service: e.Service, Addr: e.Addr, AuthState: e.AuthState, RiskLevel: e.RiskLevel, PublicVisible: e.PublicVisible})
+			}
+		}
+	}
+	render(w, "health", "health", "健康", v)
+}
+
+type onboardView struct {
+	Info      onboard.Info
+	Snippet   string
+	QRDataURI template.URL
+}
+
+func (s *Server) handleOnboardPage(w http.ResponseWriter, r *http.Request) {
+	info := s.onboard
+	v := onboardView{Info: info, Snippet: info.Snippet()}
+	if png, err := qrcode.Encode(info.QRPayload, qrcode.Medium, 256); err == nil {
+		v.QRDataURI = template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(png))
+	}
+	render(w, "onboard", "onboard", "客户端接入", v)
+}
+
+type reportsView struct {
+	Reports []reportRow
+	From    string
+	To      string
+}
+
+type reportRow = reportItem
+type reportItem = struct {
+	ID, StartedAt, SummaryJSON string
+	ElapsedMS                  int64
+	OK                         bool
+}
+
+func (s *Server) handleReportsPage(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	v := reportsView{From: now.AddDate(0, 0, -7).Format("20060102"), To: now.Format("20060102")}
+	if s.st != nil {
+		if reps, err := s.st.ListReports(r.Context(), 30); err == nil {
+			for _, rep := range reps {
+				v.Reports = append(v.Reports, reportItem{ID: rep.ID, StartedAt: rep.StartedAt, SummaryJSON: rep.SummaryJSON, ElapsedMS: rep.ElapsedMS, OK: rep.OK})
+			}
+		}
+	}
+	render(w, "reports", "reports", "报告", v)
+}
+
+func (s *Server) handleReportExport(w http.ResponseWriter, r *http.Request) {
+	from := r.URL.Query().Get("from")
+	to := r.URL.Query().Get("to")
+	format := r.URL.Query().Get("format")
+	if from == "" || to == "" {
+		http.Error(w, "缺少 from/to（YYYYMMDD）", http.StatusBadRequest)
+		return
+	}
+	b, err := s.report.Export(from, to, format)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ct := "text/markdown; charset=utf-8"
+	if format == "json" {
+		ct = "application/json; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", ct)
+	_, _ = w.Write(b)
+}
+
+// ---------- /emby 透传（BR-10.3：入口层不覆盖 Emby 认证） ----------
+
+func (s *Server) handleEmbyProxy(w http.ResponseWriter, r *http.Request) {
+	base := strings.TrimSpace(s.cfg.Emby.BaseURL)
+	if base == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "未配置 emby.base_url"})
+		return
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "emby.base_url 非法"})
+		return
+	}
+	p := httputil.NewSingleHostReverseProxy(u)
+	orig := p.Director
+	p.Director = func(req *http.Request) {
+		orig(req)
+		req.URL.Path = strings.TrimPrefix(req.URL.Path, "/emby")
+		if req.URL.Path == "" {
+			req.URL.Path = "/"
+		}
+	}
+	p.ServeHTTP(w, r)
+}
+
+// ---------- 依赖注入 ----------
+
+// Deps 是可选的服务依赖（serve 装配；测试可为空）。
+type Deps struct {
+	Auth     *auth.Service
+	Search   *search.Aggregator
+	Transfer *transfer.Service
+	Report   *report.Service
+	Onboard  onboard.Info
+}
+
+// prepareWeb 在路由注册前准备好前端所需的服务。
+func (s *Server) prepareWeb() {
+	if s.auth == nil {
+		s.auth = auth.NewService(s.st, auth.Config{})
+	}
+	if s.report == nil {
+		s.report = report.NewService(s.st, report.Config{Dir: s.cfg.Data.Dir})
+	}
+	if s.transfer == nil {
+		s.transfer = transfer.NewService(s.st, nil, nil, nil, nil, transfer.DefaultConfig())
+	}
+	if s.agg == nil {
+		s.agg = search.New(s.st, nil, search.Config{})
+	}
+	if s.onboard.RecommendedBaseURL == "" {
+		entry := strings.TrimRight(s.cfg.Server.BaseURL, "/")
+		if entry == "" {
+			entry = "http://" + s.cfg.Server.Addr
+		}
+		native := strings.TrimRight(s.cfg.Emby.BaseURL, "/")
+		if native == "" {
+			native = "http://127.0.0.1:8096"
+		}
+		s.onboard = onboard.Build(entry, entry, entry, native)
+	}
+}
+
+// SeedExposures 在启动时写入默认暴露面清单（BR-10.5，幂等）。
+func (s *Server) SeedExposures(ctx context.Context) error {
+	entryPort := "8080"
+	if _, p, err := net.SplitHostPort(s.cfg.Server.Addr); err == nil && p != "" {
+		entryPort = p
+	}
+	embyPort := "8096"
+	if u, err := url.Parse(s.cfg.Emby.BaseURL); err == nil && u.Port() != "" {
+		embyPort = u.Port()
+	}
+	return s.auth.SeedExposures(ctx, auth.DefaultExposures(entryPort, embyPort, "22"))
+}
