@@ -72,3 +72,57 @@
 - **当前路径**：看用户安排——要么继续用真凭据/连内网把 M 与 V 项实测回填（M-2/M-3/M-4/M-6/M-8/V-1/V-4/V-6），要么先做界面/入口层（BR-6 / BR-10 的 HTTP 路由与登录页）
 - **进盒子后**：V-1 / V-2 / M-6 / M-7 / M-8 连内网实测并回填 BR-5（尤其 M-6 定续期分支、M-7 核神医助手职责）
 - 其后：U-1（TMDB Key）、U-2（内网采集）、U-6（分类规则口径）
+
+## 五、BR-5 网盘直链 / .strm 直连实测（当前主线）
+
+> 用户 2026-12-27 拍板：先不管盒子，在服务器（xibei16g）上把 `.strm` 直链写入 + 客户端直连网盘播放这条链路实测通。
+> 链路：115 文件（fileID）→ 中枢取直链 → 写 `.strm` 到 media root → 播放端读 `.strm` → 302/直连 115 CDN → 客户端拉流（不经过中枢）。
+> 现状：`internal/library`（Index/Renew/Refresh 状态机）、`internal/strm`（原子写）、`internal/probe`（url/strm/emby 探测）已用假适配器验证通过；
+> **缺**：`internal/linkprovider` 只有 `FakeProvider`，115 真实取链实现（p115.get_play_url）未写（待 M-2/M-6）；
+> 服务器上还没有 Emby（`emby.base_url` 为空）。
+
+### 步骤 0 — 输入（需要用户提供）
+
+| # | 需要什么 | 状态 |
+|---|---|---|
+| B-0.1 | 115 Cookie（浏览器登录 115 网页版复制） | ⬜ 待用户给 |
+| B-0.2 | 一个真实测试文件：115 分享链接，或文件在 115 的路径 | ⬜ 待用户给 |
+| B-0.3 | 播放端验证方式：A. 服务器装 Emby（docker 可用）；B. 先用 curl/Python 模拟直链请求 | ⬜ 待用户选 |
+
+### 步骤 1 — 115 取链实测（M-2 / M-6，核心未知）
+
+- B-1.1 Cookie 验证登录态有效
+- B-1.2 拿 fileID（列目录或转存分享链接）
+- B-1.3 调 115 取链接口，看返回 URL / 过期 / 状态码
+- B-1.4 实测直链要求：UA / Referer / Cookie 依赖、是否 302 CDN、有效期、Range 支持、是否绑 IP
+- 验收：对真实 fileID 拿到可返回 200/206 的直链；结论回填 docs/tech/br-05-*.md 与 M-2/M-6
+
+### 步骤 2 — 真实 LinkProvider + 写 .strm
+
+- B-2.1 `internal/linkprovider` 加 `p115` 实现（Fetch(ctx, fileID) → url, expireAt）
+- B-2.2 走 `library.Index` 写 `.strm` 到 media root，`strm_link` 记录 url hash 与过期
+- B-2.3 核对 `.strm` 内容/命名规范；重复索引为 unchanged
+- 验收：media root 下出现真实 `.strm`，内容是刚取到的 115 直链
+
+### 步骤 3 — 消费端 302 → 直连 115
+
+- B-3.1 `probe url` / curl 读 `.strm` 内 URL，带播放器 UA 请求，确认 200/206、Range、跳转链
+- B-3.2 若选 A：docker 装 Emby 接 media root，确认能扫出条目并返回 302；接 `/emby` 反代，补 `emby.base_url`
+- B-3.3 客户端（SenPlayer 等）实看起播、拖动
+- B-3.4 确认播放流量不经过中枢
+- 验收：客户端起播成功、拖动可 seek、服务器侧无大流量
+
+### 步骤 4 — 失效与续期
+
+- B-4.1 直链过期 → 403 → Refresh 判 link_invalid → 降级/续期重写 `.strm` → 再播成功
+- B-4.2 115 文件被删 → 404 → 标失效不删 `.strm`
+- B-4.3 中枢停机时已写好的 `.strm` 仍可播（BR-A9）
+- 验收：三条场景各跑一遍并留记录
+
+### 步骤 5 — 风控与观测
+
+- B-5.1 取链/探测频率遵守 BR-R1（单并发、抖动退避），探针结果落库进报告页
+
+### 步骤 6 — 回填文档
+
+- B-6.1 M-2 / M-6 / V-1 实测结论写回 `docs/tech/`，提交
