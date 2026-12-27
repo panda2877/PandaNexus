@@ -43,6 +43,9 @@ type Server struct {
 	library   *library.Service
 	qrMu      sync.Mutex
 	qrPending map[string]pendingQR
+	// Emby 入口层直链拦截：emby item id → pickcode 的短缓存（BR-5 §1 方案 1+2 落地）。
+	embyMu   sync.Mutex
+	embyPick map[string]embyPickEntry
 }
 
 // New 构造服务并注册路由。

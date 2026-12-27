@@ -163,6 +163,22 @@ FROM media_item WHERE p115_pickcode = ? AND p115_pickcode <> ''`, pickcode).Scan
 	return m, nil
 }
 
+// GetMediaItemByStrmRelPath 按 .strm 相对路径查条目。
+// 用途：Emby 入口层拦截直接播放拉流时，拿 Emby item.Path 反查中枢条目（BR-5 §1）。
+func (s *Store) GetMediaItemByStrmRelPath(ctx context.Context, rel string) (MediaItem, error) {
+	var m MediaItem
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, kind, title, year, tmdb_id, p115_file_id, p115_pickcode, p115_path,
+       strm_rel_path, category, state, failure_kind
+FROM media_item WHERE strm_rel_path = ? AND strm_rel_path <> ''`, rel).Scan(
+		&m.ID, &m.Kind, &m.Title, &m.Year, &m.TMDBID, &m.P115FileID, &m.P115Pickcode, &m.P115Path,
+		&m.StrmRelPath, &m.Category, &m.State, &m.FailureKind)
+	if err != nil {
+		return m, err
+	}
+	return m, nil
+}
+
 // UpdateMediaItemPickcode 回填条目的 115 pickcode。
 func (s *Store) UpdateMediaItemPickcode(ctx context.Context, id int64, pickcode string) error {
 	res, err := s.db.ExecContext(ctx,

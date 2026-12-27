@@ -679,16 +679,25 @@ func (s *Server) handleEmbyProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "emby.base_url 非法"})
 		return
 	}
-	p := httputil.NewSingleHostReverseProxy(u)
-	orig := p.Director
-	p.Director = func(req *http.Request) {
+	// 直接播放拉流：命中已入库条目 → 302 到换链端点，客户端自己直连 115 CDN，
+	// 播放载荷既不经过中枢也不经过 Emby（Emby 4.10 对 http .strm 是代理而不是 302，见 br-05 §1）。
+	p := strings.TrimPrefix(r.URL.Path, "/emby")
+	if p == "" {
+		p = "/"
+	}
+	if s.tryEmbyDirectPlay(w, r, p) {
+		return
+	}
+	proxy := httputil.NewSingleHostReverseProxy(u)
+	orig := proxy.Director
+	proxy.Director = func(req *http.Request) {
 		orig(req)
 		req.URL.Path = strings.TrimPrefix(req.URL.Path, "/emby")
 		if req.URL.Path == "" {
 			req.URL.Path = "/"
 		}
 	}
-	p.ServeHTTP(w, r)
+	proxy.ServeHTTP(w, r)
 }
 
 // ---------- 依赖注入 ----------

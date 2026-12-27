@@ -46,6 +46,9 @@ type Emby struct {
 	BaseURL        string `yaml:"base_url" json:"base_url"`
 	APIKey         string `yaml:"api_key" json:"api_key"`
 	LibraryRefresh bool   `yaml:"library_refresh" json:"library_refresh"`
+	// MediaMount 是 Emby 容器内挂载 media.root 的前缀（Emby 返回的 item Path 以它开头）。
+	// 默认 "/media"；用于把 Emby 的 item.Path 映射回中枢的 strm_rel_path。
+	MediaMount string `yaml:"media_mount" json:"media_mount"`
 }
 
 type TMDB struct {
@@ -119,6 +122,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Organize.Threshold <= 0 {
 		c.Organize.Threshold = d.Organize.Threshold
+	}
+	if strings.TrimSpace(c.Emby.MediaMount) == "" {
+		c.Emby.MediaMount = "/media"
 	}
 }
 

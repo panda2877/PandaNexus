@@ -31,7 +31,17 @@
 - 每个媒体条目在**本地 Emby 媒体库目录**生成一个 `.strm` 文件，内容为一单行 URL，两种模式：
   - `redirect`（默认）：`<entryBase>/play/<pickcode>` —— 中枢的 **302 换链端点**；
   - `direct`（UA 学习成功后）：该播放器 UA 的 **115 直链**。
-- Emby 播放 `.strm` → 302 到其内容 → 客户端**直连 115 CDN**，播放流量不经盒子、不经网关、不经 frp。
+- Emby 播放 `.strm` → 入口层发 302 → 客户端**直连 115 CDN**，播放流量不经盒子、不经网关、不经 frp。
+- **2026-12-27 服务器实测（Emby 4.10.3）：Emby 自己不 302，必须由入口层发。**
+  - Emby 对 `.strm` 里的 http URL **不是 302，而是由服务端 `HttpClient` 代理拉流**（`/Videos/{id}/stream` 200 把载荷代理给客户端）；
+  - 且 Emby 的 `HttpClient` **不带 User-Agent**（实测两跳 `UA=None`），115 直链 `f=1` 要求同 UA → Emby 代理必 403（`MediaBrowser.Model.Net.HttpException: Forbidden`，对外 500）；
+  - Emby 的 `ffprobe` 带 `Lavf/59.27.100` 且跟随 302 → 探测/转码路径可用（转码 200 正常出流，但载荷经服务器）。
+- **入口层拦截（`internal/server/emby_play.go`）**：中枢的 `/emby/*` 反代在转发前拦「直接播放拉流」请求：
+  - 命中路径：`/Videos/{id}/stream`、`/Videos/{id}/stream.{ext}`、`/Videos/{id}/original`、`/Items/{id}/Download`、`/Audio/{id}/stream`；
+  - 条件：`static=true`，或**不含**转码/续播参数（`VideoCodec`/`AudioCodec`/`TranscodingContainer`/`MaxStreamingBitrate`/`StartTimeTicks`/…）——带这些参数一律放过给 Emby；
+  - 定位：Emby `GET /Items?Ids={id}&Fields=Path`（**注意 Emby 没有 `GET /Items/{id}`，会 404 找不到文件**）→ `Path` 去掉 `emby.media_mount`（默认 `/media`）= `strm_rel_path` → `media_item.p115_pickcode`（5 分钟缓存）；
+  - 响应：`302 <PlayBaseURL>/<pickcode>`，`Cache-Control: no-store`；**不碰播放载荷**。
+  - 实测链路（xibei16g，公网入口 `:60725`）：客户端 UA `Infuse/7.6` → `/emby/Videos/7/stream?static=true…` → 302 `/play/c61lekjsvw6k7dmci` → 302 `cdnfhnfile.115cdn.net/…mkv?…` → `Range: bytes=0-1023` → **206**。无 `static` 但无转码参数的请求同样 302；带 `VideoCodec/AudioCodec` 的请求放过给 Emby（200，走 Emby 代理/转码）；`/emby/System/Info` 透传 200。
 - 302 换链端点：`GET /play/{pickcode}`
   - **公开**（不带中枢会话 cookie/口令）：客户端在此刻只有播放器自己的 UA；
   - 按**当次请求的 UA** 调 115 取链（M-6：`f=1` 要求同 UA），302 到 CDN；
