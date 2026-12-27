@@ -30,7 +30,7 @@ func fake115(t *testing.T, confirmed *bool) (*httptest.Server, *httptest.Server)
 	pass := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.Contains(r.URL.Path, "/login/qrcode/"):
-			_, _ = w.Write([]byte(`{"state":1,"code":0,"data":{"cookie":{"UID":"uid-1_A1_abcdef","CID":"cid","SEID":"seid","KID":"kid"}}}`))
+			_, _ = w.Write([]byte(`{"state":1,"code":0,"data":{"cookie":{"UID":"uid-1_A1_abcdef","CID":"cid","SEID":"seid","KID":"kid"},"user_id":12345678}}`))
 		case strings.Contains(r.URL.Path, "/check/sso"):
 			if strings.Contains(r.Header.Get("Cookie"), "UID=uid-1_A1_abcdef") {
 				_, _ = w.Write([]byte(`{"state":true,"message":"ok"}`))

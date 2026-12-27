@@ -209,7 +209,7 @@ func (p *P115) ExchangeQR(ctx context.Context, app, uid string) (Cookies, error)
 		Err   string `json:"error"`
 		Data  struct {
 			Cookie map[string]string `json:"cookie"`
-			UserID string            `json:"user_id"`
+			UserID any               `json:"user_id"` // 实测可能为数字而非字符串，按 any 兼容
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
