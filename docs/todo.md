@@ -88,7 +88,7 @@
 |---|---|---|
 | B-0.1 | 115 Cookie（已改为前端扫码绑定，凭据 AES-GCM 加密存 `credential` 表） | ✅ 已完成（账号 594267360，alipaymini，验活有效） |
 | B-0.2 | 一个真实测试文件：115 分享链接，或文件在 115 的路径 | ✅ 用用户 115 里的现成文件（`影视/整理/电影/华语电影/扬名立万 (2021) {tmdbid=895435}/扬名立万.2021.mkv`，pickcode c61lekjsvw6k7dmci；小文件 `41d2cb39….torrent`） |
-| B-0.3 | 播放端验证方式：A. 服务器装 Emby（docker 可用）；B. 先用 curl/Python 模拟直链请求 | ⬜ 待用户选（先用 B 模拟已能测） |
+| B-0.3 | 播放端验证方式 | ✅ 选 A：xibei16g 上已装 Emby 4.10.3（容器 emby，127.0.0.1:8096，挂 /media），先用 curl 模拟再上真客户端 |
 
 ### 步骤 1 — 115 取链实测（M-2 / M-6，核心未知）
 
@@ -109,10 +109,11 @@
 ### 步骤 3 — 消费端 302 → 直连 115
 
 - ✅ B-3.1 已用 curl 模拟客户端（`Infuse/7.6`）：`/play/<pickcode>` → 302 → CDN 206（不代理）；同 UA 二次命中 → `.strm` 回写直链；见到第二个 UA → `multi_ua=1` 且 `.strm` 复位为换链地址
-- B-3.2 若选 A：docker 装 Emby 接 media root，确认能扫出条目并返回 302；接 `/emby` 反代，补 `emby.base_url`
+- ✅ B-3.2 docker 装 Emby 4.10.3 接 media root，扫出条目；接 `/emby` 反代，配 `emby.base_url`（**实测修正**：Emby 对 http `.strm` 是代理不是 302，且其 HttpClient 不带 UA → 由中枢 `/emby` 入口层拦截 static 拉流发 302 到 `/play/<pickcode>`，带转码参数的交回 Emby）
 - B-3.3 客户端（SenPlayer 等）实看起播、拖动
-- B-3.4 确认播放流量不经过中枢
+- ✅ B-3.4 已确认：播放载荷不经过中枢（中枢只发 302；停中枢后已回写的直链 `.strm` 仍可 206）
 - 验收：客户端起播成功、拖动可 seek、服务器侧无大流量
+- 遗留：接入地址目前是硬编码公网 `http://103.39.66.167:60725/emby`；局域网客户端若走内网 IP，302 仍会指向公网（后续可改为按请求 Host 派生 `play_base_url`）
 
 ### 步骤 4 — 失效与续期
 
@@ -128,4 +129,4 @@
 
 ### 步骤 6 — 回填文档
 
-- B-6.1 M-2 / M-6 / V-1 实测结论写回 `docs/tech/`，提交
+- ✅ B-6.1 M-2 / M-6 / V-1 / Emby 行为 实测结论已写回 `docs/tech/br-05-library-playback.md`（§1/§2.3/§13），提交 623e830 / f288c54 / ad5626a
