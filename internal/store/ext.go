@@ -301,6 +301,12 @@ func (s *Store) SetCredentialStatus(ctx context.Context, name, status string) er
 	return err
 }
 
+// DeleteCredential 解绑：删除该网盘的凭据记录。
+func (s *Store) DeleteCredential(ctx context.Context, name string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM credential WHERE name = ?`, name)
+	return err
+}
+
 func (s *Store) ListCredentials(ctx context.Context) ([]Credential, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, ciphertext, nonce, status, last_checked_at, updated_at FROM credential ORDER BY name`)
 	if err != nil {

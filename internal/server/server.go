@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"pandanexus/internal/auth"
 	"pandanexus/internal/config"
+	"pandanexus/internal/netdisk"
 	"pandanexus/internal/onboard"
 	"pandanexus/internal/report"
 	"pandanexus/internal/search"
@@ -32,6 +34,12 @@ type Server struct {
 	transfer *transfer.Service
 	agg      *search.Aggregator
 	onboard  onboard.Info
+
+	// 网盘绑定（BR-2/BR-5）：凭据存储 + 115 扫码客户端 + 待确认二维码。
+	cred      *transfer.CredStore
+	p115      *netdisk.P115
+	qrMu      sync.Mutex
+	qrPending map[string]pendingQR
 }
 
 // New 构造服务并注册路由。
@@ -65,6 +73,13 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("GET /onboard", s.withAuth(s.handleOnboardPage))
 	s.mux.HandleFunc("GET /reports", s.withAuth(s.handleReportsPage))
 	s.mux.HandleFunc("GET /reports/export", s.withAuth(s.handleReportExport))
+
+	// 网盘绑定（BR-2 §2 / BR-5）：115 扫码登录。
+	s.mux.HandleFunc("GET /netdisk", s.withAuth(s.handleNetdiskPage))
+	s.mux.HandleFunc("POST /netdisk/p115/qr", s.withAuth(s.handleP115QRStart))
+	s.mux.HandleFunc("GET /netdisk/p115/qr/status", s.withAuth(s.handleP115QRStatus))
+	s.mux.HandleFunc("POST /netdisk/p115/unbind", s.withAuth(s.handleP115Unbind))
+	s.mux.HandleFunc("POST /netdisk/p115/check", s.withAuth(s.handleP115Check))
 	return s
 }
 

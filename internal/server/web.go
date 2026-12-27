@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/skip2/go-qrcode"
 
 	"pandanexus/internal/auth"
+	"pandanexus/internal/netdisk"
 	"pandanexus/internal/onboard"
 	"pandanexus/internal/report"
 	"pandanexus/internal/search"
@@ -64,6 +66,7 @@ const layoutHead = `<!doctype html>
   <h1>PandaNexus 中枢</h1>
   <nav>
     <a href="/" class="{{if eq .Nav "home"}}cur{{end}}">总览</a>
+    <a href="/netdisk" class="{{if eq .Nav "netdisk"}}cur{{end}}">网盘</a>
     <a href="/search" class="{{if eq .Nav "search"}}cur{{end}}">搜盘</a>
     <a href="/transfers" class="{{if eq .Nav "transfers"}}cur{{end}}">转存</a>
     <a href="/health" class="{{if eq .Nav "health"}}cur{{end}}">健康</a>
@@ -704,6 +707,17 @@ func (s *Server) prepareWeb() {
 	}
 	if s.report == nil {
 		s.report = report.NewService(s.st, report.Config{Dir: s.cfg.Data.Dir})
+	}
+	if s.cred == nil && s.st != nil {
+		if kr, err := transfer.LoadOrCreateKeyring(filepath.Join(s.cfg.Data.Dir, "keyring")); err == nil {
+			s.cred = transfer.NewCredStore(kr, s.st)
+		}
+	}
+	if s.p115 == nil {
+		s.p115 = netdisk.NewP115()
+	}
+	if s.qrPending == nil {
+		s.qrPending = map[string]pendingQR{}
 	}
 	if s.transfer == nil {
 		s.transfer = transfer.NewService(s.st, nil, nil, nil, nil, transfer.DefaultConfig())
