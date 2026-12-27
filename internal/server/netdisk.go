@@ -294,7 +294,13 @@ async function checkP115() {
   try {
     const r = await fetch('/netdisk/p115/check', {method:'POST'});
     const j = await r.json();
-    el.textContent = j.valid ? '有效（' + (j.message||'ok') + '）' : '无效：' + (j.message || j.error || '');
+    if (j.valid) {
+      el.innerHTML = '<span class="ok">有效</span>';
+      // 状态已恢复为 ok，刷新页面把状态行从「已失效」改回来
+      setTimeout(() => location.reload(), 600);
+    } else {
+      el.innerHTML = '<span class="bad">无效：' + (j.message || j.error || '') + '</span>';
+    }
   } catch (e) { el.textContent = '检测请求失败'; }
 }
 </script>`)
