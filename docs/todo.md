@@ -96,18 +96,19 @@
 - ✅ B-1.2 拿 fileID（列目录：根 → 影视 → 整理 → 电影 → 华语电影 → 扬名立万 (2021)；拿到 fid/pickcode）
 - ✅ B-1.3 调 115 取链（proapi downurl 返回直链，见 br-05 §2.3）
 - ✅ B-1.4 实测：直链 **绑定取链 UA**（f=1；换 UA/空 UA 403）、不绑 IP、不需要 cookie、支持 Range 206、无 302、`t`=过期时间戳（TTL 15min / 1.25h / 76.7h 三档）
-- ⛔ **结论：V-1 前提不成立**——客户端 UA 与取链 UA 不一致就 403，静态 `.strm` 写直链方案被否决；**待用户拍板**改走 302 换链方案（三选一，见 br-05 §2.3 结论段）
+- ⛔ **结论：V-1 前提不成立**——客户端 UA 与取链 UA 不一致就 403，静态 `.strm` 写直链方案被否决。
+- ✅ 2026-12-27 用户拍板（m02531）：**1+2 组合**（302 换链入口 + UA 学习回写直链），已写入 br-05 §1 / §2.3 并实现。
 
 ### 步骤 2 — 真实 LinkProvider + 写 .strm
 
-- B-2.1 `internal/linkprovider` 加 `p115` 实现（Fetch(ctx, fileID) → url, expireAt）
-- B-2.2 走 `library.Index` 写 `.strm` 到 media root，`strm_link` 记录 url hash 与过期
-- B-2.3 核对 `.strm` 内容/命名规范；重复索引为 unchanged
-- 验收：media root 下出现真实 `.strm`，内容是刚取到的 115 直链
+- ✅ B-2.1 `internal/linkprovider` p115 实现（`NewP115Provider` 按 UA 取链，`UAProvider` 接口）
+- ✅ B-2.2 `library.Index` 写 `.strm`（redirect 模式 = `<base_url>/play/<pickcode>`），`strm_link` 记 mode/pickcode/url_hash
+- ✅ B-2.3 已核对内容/命名；重复索引 unchanged
+- 验收：服务器上 `/opt/pandanexus/media/电影/华语电影/扬名立万 (2021)/扬名立万 (2021) - 1080p.strm` 已生成
 
 ### 步骤 3 — 消费端 302 → 直连 115
 
-- B-3.1 `probe url` / curl 读 `.strm` 内 URL，带播放器 UA 请求，确认 200/206、Range、跳转链
+- ✅ B-3.1 已用 curl 模拟客户端（`Infuse/7.6`）：`/play/<pickcode>` → 302 → CDN 206（不代理）；同 UA 二次命中 → `.strm` 回写直链；见到第二个 UA → `multi_ua=1` 且 `.strm` 复位为换链地址
 - B-3.2 若选 A：docker 装 Emby 接 media root，确认能扫出条目并返回 302；接 `/emby` 反代，补 `emby.base_url`
 - B-3.3 客户端（SenPlayer 等）实看起播、拖动
 - B-3.4 确认播放流量不经过中枢

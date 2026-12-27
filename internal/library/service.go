@@ -18,6 +18,15 @@ type Config struct {
 	RenewPolicy RenewPolicy      // 续期分支：expire | on_invalid（空 = expire）
 	RenewSkew   time.Duration    // 到期前多久开始续期（空 = 10m）
 	Now         func() time.Time // 时钟注入（测试/演示用），nil = time.Now
+
+	// PlayBaseURL 是 302 换链端点的对外前缀（如 http://host:port/play）。
+	// 非空且条目有 pickcode 时，入库写的 .strm 内容是 <PlayBaseURL>/<pickcode>（redirect 模式）；
+	// 空则退化为旧行为：直接写入取链直链。
+	PlayBaseURL string
+	// DefaultUA 是入库/兑期时的默认取链 UA（空则用适配器默认值）。
+	DefaultUA string
+	// DisableWriteback = true 时永不回写直链（.strm 恒为 302 换链地址）。
+	DisableWriteback bool
 }
 
 // Service 是入库与续期主干的领域服务。
@@ -132,9 +141,21 @@ func (s *Service) Index(ctx context.Context, itemID, organizeTaskID int64) (Inde
 		return res, cause
 	}
 
-	u, expireAt, err := s.provider.Fetch(ctx, m.P115FileID)
-	if err != nil {
-		return markFailed(err)
+	// 方案 1（BR-5 §1）：配了 302 换链端点且条目有 pickcode → .strm 写换链地址（无过期），
+	// 直链由端点按播放器 UA 现场取；否则退化为旧行为（直接写取链直链）。
+	var (
+		u        string
+		expireAt time.Time
+		mode     = ModeDirect
+	)
+	if s.cfg.PlayBaseURL != "" && m.P115Pickcode != "" {
+		u = s.playEndpoint(m.P115Pickcode)
+		mode = ModeRedirect
+	} else {
+		u, expireAt, err = s.fetch(ctx, m, "")
+		if err != nil {
+			return markFailed(err)
+		}
 	}
 	changed, err := strm.WriteAtomic(s.cfg.Root, m.StrmRelPath, u)
 	if err != nil {
@@ -142,7 +163,8 @@ func (s *Service) Index(ctx context.Context, itemID, organizeTaskID int64) (Inde
 	}
 	hash := strm.URLHash(u)
 	linkChanged, err := s.st.UpsertStrmLink(ctx, store.Link{
-		MediaItemID: itemID, FileID: m.P115FileID, URL: u, URLHash: hash,
+		MediaItemID: itemID, FileID: m.P115FileID, Pickcode: m.P115Pickcode,
+		Mode: mode, URL: u, URLHash: hash,
 		IssuedAt: s.now().Format(time.RFC3339), ExpiresAt: formatExpire(expireAt),
 		CheckResult: "ok",
 	})
@@ -192,6 +214,10 @@ func (s *Service) Renew(ctx context.Context, itemID int64) (RenewResult, error) 
 			expiresAt = t
 		}
 	}
+	if l.Mode == ModeRedirect {
+		// .strm 是静态 302 换链地址（无过期）；直链由端点在播放时现取，不需要续期。
+		return res, nil
+	}
 	if !RenewDue(s.cfg.RenewPolicy, expiresAt, s.now(), s.cfg.RenewSkew) {
 		return res, nil
 	}
@@ -216,7 +242,7 @@ func (s *Service) Refresh(ctx context.Context, itemID int64) (RenewResult, error
 		URLHash: l.URLHash, RenewedAt: l.RenewedAt,
 		State: m.State, FailureKind: m.FailureKind,
 	}
-	u, expireAt, ferr := s.provider.Fetch(ctx, m.P115FileID)
+	u, expireAt, ferr := s.fetch(ctx, m, l.PlayerUA)
 	if ferr != nil {
 		kind, recErr := s.RecordFailure(ctx, itemID, ferr)
 		if recErr != nil {
@@ -254,7 +280,7 @@ func (s *Service) Refresh(ctx context.Context, itemID int64) (RenewResult, error
 
 // refetch 是 Renew 命中后的重取路径；失败只记录失败种类（不改状态）。
 func (s *Service) refetch(ctx context.Context, m store.MediaItem, l store.Link, res RenewResult) (RenewResult, error) {
-	u, expireAt, err := s.provider.Fetch(ctx, m.P115FileID)
+	u, expireAt, err := s.fetch(ctx, m, l.PlayerUA)
 	if err != nil {
 		kind, recErr := s.RecordFailure(ctx, m.ID, err)
 		if recErr != nil {
@@ -275,7 +301,9 @@ func (s *Service) applyFetched(ctx context.Context, m store.MediaItem, l store.L
 	}
 	hash := strm.URLHash(u)
 	linkChanged, err := s.st.UpsertStrmLink(ctx, store.Link{
-		MediaItemID: m.ID, FileID: m.P115FileID, URL: u, URLHash: hash,
+		MediaItemID: m.ID, FileID: m.P115FileID, Pickcode: l.Pickcode,
+		Mode: l.Mode, PlayerUA: l.PlayerUA, PlayerUAHits: l.PlayerUAHits, MultiUA: l.MultiUA,
+		URL: u, URLHash: hash,
 		IssuedAt: s.now().Format(time.RFC3339), ExpiresAt: formatExpire(expireAt),
 		CheckResult: "ok",
 	})

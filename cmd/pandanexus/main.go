@@ -39,6 +39,8 @@ func run(args []string) error {
 		return runDemo(args[1:])
 	case "probe":
 		return runProbe(args[1:])
+	case "library":
+		return runLibrary(args[1:])
 	case "serve":
 		return runServe(args[1:])
 	case "verify":
@@ -58,6 +60,7 @@ func usage() {
   pandanexus demo run [--db FILE] [--root DIR] [--renew-policy expire|on_invalid]
   pandanexus demo p3  [--db FILE] [--root DIR]
   pandanexus probe url  --url URL [--range R] [--cookie C] [--follow] [--json]
+  pandanexus library --config FILE --pickcode PC [--action index|show|reset] [--rel REL] [--file-id ID] [--title T] [--year Y]
   pandanexus probe strm --file FILE.strm [--json]
   pandanexus probe emby --base URL --item ID [--apikey K] [--expect-file FILE.strm]
   pandanexus probe serve --addr 127.0.0.1:8888 [--ttl 30m] [--emit-strm FILE]

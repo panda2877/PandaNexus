@@ -35,8 +35,8 @@ type Entry struct {
 
 // apiBase 是 115 webapi / proapi 的默认 base（便于测试替换）。
 var (
-	p115WebBase  = "https://webapi.115.com"
-	p115ProBase  = "https://proapi.115.com"
+	p115WebBase = "https://webapi.115.com"
+	p115ProBase = "https://proapi.115.com"
 )
 
 // ListDir 列出 115 指定目录（cid 为空视为根目录 0）。
@@ -54,7 +54,7 @@ func (p *P115) ListDir(ctx context.Context, cookie, cid string) ([]Entry, error)
 	if err != nil {
 		return nil, err
 	}
-	p.setWebHeaders(req, cookie)
+	p.setWebHeaders(req, cookie, "")
 	resp, err := p.HTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("netdisk: 列目录请求失败: %w", err)
@@ -114,12 +114,22 @@ type DownloadInfo struct {
 	URL      string
 	Client   int
 	OSSID    string
+	// ExpireAt 是直链的失效时间（从 URL 的 t= unix 秒解析，M-6 实测）；零值 = 未知。
+	ExpireAt time.Time
 	// Header 是取链接口下发、访问该 URL 时应带上的头（UA / Cookie 等）。
 	Header http.Header
 }
 
-// DownloadURL 按 pickcode 取直链。
+// DownloadURL 按 pickcode 取直链（UA 用客户端默认 UA）。
 func (p *P115) DownloadURL(ctx context.Context, cookie, pickcode string) (*DownloadInfo, error) {
+	return p.DownloadURLWithUA(ctx, cookie, pickcode, "")
+}
+
+// DownloadURLWithUA 按 pickcode 取直链，并指定「播放器 UA」。
+//
+// M-6 实测：直链的 f=1 绑定取链时的 UA —— 取链用哪个 UA，回放就必须带哪个 UA。
+// 传空串时用客户端默认 UA。
+func (p *P115) DownloadURLWithUA(ctx context.Context, cookie, pickcode, ua string) (*DownloadInfo, error) {
 	key := m115.GenerateKey()
 	payload, err := json.Marshal(map[string]string{"pickcode": pickcode})
 	if err != nil {
@@ -133,7 +143,7 @@ func (p *P115) DownloadURL(ctx context.Context, cookie, pickcode string) (*Downl
 	if err != nil {
 		return nil, err
 	}
-	p.setWebHeaders(req, cookie)
+	p.setWebHeaders(req, cookie, ua)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", "https://115.com")
 	req.Header.Set("Referer", "https://115.com/")
@@ -181,7 +191,7 @@ func (p *P115) DownloadURL(ctx context.Context, cookie, pickcode string) (*Downl
 	var infos map[string]struct {
 		FileName string      `json:"file_name"`
 		FileSize json.Number `json:"file_size"`
-		PickCode string `json:"pick_code"`
+		PickCode string      `json:"pick_code"`
 		URL      struct {
 			URL    string `json:"url"`
 			Client int    `json:"client"`
@@ -205,15 +215,39 @@ func (p *P115) DownloadURL(ctx context.Context, cookie, pickcode string) (*Downl
 			URL:      info.URL.URL,
 			Client:   info.URL.Client,
 			OSSID:    info.URL.OSSID,
+			ExpireAt: ExpireFromURL(info.URL.URL),
 			Header:   h,
 		}, nil
 	}
 	return nil, &ErrP115API{Msg: "取链返回中没有可用 URL"}
 }
 
-func (p *P115) setWebHeaders(req *http.Request, cookie string) {
-	// p.UA == "" 表示「故意不带 UA」（置空，net/http 不发 User-Agent 头）。
-	req.Header.Set("User-Agent", p.UA)
+// ExpireFromURL 从 115 直链的 t=（过期时间戳，unix 秒）解析失效时间；解析不到返回零值。
+// 依据：docs/tech/br-05-library-playback.md §2.3（M-6 实测：t= 即过期时间戳）。
+func ExpireFromURL(raw string) time.Time {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}
+	}
+	t := u.Query().Get("t")
+	if t == "" {
+		return time.Time{}
+	}
+	var sec int64
+	if _, err := fmt.Sscanf(t, "%d", &sec); err != nil || sec <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(sec, 0).UTC()
+}
+
+func (p *P115) setWebHeaders(req *http.Request, cookie, ua string) {
+	// ua 非空时本次请求用它（UA 绑定取链）；空则用客户端 UA。p.UA == "" 表示故意不带 UA。
+	if ua == "" {
+		ua = p.UA
+	}
+	if ua != "" {
+		req.Header.Set("User-Agent", ua)
+	}
 	req.Header.Set("Cookie", cookie)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Referer", "https://115.com/")
@@ -253,8 +287,7 @@ func (p *P115) DownloadURLAndroid(ctx context.Context, cookie, pickcode, ua stri
 	if err != nil {
 		return nil, err
 	}
-	p.setWebHeaders(req, cookie)
-	req.Header.Set("User-Agent", ua)
+	p.setWebHeaders(req, cookie, ua)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := p.HTTP.Do(req)
 	if err != nil {
@@ -303,7 +336,7 @@ func (p *P115) DownloadURLWeb(ctx context.Context, cookie, pickcode string) (*Do
 	if err != nil {
 		return nil, err
 	}
-	p.setWebHeaders(req, cookie)
+	p.setWebHeaders(req, cookie, "")
 	resp, err := p.HTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("netdisk: web 取链请求失败: %w", err)
@@ -311,11 +344,11 @@ func (p *P115) DownloadURLWeb(ctx context.Context, cookie, pickcode string) (*Do
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	var env struct {
-		State    bool   `json:"state"`
-		Errno    any    `json:"errno"`
-		Error    string `json:"error"`
-		FileURL  string `json:"file_url"`
-		FileName string `json:"file_name"`
+		State    bool        `json:"state"`
+		Errno    any         `json:"errno"`
+		Error    string      `json:"error"`
+		FileURL  string      `json:"file_url"`
+		FileName string      `json:"file_name"`
 		FileSize json.Number `json:"file_size"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {

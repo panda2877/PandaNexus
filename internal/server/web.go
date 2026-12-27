@@ -19,6 +19,8 @@ import (
 	"github.com/skip2/go-qrcode"
 
 	"pandanexus/internal/auth"
+	"pandanexus/internal/library"
+	"pandanexus/internal/linkprovider"
 	"pandanexus/internal/netdisk"
 	"pandanexus/internal/onboard"
 	"pandanexus/internal/report"
@@ -715,6 +717,20 @@ func (s *Server) prepareWeb() {
 	}
 	if s.p115 == nil {
 		s.p115 = netdisk.NewP115()
+	}
+	if s.library == nil && s.st != nil && s.cred != nil {
+		cookieFn := func(ctx context.Context) (string, error) {
+			return s.cred.GetCookie(ctx, "p115")
+		}
+		prov := linkprovider.NewP115Provider(s.p115, cookieFn, s.cfg.Playback.DefaultUA)
+		if svc, lerr := library.NewService(s.st, prov, library.Config{
+			Root:             s.cfg.Media.Root,
+			PlayBaseURL:      s.cfg.PlayBaseURL(),
+			DefaultUA:        s.cfg.Playback.DefaultUA,
+			DisableWriteback: s.cfg.Playback.DisableWriteback,
+		}); lerr == nil {
+			s.library = svc
+		}
 	}
 	if s.qrPending == nil {
 		s.qrPending = map[string]pendingQR{}

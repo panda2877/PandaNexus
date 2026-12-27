@@ -12,6 +12,7 @@ import (
 
 	"pandanexus/internal/auth"
 	"pandanexus/internal/config"
+	"pandanexus/internal/library"
 	"pandanexus/internal/netdisk"
 	"pandanexus/internal/onboard"
 	"pandanexus/internal/report"
@@ -36,8 +37,10 @@ type Server struct {
 	onboard  onboard.Info
 
 	// 网盘绑定（BR-2/BR-5）：凭据存储 + 115 扫码客户端 + 待确认二维码。
-	cred      *transfer.CredStore
-	p115      *netdisk.P115
+	cred *transfer.CredStore
+	p115 *netdisk.P115
+	// library 用于 302 换链端点（BR-5 方案 1+2）；缺凭据时为 nil。
+	library   *library.Service
 	qrMu      sync.Mutex
 	qrPending map[string]pendingQR
 }
@@ -60,6 +63,8 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} {
 		s.mux.HandleFunc(m+" /emby/", s.handleEmbyProxy)
 	}
+	// 302 换链端点（BR-5 方案 1+2）：公开，不需要会话——客户端带自己的 UA 来换链。
+	s.mux.HandleFunc("GET /play/{pickcode}", s.handlePlayRedirect)
 
 	// 需要会话（BR-10.1/10.2）：页面与 API。
 	s.mux.HandleFunc("GET /api/v1/config", s.withAuth(s.handleAPIConfig))

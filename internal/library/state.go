@@ -32,6 +32,15 @@ const (
 	ActionFailedUnknown = "failed_unknown" // unknown（超时/5xx）：只记录失败种类，不改状态
 )
 
+// strm_link.mode：.strm 里到底放了什么（BR-5 方案 1+2）。
+//
+//	ModeRedirect = 中枢 302 换链地址（<PlayBaseURL>/<pickcode>）——默认，永不过期；
+//	ModeDirect   = 已按某个播放器 UA 回写的 115 直链——只有同 UA 能播，会过期，必须续签。
+const (
+	ModeRedirect = "redirect"
+	ModeDirect   = "direct"
+)
+
 // 主链状态顺序（只允许逐级单向推进）。
 var stateOrder = map[string]int{
 	StatePendingIdentify: 0,

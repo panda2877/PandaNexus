@@ -45,25 +45,74 @@ func Open(path string) (*Store, error) {
 // Close 关闭数据库。
 func (s *Store) Close() error { return s.db.Close() }
 
-// Migrate 幂等建表。
+// Migrate 幂等建表（含旧库补列）。
 func (s *Store) Migrate(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, schemaSQL)
-	return err
+	if _, err := s.db.ExecContext(ctx, schemaSQL); err != nil {
+		return err
+	}
+	// 旧库补列（BR-5 方案 1+2：pickcode / mode / player_ua / multi_ua）。
+	additions := []struct{ table, col, ddl string }{
+		{"media_item", "p115_pickcode", "ALTER TABLE media_item ADD COLUMN p115_pickcode TEXT NOT NULL DEFAULT ''"},
+		{"strm_link", "pickcode", "ALTER TABLE strm_link ADD COLUMN pickcode TEXT NOT NULL DEFAULT ''"},
+		{"strm_link", "mode", "ALTER TABLE strm_link ADD COLUMN mode TEXT NOT NULL DEFAULT 'redirect'"},
+		{"strm_link", "player_ua", "ALTER TABLE strm_link ADD COLUMN player_ua TEXT NOT NULL DEFAULT ''"},
+		{"strm_link", "player_ua_hits", "ALTER TABLE strm_link ADD COLUMN player_ua_hits INTEGER NOT NULL DEFAULT 0"},
+		{"strm_link", "multi_ua", "ALTER TABLE strm_link ADD COLUMN multi_ua INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, a := range additions {
+		has, err := s.hasColumn(ctx, a.table, a.col)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, a.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) hasColumn(ctx context.Context, table, col string) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			typeName  string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &typeName, &notNull, &dfltValue, &pk); err != nil {
+			return false, err
+		}
+		if name == col {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // MediaItem 是主干实体（architecture.md §4 最小字段集）。
 type MediaItem struct {
-	ID          int64
-	Kind        string
-	Title       string
-	Year        int
-	TMDBID      int64
-	P115FileID  string
-	P115Path    string
-	StrmRelPath string
-	Category    string
-	State       string
-	FailureKind string
+	ID           int64
+	Kind         string
+	Title        string
+	Year         int
+	TMDBID       int64
+	P115FileID   string
+	P115Pickcode string
+	P115Path     string
+	StrmRelPath  string
+	Category     string
+	State        string
+	FailureKind  string
 }
 
 // InsertMediaItem 插入条目并返回 id。
@@ -73,10 +122,10 @@ func (s *Store) InsertMediaItem(ctx context.Context, m MediaItem) (int64, error)
 	}
 	now := nowRFC3339()
 	res, err := s.db.ExecContext(ctx, `
-INSERT INTO media_item (kind, title, year, tmdb_id, p115_file_id, p115_path,
+INSERT INTO media_item (kind, title, year, tmdb_id, p115_file_id, p115_pickcode, p115_path,
                         strm_rel_path, category, state, failure_kind, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.Kind, m.Title, m.Year, m.TMDBID, m.P115FileID, m.P115Path,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.Kind, m.Title, m.Year, m.TMDBID, m.P115FileID, m.P115Pickcode, m.P115Path,
 		m.StrmRelPath, m.Category, m.State, m.FailureKind, now, now)
 	if err != nil {
 		return 0, err
@@ -88,15 +137,48 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 func (s *Store) GetMediaItem(ctx context.Context, id int64) (MediaItem, error) {
 	var m MediaItem
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, kind, title, year, tmdb_id, p115_file_id, p115_path,
+SELECT id, kind, title, year, tmdb_id, p115_file_id, p115_pickcode, p115_path,
        strm_rel_path, category, state, failure_kind
 FROM media_item WHERE id = ?`, id).Scan(
-		&m.ID, &m.Kind, &m.Title, &m.Year, &m.TMDBID, &m.P115FileID, &m.P115Path,
+		&m.ID, &m.Kind, &m.Title, &m.Year, &m.TMDBID, &m.P115FileID, &m.P115Pickcode, &m.P115Path,
 		&m.StrmRelPath, &m.Category, &m.State, &m.FailureKind)
 	if err != nil {
 		return m, err
 	}
 	return m, nil
+}
+
+// GetMediaItemByPickcode 按 115 pickcode 查条目（302 换链端点的定位入口，BR-5 方案 1）。
+func (s *Store) GetMediaItemByPickcode(ctx context.Context, pickcode string) (MediaItem, error) {
+	var m MediaItem
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, kind, title, year, tmdb_id, p115_file_id, p115_pickcode, p115_path,
+       strm_rel_path, category, state, failure_kind
+FROM media_item WHERE p115_pickcode = ? AND p115_pickcode <> ''`, pickcode).Scan(
+		&m.ID, &m.Kind, &m.Title, &m.Year, &m.TMDBID, &m.P115FileID, &m.P115Pickcode, &m.P115Path,
+		&m.StrmRelPath, &m.Category, &m.State, &m.FailureKind)
+	if err != nil {
+		return m, err
+	}
+	return m, nil
+}
+
+// UpdateMediaItemPickcode 回填条目的 115 pickcode。
+func (s *Store) UpdateMediaItemPickcode(ctx context.Context, id int64, pickcode string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE media_item SET p115_pickcode = ?, updated_at = ? WHERE id = ?`,
+		pickcode, nowRFC3339(), id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 // UpdateMediaItemState 更新条目状态与失效类型（状态机校验在 library 层，不在此处）。
@@ -119,16 +201,21 @@ func (s *Store) UpdateMediaItemState(ctx context.Context, id int64, state, failu
 
 // Link 是 strm_link 记录（BR-5 §10）。
 type Link struct {
-	MediaItemID int64
-	FileID      string
-	URL         string
-	URLHash     string
-	IssuedAt    string
-	ExpiresAt   string
-	RenewedAt   string
-	CheckResult string
-	FailureKind string
-	RawError    string
+	MediaItemID  int64
+	FileID       string
+	Pickcode     string
+	Mode         string // redirect（写中枢 302 换链地址）| direct（已按播放器 UA 回写直链）
+	PlayerUA     string // 最近一次请求的播放器 UA
+	PlayerUAHits int    // 同一 UA 连续命中次数（≥2 才回写直链）
+	MultiUA      bool   // 观测到多个播放器 UA，禁止回写直链
+	URL          string
+	URLHash      string
+	IssuedAt     string
+	ExpiresAt    string
+	RenewedAt    string
+	CheckResult  string
+	FailureKind  string
+	RawError     string
 }
 
 // UpsertStrmLink 写入/更新直链记录。url_hash 相同则视为未变化（幂等，返回 changed=false）。
@@ -140,16 +227,26 @@ func (s *Store) UpsertStrmLink(ctx context.Context, l Link) (changed bool, err e
 	if l.IssuedAt == "" {
 		l.IssuedAt = now
 	}
+	if l.Mode == "" {
+		l.Mode = "redirect"
+	}
+	multiUA := 0
+	if l.MultiUA {
+		multiUA = 1
+	}
+	_ = multiUA
 	var oldHash string
 	err = s.db.QueryRowContext(ctx,
 		`SELECT url_hash FROM strm_link WHERE media_item_id = ?`, l.MediaItemID).Scan(&oldHash)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		_, err = s.db.ExecContext(ctx, `
-INSERT INTO strm_link (media_item_id, file_id, url, url_hash, issued_at, expires_at,
+INSERT INTO strm_link (media_item_id, file_id, pickcode, mode, player_ua, player_ua_hits, multi_ua,
+                       url, url_hash, issued_at, expires_at,
                        renewed_at, check_result, failure_kind, raw_error, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			l.MediaItemID, l.FileID, l.URL, l.URLHash, l.IssuedAt, l.ExpiresAt,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			l.MediaItemID, l.FileID, l.Pickcode, l.Mode, l.PlayerUA, l.PlayerUAHits, multiUA,
+			l.URL, l.URLHash, l.IssuedAt, l.ExpiresAt,
 			l.RenewedAt, l.CheckResult, l.FailureKind, l.RawError, now, now)
 		return err == nil, err
 	case err != nil:
@@ -157,18 +254,21 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	case oldHash == l.URLHash:
 		_, err = s.db.ExecContext(ctx,
 			`UPDATE strm_link
-SET last_check_at = ?, check_result = ?, failure_kind = ?, raw_error = ?, expires_at = ?, updated_at = ?
+SET pickcode = ?, mode = ?, player_ua = ?, player_ua_hits = ?, multi_ua = ?, last_check_at = ?, check_result = ?, failure_kind = ?,
+    raw_error = ?, expires_at = ?, updated_at = ?
 WHERE media_item_id = ?`,
-			now, l.CheckResult, l.FailureKind, l.RawError, l.ExpiresAt, now, l.MediaItemID)
+			l.Pickcode, l.Mode, l.PlayerUA, l.PlayerUAHits, multiUA, now, l.CheckResult, l.FailureKind,
+			l.RawError, l.ExpiresAt, now, l.MediaItemID)
 		return false, err
 	default:
 		_, err = s.db.ExecContext(ctx, `
 UPDATE strm_link
-SET file_id = ?, url = ?, url_hash = ?, issued_at = ?, expires_at = ?,
-    renewed_at = ?, check_result = ?, failure_kind = ?, raw_error = ?, updated_at = ?
+SET file_id = ?, pickcode = ?, mode = ?, player_ua = ?, player_ua_hits = ?, multi_ua = ?, url = ?, url_hash = ?,
+    issued_at = ?, expires_at = ?, renewed_at = ?, check_result = ?,
+    failure_kind = ?, raw_error = ?, updated_at = ?
 WHERE media_item_id = ?`,
-			l.FileID, l.URL, l.URLHash, l.IssuedAt, l.ExpiresAt,
-			now, l.CheckResult, l.FailureKind, l.RawError, now, l.MediaItemID)
+			l.FileID, l.Pickcode, l.Mode, l.PlayerUA, l.PlayerUAHits, multiUA, l.URL, l.URLHash,
+			l.IssuedAt, l.ExpiresAt, now, l.CheckResult, l.FailureKind, l.RawError, now, l.MediaItemID)
 		return err == nil, err
 	}
 }
@@ -176,15 +276,17 @@ WHERE media_item_id = ?`,
 // GetStrmLink 读取直链记录；不存在时返回 sql.ErrNoRows。
 func (s *Store) GetStrmLink(ctx context.Context, mediaItemID int64) (Link, error) {
 	var l Link
+	var multiUA int
 	err := s.db.QueryRowContext(ctx, `
-SELECT media_item_id, file_id, url, url_hash, issued_at, expires_at,
+SELECT media_item_id, file_id, pickcode, mode, player_ua, player_ua_hits, multi_ua, url, url_hash, issued_at, expires_at,
        renewed_at, check_result, failure_kind, raw_error
 FROM strm_link WHERE media_item_id = ?`, mediaItemID).Scan(
-		&l.MediaItemID, &l.FileID, &l.URL, &l.URLHash, &l.IssuedAt, &l.ExpiresAt,
-		&l.RenewedAt, &l.CheckResult, &l.FailureKind, &l.RawError)
+		&l.MediaItemID, &l.FileID, &l.Pickcode, &l.Mode, &l.PlayerUA, &l.PlayerUAHits, &multiUA, &l.URL, &l.URLHash,
+		&l.IssuedAt, &l.ExpiresAt, &l.RenewedAt, &l.CheckResult, &l.FailureKind, &l.RawError)
 	if err != nil {
 		return l, err
 	}
+	l.MultiUA = multiUA != 0
 	return l, nil
 }
 

@@ -21,6 +21,7 @@ type Config struct {
 	Emby     Emby     `yaml:"emby" json:"emby"`
 	TMDB     TMDB     `yaml:"tmdb" json:"tmdb"`
 	Netdisk  Netdisk  `yaml:"netdisk" json:"netdisk"`
+	Playback Playback `yaml:"playback" json:"playback"`
 	Organize Organize `yaml:"organize" json:"organize"`
 }
 
@@ -56,6 +57,13 @@ type TMDB struct {
 type Netdisk struct {
 	P115Cookie  string `yaml:"p115_cookie" json:"p115_cookie"`
 	QuarkCookie string `yaml:"quark_cookie" json:"quark_cookie"`
+}
+
+// Playback 是播放入口（302 换链）相关配置（BR-5 方案 1+2）。
+type Playback struct {
+	BaseURL          string `yaml:"base_url" json:"base_url"`                   // 302 换链端点对外前缀；空则取 server.base_url + "/play"
+	DefaultUA        string `yaml:"default_ua" json:"default_ua"`               // 入库/续期默认取链 UA；空则内置 Chrome UA
+	DisableWriteback bool   `yaml:"disable_writeback" json:"disable_writeback"` // true = 永不回写直链（只走 302 换链）
 }
 
 type Organize struct {
@@ -126,6 +134,18 @@ func (c Config) Validate() error {
 		return fmt.Errorf("config: media.root 不能为空")
 	}
 	return nil
+}
+
+// PlayBaseURL 返回 302 换链端点的对外前缀（不含结尾 /）。
+// 未单独配置 playback.base_url 时派生自 server.base_url；都没有则返回空（= 不启用换链端点）。
+func (c Config) PlayBaseURL() string {
+	if b := strings.TrimRight(strings.TrimSpace(c.Playback.BaseURL), "/"); b != "" {
+		return b
+	}
+	if b := strings.TrimRight(strings.TrimSpace(c.Server.BaseURL), "/"); b != "" {
+		return b + "/play"
+	}
+	return ""
 }
 
 // DBPath / RawDir / ReportsDir 基于 data.dir 派生。

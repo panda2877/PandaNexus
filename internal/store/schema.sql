@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS media_item (
     year          INTEGER NOT NULL DEFAULT 0,
     tmdb_id       INTEGER NOT NULL DEFAULT 0,
     p115_file_id  TEXT    NOT NULL DEFAULT '',
+    p115_pickcode TEXT    NOT NULL DEFAULT '',          -- 115 取直链的标识（实测 M-2：downurl 需要 pickcode 而非 file_id）
     p115_path     TEXT    NOT NULL DEFAULT '',
     strm_rel_path TEXT    NOT NULL DEFAULT '',
     category      TEXT    NOT NULL DEFAULT '',
@@ -27,6 +28,11 @@ CREATE TABLE IF NOT EXISTS strm_link (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     media_item_id INTEGER NOT NULL REFERENCES media_item(id) ON DELETE CASCADE,
     file_id       TEXT    NOT NULL DEFAULT '',
+    pickcode      TEXT    NOT NULL DEFAULT '',       -- 115 pickcode（302 换链端点的定位键）
+    mode          TEXT    NOT NULL DEFAULT 'redirect', -- redirect=写中枢 302 换链地址；direct=已按播放器 UA 回写直链
+    player_ua     TEXT    NOT NULL DEFAULT '',       -- 回写直链时使用的播放器 UA（续期必须用同一 UA 重签）
+    player_ua_hits INTEGER NOT NULL DEFAULT 0,       -- 同一 UA 连续命中次数（≥2 才回写直链）
+    multi_ua      INTEGER NOT NULL DEFAULT 0,        -- 1 = 观测到多个播放器 UA，禁止回写直链（只允许 302 换链）
     url           TEXT    NOT NULL,                  -- 视同凭据（BR-R5），导出时脱敏
     url_hash      TEXT    NOT NULL,
     issued_at     TEXT    NOT NULL,
