@@ -20,7 +20,7 @@ import (
 func runProbe(args []string) error {
 	if len(args) == 0 {
 		probeUsage()
-		return errors.New("probe: 缺少子命令 url|strm|emby|serve")
+		return errors.New("probe: 缺少子命令 url|strm|emby|serve|p115")
 	}
 	switch args[0] {
 	case "url":
@@ -31,6 +31,8 @@ func runProbe(args []string) error {
 		return probeEmby(args[1:])
 	case "serve":
 		return probeServe(args[1:])
+	case "p115":
+		return runProbeP115(args[1:])
 	default:
 		probeUsage()
 		return fmt.Errorf("probe: 未知子命令 %q", args[0])
@@ -46,6 +48,7 @@ func probeUsage() {
                         [--expect-file FILE.strm] [--ua S] [--timeout 15s] [--json]
   pandanexus probe serve --addr 127.0.0.1:8888 [--ttl 30m] [--require-ua S]
                          [--require-cookie S] [--secret S] [--no-range] [--id NAME]
+  pandanexus probe p115 [--config F] --ls [--cid ID] | --pickcode PC [--probe]
 
 说明:
   - 全部只读；输出中 URL 的 query 值一律脱敏为 <长度>，不落原值。

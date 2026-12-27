@@ -24,10 +24,11 @@
 |---|---|---|
 | M-1 | PanSou 启用来源基线（`ENABLED_CHANNELS` / `ENABLED_PLUGINS`） | BR-1 |
 | M-2 | 115 Cookie 接口清单（转存、分片上传、目录列表） | BR-2 |
+| M-2 ✅ | 已实测（2026-12-27）：列目录 `GET webapi.115.com/files?aid=1&cid=…&show_dir=1&limit=1150`（条目含 `fid`/`cid`/`n`/`s`/`pc`）；取直链 `POST proapi.115.com/app/chrome/downurl?t=` + m115 加密 `{"pickcode":…}`，响应解密得 `url/client/oss_id/file_name/file_size`；另测 web（`webapi.115.com/files/download?pickcode=…`，≤200MB，f=3）与 android（`proapi.115.com/android/2.0/ufile/download`）。代码：`internal/netdisk/p115_files.go`，CLI：`pandanexus probe p115`。**未测**：转存（share receive）、分片上传 |
 | M-3 | 夸克 Cookie 接口清单（转存、下载直链有效期） | BR-2 |
 | M-4 | 限速数值（全局间隔、并发、退避上限、分片大小 4–8MB） | BR-2 / T-2.5 |
 | M-5 | 现有二级分类规则配置导出 | BR-3 |
-| M-6 | **115 直链是否过期**：读 `.strm` 看 URL 参数键名/是否有 expire 或签名、间隔取链比对、旧链是否可拉流、失效响应码、是否绑定 IP/UA（方法与字段见 BR-5 §2.3；工具：`probe strm --file`） | BR-5 |
+| M-6 ✅ | 已实测（2026-12-27，BR-5 §2.3 有表）：`t`=过期时间戳，TTL 分档 15min(小文件)/1.25h(74MB)/76.7h(5.6GB)；**直链绑定取链 UA**（`f=1` 必须同 UA，换 UA 或空 UA → 403；`f=3` 还需 cookie）；不绑 IP；不需要 cookie(f=1)；支持 Range(206)；过期/UA 不符均 403。→ **V-1 前提不成立**，纯静态 `.strm` 直链方案被否决 | BR-5 |
 | M-7 | 现状 STRM 生成与神医助手依赖：MP 插件清单、`.strm` 谁生成、神医助手真实职责（是否涉续期、是否依赖 MP 插件体系、115 请求是否走代理） | BR-5 |
 | M-8 | Emby API 实测：API Key 生成、会话播放状态字段、库选项刮削开关字段、UserPolicy/系统转码字段、库刷新接口、ServerId、神医助手配置键 | BR-5 / BR-8 |
 | M-9 | 系统转码设置的读取入口（是否可从 API 读到） | BR-8 |
@@ -86,16 +87,16 @@
 | # | 需要什么 | 状态 |
 |---|---|---|
 | B-0.1 | 115 Cookie（已改为前端扫码绑定，凭据 AES-GCM 加密存 `credential` 表） | ✅ 已完成（账号 594267360，alipaymini，验活有效） |
-| B-0.2 | 一个真实测试文件：115 分享链接，或文件在 115 的路径 | ⬜ 待用户给 |
-| B-0.3 | 播放端验证方式：A. 服务器装 Emby（docker 可用）；B. 先用 curl/Python 模拟直链请求 | ⬜ 待用户选 |
+| B-0.2 | 一个真实测试文件：115 分享链接，或文件在 115 的路径 | ✅ 用用户 115 里的现成文件（`影视/整理/电影/华语电影/扬名立万 (2021) {tmdbid=895435}/扬名立万.2021.mkv`，pickcode c61lekjsvw6k7dmci；小文件 `41d2cb39….torrent`） |
+| B-0.3 | 播放端验证方式：A. 服务器装 Emby（docker 可用）；B. 先用 curl/Python 模拟直链请求 | ⬜ 待用户选（先用 B 模拟已能测） |
 
 ### 步骤 1 — 115 取链实测（M-2 / M-6，核心未知）
 
-- B-1.1 Cookie 验证登录态有效
-- B-1.2 拿 fileID（列目录或转存分享链接）
-- B-1.3 调 115 取链接口，看返回 URL / 过期 / 状态码
-- B-1.4 实测直链要求：UA / Referer / Cookie 依赖、是否 302 CDN、有效期、Range 支持、是否绑 IP
-- 验收：对真实 fileID 拿到可返回 200/206 的直链；结论回填 docs/tech/br-05-*.md 与 M-2/M-6
+- ✅ B-1.1 Cookie 验证登录态有效（`probe p115 --ls` 列根目录成功）
+- ✅ B-1.2 拿 fileID（列目录：根 → 影视 → 整理 → 电影 → 华语电影 → 扬名立万 (2021)；拿到 fid/pickcode）
+- ✅ B-1.3 调 115 取链（proapi downurl 返回直链，见 br-05 §2.3）
+- ✅ B-1.4 实测：直链 **绑定取链 UA**（f=1；换 UA/空 UA 403）、不绑 IP、不需要 cookie、支持 Range 206、无 302、`t`=过期时间戳（TTL 15min / 1.25h / 76.7h 三档）
+- ⛔ **结论：V-1 前提不成立**——客户端 UA 与取链 UA 不一致就 403，静态 `.strm` 写直链方案被否决；**待用户拍板**改走 302 换链方案（三选一，见 br-05 §2.3 结论段）
 
 ### 步骤 2 — 真实 LinkProvider + 写 .strm
 

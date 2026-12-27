@@ -2,11 +2,11 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定（`.strm` 落地已细化；V-1 / V-2 / M-6~M-8 待实测回填） |
+| 状态 | 🟨 需重议（V-1 **不成立**：115 直链绑定取链 UA，纯静态 `.strm` 直链方案被否决，待用户选 302 换链方案） |
 | 业务需求 | [BR-5 媒体库与播放入口](../requirements/v2.md#br-5-媒体库与播放入口) |
 | 相关议题 | T-3.5 Emby 接入、T-3.6 Emby 凭据识别、T-4.2 状态机落地 |
 | 总架构 | [architecture.md](architecture.md)（§4 `media_item` 主干、§8 播放链路与库刷新） |
-| 前置验证 | V-1 播放地址方案客户端兼容、V-2 Emby 凭据链可打通、M-6 直链是否过期、M-7 神医助手依赖、M-8 Emby 侧字段实测 |
+| 前置验证 | V-1 播放地址方案客户端兼容（**已测：不通过**，见 §2.3）、V-2 Emby 凭据链可打通、M-6 直链是否过期（**已测：分支 B + UA 绑定**，见 §2.3）、M-7 神医助手依赖、M-8 Emby 侧字段实测 |
 | 阻塞于 | —（实现可开工；V-1 不通过时重选播放后端） |
 
 ## 业务约束（不可违反）
@@ -50,40 +50,28 @@
 - 元数据与图片（BR-4）落同一本地目录，`.strm` 与 nfo/图片是不同文件，不存在双写冲突。
 - 写入方式：写同目录临时文件 `.<name>.strm.tmp` → `fsync` → 原子 `rename` 覆盖；不留半截文件。
 
-#### 2.3 115 直链形态（**待实测，未证实，不编造**）
+#### 2.3 115 直链形态（2026-12-27 实测，M-6）
 
-目前只知道「`.strm` 内容 = 115 直链」，**不知道**是否带过期/签名/鉴权参数，也不知道是否绑定请求方 IP / UA。M-6 必须实测并记录以下字段：
+实测环境：xibei16g（出口 103.39.66.167），账号 594267360（alipaymini 扫码绑定），样本：`扬名立万.2021.mkv`（5.6 GB，pickcode `c61lekjsvw6k7dmci`）、`41d2cb39…torrent`（140 KB）。工具：`pandanexus probe p115 --ls|--pickcode`（见 `internal/netdisk/p115_files.go`）。
 
-| 待测项 | 记录内容 |
+| 待测项 | 实测结果 |
 |---|---|
-| URL 结构与参数 | 完整 URL 脱敏后存档：host/path、query 参数**键名**列表（是否存在 `sign` / `t` / `expire` / `fid` / `pickcode` 等仅为候选假设，不预设） |
-| 是否含时间戳/签名 | 参数值是否为时间戳/十六进制签名；是否随签发时间变化 |
-| 有效期 | 同一文件间隔 1h / 24h / 7d 重新取链，URL 是否变化；旧 URL 是否还能 206 拉流 |
-| 绑定条件 | 同一 URL 换不同 IP（LAN 客户端 vs 4G/5G 手机）、换 UA、不带 Cookie 直接 `curl -I`，是否仍可拉流 |
-| 响应特征 | 有效链返回 `200/206`；失效链的 HTTP 状态与 body 特征（用于 §4 失效判定） |
+| 取链端点 | `POST https://proapi.115.com/app/chrome/downurl?t=<unix>`，form `data=m115加密({"pickcode":…})`；响应 `data` 用同一 key 解密 → `{"<file_id>":{file_name,file_size,pick_code,url:{url,client,oss_id}}}` |
+| 依赖标识 | **pickcode**（不是 file_id）= 列目录 `GET https://webapi.115.com/files?aid=1&cid=…&show_dir=1&limit=1150` 的 `pc` 字段；file_id 另在 `fid` |
+| 直链形态 | `https://cdnfhnfile.115cdn.net/<oss_id>/<filename>?t=&u=&s=&d=&c=&f=&k=&us=&uc=&v=`；**无 302**，直接 200/206 |
+| 有效期（`t`=过期时间戳） | 随签发时间变化（每次取链 t 都变）。实测 TTL 分档：≤1 MB 的小文件 / 图片 / nfo（`c=0`）≈ **900–950 s（15 min）**；74 MB apk（`c=2`）≈ 4517 s（1.25 h）；5.6 GB mkv（`c=2`）≈ **276 072 s ≈ 76.7 h（3.2 天）**。`c`=允许同时打开数（0=无限） |
+| **UA 绑定（关键）** | query `f` 声明要求：**`f=1` 必须带与取链完全相同的 UA**（换 UA / 不带 UA / 只带 Referer 全部 **403**）；**`f=3` 还要额外带取链响应下发的 cookie**（只带 UA 也 403）。实测（同一 mkv，`/app/chrome/downurl`）：取链 UA=`Infuse/7.6` → 回放 Infuse/7.6 **206**、Chrome UA **403**；取链 UA=Chrome 131 → 回放 Chrome **206**、Infuse **403**；取链 UA=`115Browser/27.0.5.7` → `f=3` 且同 UA **403**（缺 cookie）；取链 UA 置空 / `curl/8.0` → 任何 UA 都 403。web 端点 `GET webapi.115.com/files/download?pickcode=`（≤200 MB）恒返回 `f=3`。**未发现任何「UA 无关」的直链形态** |
+| IP 绑定 | **不绑**。服务器取链，从本机（14.127.80.105，另一出口）带同 UA Range 请求 → 206 |
+| Cookie 依赖 | `f=1` 时**不需要** Cookie（curl 未带 cookie 即 206）；`f=3` 需取链响应的 Set-Cookie |
+| Range | `accept-ranges: bytes`；`bytes=0-1023` → 206，`Content-Range: bytes 0-1023/5635535976`，`Content-Type: application/octet-stream` |
+| 失效响应 | 过期 / UA 不符 **均 403**，响应体无可区分特征（无法只靠状态码区分「过期」与「UA 不符」） |
 
-实测方法（连内网，只读操作）：
+**结论（V-1 前提不成立）**：115 直链**始终绑定取链时的 UA**（`f=1`），`.strm` 无法承载请求头（BR-R5 也不允许把凭据/头写进 `.strm`），所以「`.strm` 写 115 直链 → 播放器直接拉 CDN」仅在**取链 UA == 播放器 UA** 时成立。客户端 UA 无法预知（Infuse / SenPlayer / Emby / VLC 各不相同），因此**纯静态 `.strm` 直链方案不成立**，按 §11 V-1 不通过分支处理：**回到播放地址方案评审，不得私改中枢代理播放**（中枢只做 302 换链、不许中转载荷，这条硬需求不变）。
 
-```bash
-# 1) 读一个现有 .strm（只看结构，不把完整 URL 写进文档/日志）
-find /opt/media -name '*.strm' | head -5
-f=$(find /opt/media -name '*.strm' | head -1)
-wc -l "$f"; wc -c "$f"; head -c 300 "$f" | sed -E 's#(https?://[^?]+)\?[^ ]*#\1?<PARAMS>#'
-
-# 2) 列 query 参数键名（不打印值）
-python3 - "$f" <<'PY'
-import sys, urllib.parse
-u = open(sys.argv[1]).read().strip().splitlines()[0]
-q = urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
-print(sorted(q.keys()))
-PY
-
-# 3) 用 curl 看有效链响应（Range 请求，模拟播放器）
-curl -sS -o /dev/null -D - -r 0-1023 --max-time 15 "$(cat "$f")"
-```
-
-- 结果写入 `strm_link` 字段与 `docs/todo.md` M-6 结论；**在 M-6 出结论前，代码不得假定「一定有 expire、一定需要续期」**。
-- 抽检与播放验证都要控频：单次少量、间隔随机、失败退避，不批量探测全部直链（BR-R1）。
+候选方向（待用户拍板，详见下节「方案评审」）：
+1. **302 换链入口（推荐）**：`.strm` 内容指向中枢/入口的 302 端点（带 pickcode），端点按**当次请求的 UA** 调 115 取链并返回 302 → 客户端直达 CDN。代价：中枢不可用时无法换链（与 BR-R4 冲突），需用第 2 条补。
+2. **UA 学习 + 回写直链（与 1 组合）**：302 端点首次看到某客户端 UA 时记录「UA → 签发直链」，把 `.strm` 覆盖为该 UA 的直链（长 TTL 文件可达 3 天），下次播放不经中枢也能直连；中枢周期性重新签发。`f=1` 只要求 UA 一致，同设备同播放器 UA 稳定。
+3. **放弃 Emby 自研播放层**：Emby 侧无法承载 UA 绑定，改用支持自定义 header 的播放服务（如直接给客户端配 302 服务）——影响面最大，见 BR-5 §11 退路。
 
 ### 3. 直链来源与迁移（目标：中枢自研；M-7 核对现状）
 
@@ -131,6 +119,8 @@ curl -sS -o /dev/null -D - -r 0-1023 --max-time 15 "$(cat "$f")"
 |---|---|
 | A. 直链长期有效（无过期参数或观察期不失效） | **不做续期机制**；`expires_at` 留空；只保留低频抽检 + 失效可见（BR-5.4）；BR-A9 承诺无时间边界 |
 | B. 直链会过期（有 expires 或旧链失效） | 中枢自研续期：`expires_at` 已知则到期前续；未知则按抽检失效触发续期；续期 = 重新 `get_play_url` → 原子重写 `.strm` → 更新 `strm_link`；失败重试指数退避，连续失败标失效并告警 critical |
+
+**实测结论（2026-12-27）：走分支 B，并叠加 UA 绑定约束。** `t` 参数即过期时间戳，TTL 按文件大小分档（小文件 15 min / 中等 1.25 h / 大文件 ≈76.7 h）；且直链**绑定取链 UA**（`f=1`）——续期时必须用**同一 UA**重新取链，否则签发出来的链对原播放器无效。`expires_at` 可直接取 `t` 写入 `strm_link`，续期提前量按 §4.2 的 RenewSkew 在到期前触发（小文件 TTL 只有 15 min，续期周期必须能覆盖到）。
 
 - 续期归属：**中枢自研**（选项 B 下）。不把续期交给神医助手，避免播放链路依赖 Emby 第三方插件（BR-R7）。若 M-7 证实神医助手已稳定承担续期，可作为**备选兜底**保留，但中枢自研路径必须可用。
 - 抽检与续期频率：低并发 + 随机抖动 + 失败退避；仅对样本或临近到期条目做探测，**禁止全库高频 HEAD**（BR-R1）。抽检结果进 BR-7 健康项。
