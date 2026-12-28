@@ -478,3 +478,29 @@ func TestQuarkAdapterAbsPath(t *testing.T) {
 		}
 	}
 }
+
+// TestStaleTaskRecovery 确认超时无进度的「执行中」任务会被复位为 pending（进程被杀残留状态）。
+func TestStaleTaskRecovery(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{}
+	q := &fakeQuark{files: []ShareFile{{Path: "a.txt", Size: 5}}}
+	base := sliceDownloader([]byte("hello"))
+	// 用「未来 20 分钟」的时钟模拟任务已 20 分钟没有进度落库（updated_at 由 store 用真实时间写）。
+	svc := newTestService(st, cred, p, q, base, func(c *Config) {
+		c.Now = func() time.Time { return time.Now().Add(20 * time.Minute) }
+	})
+	tk, _, _ := svc.Submit(ctx, "https://pan.quark.cn/s/q1", "/待整理", "crosspan")
+	tk.State = store.TransferTransferring
+	if err := st.UpdateTransferTask(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.GetTransferTask(ctx, tk.ID)
+	if got.State != store.TransferDone {
+		t.Fatalf("超时残留任务应恢复并完成: %+v", got)
+	}
+}

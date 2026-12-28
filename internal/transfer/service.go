@@ -29,7 +29,10 @@ type Config struct {
 	QuarkTempDir     string          // 夸克中转目录，默认 /pandanexus-transfer
 	P115OrganizeCID  string          // 115 待整理目录 cid（云离线 wp_path_id），默认 "0"
 	PollInterval     time.Duration   // 常驻 worker 轮询间隔，默认 30s
-	Now              func() time.Time
+	// StaleTransferAfter 是「执行中」任务（resolving/transferring）被判定为中断可恢复的阈值：
+	// 超过该时间没有进度落库（每下载一片会刷新 updated_at）则复位为 pending 重新执行。
+	StaleTransferAfter time.Duration
+	Now                func() time.Time
 	// OnCompleted 是 BR-3 主触发——转存完成事件回调：任务最终态落库为 TransferDone 或
 	// TransferSkipped 且最后一次 UpdateTransferTask 成功后调用（不改变任务状态与返回值）。
 	OnCompleted func(ctx context.Context, t store.TransferTask)
@@ -38,16 +41,17 @@ type Config struct {
 // DefaultConfig 返回默认参数。
 func DefaultConfig() Config {
 	return Config{
-		Backoff:          []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute},
-		MaxAttempts:      4,
-		MinWriteInterval: 3 * time.Second,
-		MinReadGap:       time.Second,
-		ReadConcurrency:  1,
-		PartSize:         4 << 20,
-		QuarkTempDir:     "/pandanexus-transfer",
-		P115OrganizeCID:  "0",
-		PollInterval:     30 * time.Second,
-		Now:              time.Now,
+		Backoff:            []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute},
+		MaxAttempts:        4,
+		MinWriteInterval:   3 * time.Second,
+		MinReadGap:         time.Second,
+		ReadConcurrency:    1,
+		PartSize:           4 << 20,
+		QuarkTempDir:       "/pandanexus-transfer",
+		P115OrganizeCID:    "0",
+		PollInterval:       30 * time.Second,
+		StaleTransferAfter: 15 * time.Minute,
+		Now:                time.Now,
 	}
 }
 
@@ -79,6 +83,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.PollInterval <= 0 {
 		c.PollInterval = d.PollInterval
+	}
+	if c.StaleTransferAfter <= 0 {
+		c.StaleTransferAfter = d.StaleTransferAfter
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -227,6 +234,7 @@ func (s *Service) Loop(ctx context.Context) {
 // RunOnce 处理所有待执行任务（全局单写，串行）。
 // 返回处理的任务数。
 func (s *Service) RunOnce(ctx context.Context) (int, error) {
+	s.recoverStale(ctx)
 	tasks, err := s.st.ListTransferTasksByState(ctx, store.TransferPending, store.TransferFailed)
 	if err != nil {
 		return 0, err
@@ -255,6 +263,26 @@ func (s *Service) RunOnce(ctx context.Context) (int, error) {
 		processed++
 	}
 	return processed, nil
+}
+
+// recoverStale 把超时无进度的「执行中」任务复位为 pending（进程被杀/重启导致的残留状态）。
+func (s *Service) recoverStale(ctx context.Context) {
+	now := s.cfg.Now()
+	for _, st := range []string{store.TransferResolving, store.TransferTransferring} {
+		tasks, err := s.st.ListTransferTasksByState(ctx, st)
+		if err != nil {
+			continue
+		}
+		for _, t := range tasks {
+			updated, err := time.Parse(time.RFC3339, t.UpdatedAt)
+			if err == nil && now.Sub(updated) < s.cfg.StaleTransferAfter {
+				continue
+			}
+			t.State = store.TransferPending
+			t.FailureReason = "上次执行中断，已自动恢复为待执行"
+			_ = s.st.UpdateTransferTask(ctx, t)
+		}
+	}
 }
 
 // accountsFor 返回该任务类型涉及的账号。
