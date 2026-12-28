@@ -25,9 +25,9 @@
 
 | 类型 | 候选来源 | 抓取形态 |
 |---|---|---|
-| 网盘搜盘站点 | PanHub 公开插件站点（melost / quark4k / dyyjv 等，待接适配器） | 抓第三方站点检索接口（JSON/HTML） |
+| 网盘搜盘站点 | PanHub 公开插件站点（melost / quark4k / dyyjv，已接适配器并默认启用） | 抓第三方站点检索接口（JSON/HTML） |
 | TG 频道（可选） | 用户自配频道 | 通过 TG 搜索站按频道抓取 |
-| 番剧 BT 站 | 蜜柑（mikanime.tv，直连可用）、AnimeGarden（公开聚合 API，待接）、dmhy/acgrip/nyaa/anibt（超时/端点待核，默认停用） | RSS / API / Torznab |
+| 番剧 BT 站 | 蜜柑（mikanime.tv）、AnimeGarden（api.animes.garden）、AniBT（/rss/magnets.xml，慢）已接适配器并默认启用；dmhy/acgrip/nyaa 超时，默认停用 | RSS / API |
 
 - 适配器目录：`sources/<name>/`，实现统一接口 `fetch(keyword) → Item[]`
 - 元数据：`name`、`kind`（tg-channel / site）、`priority`、`tags`、`enabled`
@@ -42,7 +42,7 @@
 
 ### 3. 聚合器
 
-- 并发查询所有 enabled 来源，**单源独立超时 4s**（可配置）
+- 并发查询所有 enabled 来源，**单源独立超时默认 20s**（`search.timeout_sec` 可配；因 AniBT/dyyjv 实测可达 17s+）
 - 到 4s 先返回已有结果，慢源后台继续跑、结果进缓存（参考 PanSou 的「尽快响应 + 持续处理」async 模式）
 - 关键词归一化 + 短时缓存 10 分钟（同一关键词不重复打来源）
 - 每源并发上限 1，失败指数退避（最长 15 分钟），避免触发目标站风控
@@ -109,20 +109,20 @@
 
 - [x] 原 M-1 基线来源清单（**2026-12-28 取消**）
 - [x] 首发来源可达性实测（2026-12-28，本机直连无代理）：见下「来源实测」
-- [ ] 网盘搜盘站点适配器（melost / quark4k / dyyjv）与 AnimeGarden 适配器待补（当前 `BuildSources` 未支持）
-- [ ] AniBT 真实端点核对（`anibt.net/rss` 返回 404；待按 Prowlarr 定义/站点确认 Torznab 路径）
+- [x] 网盘搜盘站点适配器（melost / quark4k / dyyjv）与 AnimeGarden 适配器已补（2026-12-28 合入）
+- [x] AniBT 真实端点已核对：`https://anibt.net/rss/magnets.xml?q=<关键词>`（RSS 2.0 + anibt 命名空间），适配器已对齐
 - [ ] 上游变更提示要不要接通知（等 BR-7 告警渠道）—— 不阻塞 BR-1 实现
 
 ### 来源实测（2026-12-28，本机直连）
 
 | 来源 | 结果 | 默认配置 |
 |---|---|---|
-| 蜜柑 mikanime.tv | 200，搜索返回正常 XML（约 10s） | **启用**（默认 URL 改 `https://mikanime.tv/RSS/Search`） |
+| 蜜柑 mikanime.tv | 200，搜索返回正常 XML（约 10s） | **启用**（`https://mikanime.tv/RSS/Search`） |
 | 蜜柑 mikanani.me | 超时 | 改用墙内镜像 |
-| AnimeGarden api.animes.garden | 200，JSON 正常（2.7s），聚合 dmhy/moe/mikan/ani | 待适配器 |
+| AnimeGarden api.animes.garden | 200，JSON 正常（约 1s，需 HTTP/1.1），聚合 dmhy/moe/mikan/ani | **启用**（`https://api.animes.garden/resources`） |
 | dmhy / acgrip / nyaa / bangumi.moe | 直连超时 | 保留清单、默认停用 |
-| AniBT anibt.net | 域名可达但 `/rss`、`/api/torznab` 均 404 | 保留清单、默认停用，待核端点 |
-| PanHub: melost / quark4k / dyyjv | 200（quark4k/dyyjv 约 6s） | 待适配器 |
+| AniBT anibt.net | `/rss/magnets.xml?q=...` 200，9 条有效（4.8–16.8s，偶发慢流） | **启用**（默认 URL 改 `/rss/magnets.xml`，keywordParam=`q`） |
+| PanHub: melost / quark4k / dyyjv | 200；melost 30 条/0.4s、quark4k 1 条/0.8s、dyyjv 2 条/6.7s（偶发慢） | **启用**（`panhub`/`melost`/`quark4k`/`dyyjv` 适配器） |
 | PanHub: pansearch / nxog.eu.org | 超时 / 连接失败 | 不作为候选 |
 | 上游仓库：PanHub、Prowlarr/Indexers | 200（GitHub 可达） | 作为上游订阅目标 |
 
@@ -142,7 +142,7 @@
 | 部分 | 位置 |
 |---|---|
 | 链接解析（115/夸克/百度/其他网盘/磁力/种子/提取码） | `internal/search/links.go`、`internal/search/contract.go`（`ParsePastedLink`） |
-| 来源适配器（dmhy/mikan/acgrip/nyaa/anibt/rss/tg-channel/site 等） | `internal/search/sources.go`、`sources_rss.go`、`sources_html.go`、`contract.go`（`BuildSources`） |
+| 来源适配器（dmhy/mikan/acgrip/nyaa/anibt/animegarden/panhub/melost/quark4k/dyyjv/rss/tg-channel/site 等） | `internal/search/sources.go`、`sources_rss.go`、`sources_html.go`、`sources_animegarden.go`、`sources_panhub.go`、`contract.go`（`BuildSources`） |
 | 健康状态机（失败/降级/失效/恢复/空结果计数/退避/手动检查/启停） | `internal/search/health.go`、`search.go`、`store/ext.go`（`RecordSourceCall`、`ListSourceStates`） |
 | 检索聚合与已在库 | `internal/search/search.go`（`SearchQuery`；资源级 `HasLandedURL` + 片名级 `CountLibraryItemsByTitle`） |
 | 入库历史存储与查询 | `internal/store/landing.go`（`landing_record` 表） |
@@ -150,7 +150,7 @@
 | 离线提交与幂等 | `internal/transfer/offline.go`（`SubmitOffline` / `RefreshOffline`） |
 | HTTP API | `internal/server/search_api.go`：`POST /api/v1/search`、`GET /api/v1/search/history`、重跑、`POST /api/v1/paste`、`GET /api/v1/sources`、启停/检查、`GET /api/v1/landing-history` |
 | SSR 页面 | `internal/server/search_web.go`：`/search`、`/sources`、`/history` |
-| 配置与接线 | `internal/config/config.go`（`Search.Sources` 默认清单：mikan(mikanime.tv) 启用；dmhy/acgrip/nyaa/anibt 保留停用）、`internal/server/search_api.go`（`SearchSpecs`/`SyncSources`）、`cmd/pandanexus/serve.go` |
+| 配置与接线 | `internal/config/config.go`（`Search.Sources` 默认清单：mikan/animegarden/anibt/melost/quark4k/dyyjv 启用；dmhy/acgrip/nyaa 保留停用；`search.timeout_sec` 默认 20s）、`internal/server/search_api.go`（`SearchSpecs`/`SyncSources`）、`cmd/pandanexus/serve.go` |
 
 ### 实现边界 / 与方案的差异
 
@@ -164,6 +164,5 @@
 
 ### 仍需真实环境验证
 
-- 网盘搜盘站点适配器（PanHub 插件站点）、AnimeGarden 适配器、AniBT 端点
 - 115 云离线真实提交（`offline/add_task_urls` / `add_task_torrent` / `get_list` 路径与返回结构）
 - `.torrent` 直链能否直接提交 115 云离线（不能则走 `OfflineAddTorrent` 下载种子文件后上传）

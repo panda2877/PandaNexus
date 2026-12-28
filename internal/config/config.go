@@ -31,13 +31,14 @@ type Config struct {
 
 // Search 是 BR-1 资源发现的来源清单配置（可插拔，支持多源）。
 type Search struct {
-	Sources []SearchSource `yaml:"sources" json:"sources"`
+	Sources    []SearchSource `yaml:"sources" json:"sources"`
+	TimeoutSec int            `yaml:"timeout_sec" json:"timeout_sec"` // 单源检索超时（秒），默认 20（AniBT/dyyjv 实测可达 17s+）
 }
 
 // SearchSource 是单个检索来源的配置项（BR-1.2 来源定义）。
 type SearchSource struct {
 	Name     string            `yaml:"name" json:"name"`         // 来源名（展示用，唯一）
-	Kind     string            `yaml:"kind" json:"kind"`         // 适配器类型：dmhy | mikan | acgrip | nyaa | anibt | rss | tg-channel | site
+	Kind     string            `yaml:"kind" json:"kind"`         // 适配器类型：unknown kind 忽略；内置 dmhy|mikan|acgrip|nyaa|anibt|animegarden|panhub|melost|quark4k|dyyjv|rss|tg-channel|site
 	URL      string            `yaml:"url" json:"url"`           // 主地址 / RSS 地址
 	Enabled  bool              `yaml:"enabled" json:"enabled"`   // 是否启用（停用仍保留在清单中）
 	Tags     string            `yaml:"tags" json:"tags"`         // 标签（逗号分隔，可用于推导支持渠道）
@@ -46,15 +47,20 @@ type SearchSource struct {
 }
 
 // DefaultSearchSources 返回首发来源清单（2026-12-28 按「公开源清单 + 本机直连实测」筛选，M-1 PanSou 基线已取消）。
-// 实测：mikanime.tv 可达（mikanani.me 超时）；dmhy/acgrip/nyaa 直连超时、anibt.net /rss 返回 404。
-// 不可达的来源保留在清单中默认停用（不自动删除），配代理或换镜像后可启用。
+// 实测启用的公开源：mikanime.tv、animegarden（api.animes.garden）、anibt（/rss/magnets.xml，响应慢）、
+// melost（panhub 插件）、quark4k、dyyjv（panhub 插件，站点慢）。
+// dmhy/acgrip/nyaa 直连超时，保留在清单中默认停用（不自动删除），配代理或换镜像后可启用。
 func DefaultSearchSources() []SearchSource {
 	return []SearchSource{
 		{Name: "mikan", Kind: "mikan", URL: "https://mikanime.tv/RSS/Search", Enabled: true, Priority: 50, Tags: "anime,bt,torrent"},
+		{Name: "animegarden", Kind: "animegarden", URL: "https://api.animes.garden/resources", Enabled: true, Priority: 45, Tags: "anime,bt,magnet,torrent", Options: map[string]string{"page_size": "20"}},
 		{Name: "dmhy", Kind: "dmhy", URL: "https://share.dmhy.org/topics/rss/rss.xml", Enabled: false, Priority: 50, Tags: "anime,bt,magnet,torrent"},
 		{Name: "acgrip", Kind: "acgrip", URL: "https://acg.rip/.xml", Enabled: false, Priority: 40, Tags: "anime,bt,magnet,torrent"},
 		{Name: "nyaa", Kind: "nyaa", URL: "https://nyaa.si/?page=rss", Enabled: false, Priority: 40, Tags: "anime,bt,magnet,torrent"},
-		{Name: "anibt", Kind: "anibt", URL: "https://anibt.net/rss", Enabled: false, Priority: 30, Tags: "anime,bt,magnet,torrent"},
+		{Name: "anibt", Kind: "anibt", URL: "https://anibt.net/rss/magnets.xml", Enabled: true, Priority: 30, Tags: "anime,bt,magnet,torrent"},
+		{Name: "melost", Kind: "panhub", URL: "https://www.melost.cn", Enabled: true, Priority: 35, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "melost", "pages": "1"}},
+		{Name: "quark4k", Kind: "quark4k", URL: "https://quark4k.com", Enabled: true, Priority: 35, Tags: "pan,115,quark,baidu,other"},
+		{Name: "dyyjv", Kind: "panhub", URL: "https://dyyjv.com", Enabled: true, Priority: 30, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "dyyjv", "max_details": "2"}},
 	}
 }
 
@@ -151,7 +157,7 @@ func Default() Config {
 			BackoffSec: []int{60, 120, 240, 480}, MaxAttempts: 4, MinWriteGapMS: 200,
 			ReadConcurrency: 2, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
 		},
-		Search: Search{Sources: DefaultSearchSources()},
+		Search: Search{TimeoutSec: 20, Sources: DefaultSearchSources()},
 	}
 }
 
@@ -213,6 +219,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Patrol.BackoffMaxMS <= 0 {
 		c.Patrol.BackoffMaxMS = d.Patrol.BackoffMaxMS
+	}
+	if c.Search.TimeoutSec <= 0 {
+		c.Search.TimeoutSec = d.Search.TimeoutSec
 	}
 	if len(c.Search.Sources) == 0 {
 		c.Search.Sources = d.Search.Sources

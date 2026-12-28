@@ -720,7 +720,9 @@ func (s *Server) prepareWeb() {
 		// BR-1：从配置的来源清单构建可插拔来源表（BuildSources 合并前为契约桩）。
 		specs := SearchSpecs(s.cfg)
 		sources := search.BuildSources(specs, nil)
-		s.agg = search.New(s.st, sources, search.Config{})
+		s.agg = search.New(s.st, sources, search.Config{
+			PerSourceTimeout: time.Duration(s.cfg.Search.TimeoutSec) * time.Second,
+		})
 	}
 	if s.onboard.RecommendedBaseURL == "" {
 		entry := strings.TrimRight(s.cfg.Server.BaseURL, "/")

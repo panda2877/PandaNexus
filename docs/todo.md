@@ -74,7 +74,7 @@
 - **已完成（2026-12-28，BR-2 转存执行层）**：`internal/transfer` 契约与执行层落地——幂等键/链接规范化、查重（名+大小）→ `skipped`、全局单写 worker + 只读并发上限 + 任务级指数退避、429/403 停该账号并标 `rate_limited`/`auth_invalid`、跨盘分片下载/上传/校验/断点续传/清理中转目录、HTTP Range 下载器、`serve` 常驻 worker、`transfer.*` 配置、转存页（类型/尝试/耗时/子任务进度）与夸克 Cookie 绑定入口；单测 7 项，`verify` 88 项全 PASS。**待实测**：115 分享转存/分片上传/删除（M-2 剩）、夸克转存/直链/删除（M-3）、限速数值（M-4/V-4/V-6）——详见 [tech/br-02-transfer-copy.md](tech/br-02-transfer-copy.md)「落地状态」
 - **当前路径**：看用户安排——要么继续用真凭据/连内网把 M 与 V 项实测回填（M-2/M-3/M-4/M-6/M-8/V-1/V-4/V-6），要么先做界面/入口层（BR-6 / BR-10 的 HTTP 路由与登录页）
 - **已完成（2026-12-28）**：BR-1 需求细化定稿（`docs/requirements/br-01-resource-discovery.md`）；落地实现合入（三路并行：检索核心/存储+115 云离线/HTTP API+SSR 页面+接线，merge `5c485ec` / `cc154f7` / `7b8d8c3`），`go build/vet/test ./...` 全过，`pandanexus verify` 88 项 PASS；代码位置与边界见 `docs/tech/br-01-resource-discovery.md` 的「实现落地」
-- **BR-1 待真实环境验证**：来源可达性已实测（2026-12-28 本机直连：蜜柑 mikanime.tv 可用并默认启用；dmhy/acgrip/nyaa/bangumi.moe 超时、anibt 端点 404 → 保留停用；PanHub 站点 melost/quark4k/dyyjv 可达、AnimeGarden API 可达 → 待补适配器）；115 云离线真实接口联调（`internal/netdisk/p115_offline.go`）；`.torrent` 直链能否直喂 115 离线（否则下载种子后 `OfflineAddTorrent`）
+- **BR-1 待真实环境验证**：来源实测与适配器已收口（2026-12-28 合入：AnimeGarden `/resources` 启用、AniBT `/rss/magnets.xml` 启用、PanHub 站点 melost/quark4k/dyyjv 启用；dmhy/acgrip/nyaa 超时保留停用；单源超时默认 20s 可配）；115 云离线真实接口联调（`internal/netdisk/p115_offline.go`）；`.torrent` 直链能否直喂 115 离线（否则下载种子后 `OfflineAddTorrent`）
 - **进盒子后**：V-1 / V-2 / M-6 / M-7 / M-8 连内网实测并回填 BR-5（尤其 M-6 定续期分支、M-7 核神医助手职责）
 - 其后：U-1（TMDB Key）、U-2（内网采集）、U-6（分类规则口径）
 
