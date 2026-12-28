@@ -363,6 +363,29 @@ func verifyBR2(ctx context.Context, st *store.Store, v *verifier) {
 	v.check("BR-2", "跨盘分片上传并校验完成", ct2.State == store.TransferDone && len(subs) == 1 && subs[0].State == "done",
 		fmt.Sprintf("state=%s subs=%d", ct2.State, len(subs)))
 	v.check("BR-2", "批次完成后清理夸克中转目录", len(quark.deleted) == 1, fmt.Sprintf("deleted=%v", quark.deleted))
+
+	// 查重：目标已存在同名+同大小项 → skipped，不调转存。
+	p115.shareFiles = []transfer.ShareFile{{Path: "a.mkv", Size: 10}}
+	p115.listFiles = []transfer.ShareFile{{Path: "a.mkv", Size: 10}}
+	savedBefore := len(p115.saved)
+	dt, _, _ := svc.Submit(ctx, "https://115.com/s/dup", "/待整理", "share")
+	_, _ = svc.RunOnce(ctx)
+	dt1, _ := st.GetTransferTask(ctx, dt.ID)
+	v.check("BR-2", "目标已存在同名项则标 skipped 不重复转存",
+		dt1.State == store.TransferSkipped && len(p115.saved) == savedBefore,
+		fmt.Sprintf("state=%s saved=%d", dt1.State, len(p115.saved)-savedBefore))
+
+	// 适配器接口待实测（M-2/M-3）→ failed 且写明原因，不静默成功。
+	p115.shareFiles = nil
+	p115.listFiles = nil
+	p115.failNext = transfer.NotImplemented("save")
+	nt, _, _ := svc.Submit(ctx, "https://115.com/s/notimpl", "/待整理", "share")
+	_, _ = svc.RunOnce(ctx)
+	nt1, _ := st.GetTransferTask(ctx, nt.ID)
+	v.check("BR-2", "适配器未实测接口落 failed 并标明原因",
+		nt1.State == store.TransferFailed && nt1.FailureReason == "适配器接口待实测",
+		fmt.Sprintf("state=%s reason=%s", nt1.State, nt1.FailureReason))
+	p115.failNext = nil
 	verifyBR2RateLimit(ctx, st, v, cred)
 }
 
