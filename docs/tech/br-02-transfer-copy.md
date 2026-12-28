@@ -201,3 +201,21 @@ pending → resolving → transferring → verifying → done
 - ~~**M-3**：夸克转存 / 下载直链（含有效期）/ 删除接口~~ → 2026-12-28 已实测回填（`quark_adapter.go`）。
 - **M-4 / V-4 / V-6**：限速与风控边界数值（写间隔、退避序列、分片大小、只读并发）→ 回填 `config.Transfer` 默认值与 `docs/todo.md`。
 - **可选**：目录型跨盘（当前按 `ShareFiles` 返回的文件清单逐个处理，目录为扁平路径，无独立目录子任务）；夜间窗口。
+
+### 附录：115 分片 / 秒传（4.0 路径）调研结论（2026-12-28，社区多仓库交叉验证，未真机）
+
+> 来源：115master `docs/upload-api.md` / `docs/upload-protocol.md`、115driver `pkg/driver/upload.go`（`RapidUpload`/`UploadByMultipart`）、p115client `p115cipher`、MovieClaw、Aetrix PR#1526/#1539。**未对 115 发起过请求**，接入前需真机验证。
+
+- 115 **没有**自己的分片/合并接口；分片全在 **阿里云 OSS（`oss-cn-shenzhen`）**，115 只有 `initupload`（秒传判定）、`gettoken`（STS）、OSS 回调登记三件事。
+- 三段式流程（替换当前 >5GiB 报错留待后续）：
+  1. `POST https://uplb.115.com/4.0/initupload.php?k_ec=<ticket>`：body 为 **AES-128-CBC 加密**的表单（`appid=0, appversion=36.2.28, userid=UID, filename, filesize, fileid=整文件SHA1大写, preid=前128KB SHA1, target=U_1_<cid>, sig, token, t`），响应首字节 `{` 明文 JSON，否则 AES 解密 + LZ4 分块。`status`: 2=秒传命中（直接完成）/ 1=需上传（给 bucket/object/callback/callback_var）/ 7=区间 SHA-1 挑战（`sign_check="start-end"` 填 `sign_val`+`sign_key` 重发）。
+     - `sig = UPPER(SHA1(userkey + LOWER(HEX(SHA1(userid+fileid+target+"0"))) + "000000"))`
+     - `token = LOWER(HEX(MD5("Qclm8MGWUv59TnrR0XPg"+fileid+filesize+sign_key+sign_val+userid+t+LOWER(HEX(MD5(userid)))+appversion)))`
+     - `userid/userkey` 来自 `POST https://proapi.115.com/app/uploadinfo`（或 `GET webapi.115.com/files/uploadinfo`），`userid`=Cookie `UID`。
+     - 参考 Go 可搬：115driver `pkg/driver/upload.go`；Rust `driver115` `src/driver/upload.rs`（sig/token/k_ec/AES/CRC32/LZ4/回调齐全）。
+  2. `GET https://uplb.115.com/3.0/gettoken.php`（Cookie）→ STS（约 1h 有效，50min 刷新）。
+  3. OSS：`POST https://{bucket}.oss-cn-shenzhen.aliyuncs.com/{object}?uploads&sequential&x-oss-enable-sha1` → **串行** `PUT ?partNumber=N&uploadId=…`（N 从 1；OSS 硬下限 100KB，建议 ≥8MiB；`sequential` 必须串行、乱序被拒；每片 `ETag==MD5(片)`；可带 `Content-MD5`）→ `POST ?uploadId=…` Complete（`x-oss-callback`/`x-oss-callback-var` base64，响应体即 115 登记 JSON，判定 `state==true && data.file_id!="" && data.pick_code!="" && data.sha1==本地SHA1 && data.file_size==filesize && "U_1_"+data.cid==target`）。**必须开 `x-oss-enable-sha1`**，否则回调缺 `${sha1}` 登记失败。
+- 秒传：`status=2` 即完成，`pickcode` 为最终文件码（与 `status=1` 的票据 pickcode 不同）。合并响应丢失时用 `GET webapi.115.com/files/search?search_value=<sha1>&cid=<cid>` 兜底确认；`DELETE ?uploadId` 可 Abort。
+- 续传：OSS `ListParts`（`?uploadId=…&part-number-marker=n`）；115 `resumeupload.php` 仅取回上传目标，**不能**当完成通知。
+- 风控口径：业务接口 1 req/s（上限 2）、单账号同时在途 1、日预算 8000~10000 次；OSS PUT 单独队列、串行；`429` 冷却 60s→5m→15m→30m，`590075/770004` 停批 ≥45 分钟，`405/418` 风控页；`990020` 上传被封停该账号上传。
+- 目前线上走的是 ≤5GiB 极简路（`sampleinitupload.php` 明文表单 + 单请求 multipart）；>5GiB 单文件需实现上面的 4.0 三段式（约 6 个端点 + AES/LZ4/k_ec 编解码），并可顺带走秒传。
