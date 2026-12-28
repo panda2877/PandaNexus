@@ -38,7 +38,7 @@ type Search struct {
 // SearchSource 是单个检索来源的配置项（BR-1.2 来源定义）。
 type SearchSource struct {
 	Name     string            `yaml:"name" json:"name"`         // 来源名（展示用，唯一）
-	Kind     string            `yaml:"kind" json:"kind"`         // 适配器类型：unknown kind 忽略；内置 dmhy|mikan|acgrip|nyaa|anibt|animegarden|panhub|melost|quark4k|dyyjv|rss|tg-channel|site
+	Kind     string            `yaml:"kind" json:"kind"`         // 适配器类型：unknown kind 忽略；内置 dmhy|mikan|acgrip|nyaa|anibt|animegarden|panhub|melost|quark4k|dyyjv|pansearch|ouge|wanou|rss|tg-channel|site
 	URL      string            `yaml:"url" json:"url"`           // 主地址 / RSS 地址
 	Enabled  bool              `yaml:"enabled" json:"enabled"`   // 是否启用（停用仍保留在清单中）
 	Tags     string            `yaml:"tags" json:"tags"`         // 标签（逗号分隔，可用于推导支持渠道）
@@ -48,8 +48,8 @@ type SearchSource struct {
 
 // DefaultSearchSources 返回首发来源清单（2026-12-28 按「公开源清单 + 本机直连实测」筛选，M-1 PanSou 基线已取消）。
 // 实测启用的公开源：mikanime.tv、animegarden（api.animes.garden）、anibt（/rss/magnets.xml，响应慢）、
-// melost（panhub 插件）、quark4k、dyyjv（panhub 插件，站点慢）。
-// dmhy/acgrip/nyaa 直连超时，保留在清单中默认停用（不自动删除），配代理或换镜像后可启用。
+// melost（panhub 插件）、quark4k、dyyjv（panhub 插件，站点慢）、ouge / wanou（panhub 插件，同一上游 woog.nxog.eu.org）。
+// dmhy/acgrip/nyaa 直连超时、pansearch DNS 失败/直连超时，保留在清单中默认停用（不自动删除），配代理或换镜像后可启用。
 func DefaultSearchSources() []SearchSource {
 	return []SearchSource{
 		{Name: "mikan", Kind: "mikan", URL: "https://mikanime.tv/RSS/Search", Enabled: true, Priority: 50, Tags: "anime,bt,torrent"},
@@ -61,6 +61,9 @@ func DefaultSearchSources() []SearchSource {
 		{Name: "melost", Kind: "panhub", URL: "https://www.melost.cn", Enabled: true, Priority: 35, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "melost", "pages": "1"}},
 		{Name: "quark4k", Kind: "quark4k", URL: "https://quark4k.com", Enabled: true, Priority: 35, Tags: "pan,115,quark,baidu,other"},
 		{Name: "dyyjv", Kind: "panhub", URL: "https://dyyjv.com", Enabled: true, Priority: 30, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "dyyjv", "max_details": "2"}},
+		{Name: "pansearch", Kind: "panhub", URL: "https://www.pansearch.me", Enabled: false, Priority: 30, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "pansearch", "pages": "1"}},
+		{Name: "ouge", Kind: "panhub", URL: "https://woog.nxog.eu.org", Enabled: true, Priority: 30, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "ouge"}},
+		{Name: "wanou", Kind: "panhub", URL: "https://woog.nxog.eu.org", Enabled: true, Priority: 25, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "wanou"}},
 	}
 }
 

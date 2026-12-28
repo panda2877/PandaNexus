@@ -18,31 +18,46 @@ import (
 )
 
 // PanHub 公开插件站点适配器（BR-1 资源发现）。
-// 对应 PanHub（wu529778790/panhub.shenzjd.com，MIT）中 2026-12-28 实测可达的三个网盘搜盘来源：
+// 对应 PanHub（wu529778790/panhub.shenzjd.com，MIT）中的网盘搜盘来源：
 //   - melost（melost.cn，影盘社）：POST /v1/search/disk，JSON 响应，data.list[].link
 //   - quark4k（quark4k.com）：Flarum GET /api/discussions，JSON:API 响应，正文在 included posts.contentHtml
 //   - dyyjv（dyyjv.com，电影云集）：WordPress 两段式，GET /wp-json/wp/v2/search 取 id，再抓 /<id>.html 详情页
+//   - pansearch（pansearch.me）：Next.js 两段式，先取检索页 buildId，再请求 /_next/data/<buildId>/search.json
+//     （2026-12-28 本机直连 DNS 失败/超时，适配器已实现但默认停用，保留在清单中）
+//   - ouge / wanou（woog.nxog.eu.org）：苹果 CMS JSON GET /api.php/provide/vod?ac=detail&wd=<kw>，
+//     vod_down_from / vod_down_url 以 $$$ 成对给出网盘类型与链接（两者实测同一上游，默认启用）
 //
 // 来源配置走 SourceSpec：
-//   - Kind 可为 panhub（配合 Options["site"]=melost|quark4k|dyyjv）或直接 melost/quark4k/dyyjv；
-//   - URL 覆盖站点 base（默认分别 https://www.melost.cn / https://quark4k.com / https://dyyjv.com）；
+//   - Kind 可为 panhub（配合 Options["site"]=melost|quark4k|dyyjv|pansearch|ouge|wanou）
+//     或直接 melost/quark4k/dyyjv/pansearch/ouge/wanou；
+//   - URL 覆盖站点 base（默认分别 https://www.melost.cn / https://quark4k.com / https://dyyjv.com /
+//     https://www.pansearch.me / https://woog.nxog.eu.org）；
 //   - Options["api_path"]（别名 search_path）覆盖检索接口路径；
+//   - pansearch 额外支持 Options["page_path"]（检索页路径，默认 /search）、
+//     Options["data_path"]（JSON API 路径，支持 {build_id} 占位）、Options["build_id"]（跳过 HTML 取 buildId）；
 //   - Options["detail_path"] 覆盖 dyyjv 详情页模板（默认 /{id}.html）；
-//   - Options["pages"] melost 最大翻页数（默认 1，每页 30 条）；
+//   - Options["pages"] melost / pansearch 最大翻页数（默认 1）；
 //   - Options["max_details"] dyyjv 最多抓取的详情页数（默认 5）。
 
 const (
-	panHubSiteMelost  = "melost"
-	panHubSiteQuark4k = "quark4k"
-	panHubSiteDyyjv   = "dyyjv"
+	panHubSiteMelost    = "melost"
+	panHubSiteQuark4k   = "quark4k"
+	panHubSiteDyyjv     = "dyyjv"
+	panHubSitePansearch = "pansearch"
+	panHubSiteOuge      = "ouge"
+	panHubSiteWanou     = "wanou"
 
-	panHubDefaultMelostBase  = "https://www.melost.cn"
-	panHubDefaultQuark4kBase = "https://quark4k.com"
-	panHubDefaultDyyjvBase   = "https://dyyjv.com"
+	panHubDefaultMelostBase    = "https://www.melost.cn"
+	panHubDefaultQuark4kBase   = "https://quark4k.com"
+	panHubDefaultDyyjvBase     = "https://dyyjv.com"
+	panHubDefaultPansearchBase = "https://www.pansearch.me"
+	panHubDefaultNxogBase      = "https://woog.nxog.eu.org"
 
-	panHubMelostPath  = "/v1/search/disk"
-	panHubQuark4kPath = "/api/discussions"
-	panHubDyyjvPath   = "/wp-json/wp/v2/search"
+	panHubMelostPath    = "/v1/search/disk"
+	panHubQuark4kPath   = "/api/discussions"
+	panHubDyyjvPath     = "/wp-json/wp/v2/search"
+	panHubPansearchPath = "/search"
+	panHubNxogPath      = "/api.php/provide/vod"
 
 	panHubBrowserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 	panHubMaxBody   = 8 << 20
@@ -55,6 +70,8 @@ type panHubSource struct {
 	baseURL           string
 	searchPath        string
 	detailPath        string
+	buildID           string
+	dataPath          string
 	pages             int
 	maxDetails        int
 	detailConcurrency int
@@ -73,7 +90,8 @@ func newPanHubSource(meta SourceMeta, client *http.Client, spec SourceSpec, kind
 	}
 	if site == "" {
 		switch strings.ToLower(strings.TrimSpace(kindHint)) {
-		case panHubSiteMelost, panHubSiteQuark4k, panHubSiteDyyjv:
+		case panHubSiteMelost, panHubSiteQuark4k, panHubSiteDyyjv,
+			panHubSitePansearch, panHubSiteOuge, panHubSiteWanou:
 			site = strings.ToLower(strings.TrimSpace(kindHint))
 		}
 	}
@@ -81,7 +99,7 @@ func newPanHubSource(meta SourceMeta, client *http.Client, spec SourceSpec, kind
 		site = inferPanHubSite(spec.Name, spec.URL)
 	}
 	if site == "" {
-		log.Printf("search: panhub 来源 %s 未配置 site（melost/quark4k/dyyjv），已忽略", meta.Name)
+		log.Printf("search: panhub 来源 %s 未配置 site（melost/quark4k/dyyjv/pansearch/ouge/wanou），已忽略", meta.Name)
 		return nil
 	}
 
@@ -93,6 +111,10 @@ func newPanHubSource(meta SourceMeta, client *http.Client, spec SourceSpec, kind
 		defaultBase, defaultPath = panHubDefaultQuark4kBase, panHubQuark4kPath
 	case panHubSiteDyyjv:
 		defaultBase, defaultPath = panHubDefaultDyyjvBase, panHubDyyjvPath
+	case panHubSitePansearch:
+		defaultBase, defaultPath = panHubDefaultPansearchBase, panHubPansearchPath
+	case panHubSiteOuge, panHubSiteWanou:
+		defaultBase, defaultPath = panHubDefaultNxogBase, panHubNxogPath
 	default:
 		log.Printf("search: panhub 来源 %s 的 site=%q 不受支持，已忽略", meta.Name, site)
 		return nil
@@ -110,11 +132,27 @@ func newPanHubSource(meta SourceMeta, client *http.Client, spec SourceSpec, kind
 	base = strings.TrimRight(base, "/")
 
 	searchPath := defaultPath
+	dataPath := ""
+	buildID := ""
 	if opts != nil {
-		if v := strings.TrimSpace(opts["api_path"]); v != "" {
-			searchPath = v
-		} else if v := strings.TrimSpace(opts["search_path"]); v != "" {
-			searchPath = v
+		if site == panHubSitePansearch {
+			if v := strings.TrimSpace(opts["page_path"]); v != "" {
+				searchPath = v
+			} else if v := strings.TrimSpace(opts["search_path"]); v != "" {
+				searchPath = v
+			}
+			if v := strings.TrimSpace(opts["data_path"]); v != "" {
+				dataPath = v
+			} else if v := strings.TrimSpace(opts["api_path"]); v != "" {
+				dataPath = v
+			}
+			buildID = strings.TrimSpace(opts["build_id"])
+		} else {
+			if v := strings.TrimSpace(opts["api_path"]); v != "" {
+				searchPath = v
+			} else if v := strings.TrimSpace(opts["search_path"]); v != "" {
+				searchPath = v
+			}
 		}
 	}
 
@@ -153,6 +191,8 @@ func newPanHubSource(meta SourceMeta, client *http.Client, spec SourceSpec, kind
 		baseURL:           base,
 		searchPath:        searchPath,
 		detailPath:        detailPath,
+		buildID:           buildID,
+		dataPath:          dataPath,
 		pages:             pages,
 		maxDetails:        maxDetails,
 		detailConcurrency: 3,
@@ -168,6 +208,12 @@ func inferPanHubSite(name, rawURL string) string {
 		return panHubSiteQuark4k
 	case strings.Contains(hay, "dyyjv") || strings.Contains(hay, "dyyjpro"):
 		return panHubSiteDyyjv
+	case strings.Contains(hay, "pansearch"):
+		return panHubSitePansearch
+	case strings.Contains(hay, "ouge"):
+		return panHubSiteOuge
+	case strings.Contains(hay, "wanou"):
+		return panHubSiteWanou
 	default:
 		return ""
 	}
@@ -184,6 +230,10 @@ func (s *panHubSource) Fetch(ctx context.Context, keyword string) ([]Item, error
 		return s.fetchQuark4k(ctx, kw)
 	case panHubSiteDyyjv:
 		return s.fetchDyyjv(ctx, kw)
+	case panHubSitePansearch:
+		return s.fetchPansearch(ctx, kw)
+	case panHubSiteOuge, panHubSiteWanou:
+		return s.fetchNxog(ctx, kw)
 	default:
 		return nil, fmt.Errorf("search: 来源 %s 站点 %q 不受支持", s.meta.Name, s.site)
 	}
@@ -581,6 +631,222 @@ func (s *panHubSource) fetchDyyjv(ctx context.Context, keyword string) ([]Item, 
 	}
 	if len(items) == 0 && failed > 0 {
 		return nil, fmt.Errorf("search: 来源 %s 有 %d/%d 个详情页抓取失败且未解析到链接: %w", s.meta.Name, failed, len(results), firstErr)
+	}
+	return items, nil
+}
+
+// ---------- pansearch（Next.js 两段式） ----------
+
+type panSearchResponse struct {
+	PageProps struct {
+		Data *struct {
+			Total int             `json:"total"`
+			Data  []panSearchItem `json:"data"`
+		} `json:"data"`
+	} `json:"pageProps"`
+}
+
+type panSearchItem struct {
+	ID      json.RawMessage `json:"id"`
+	Content string          `json:"content"`
+	Pan     string          `json:"pan"`
+	Image   string          `json:"image"`
+	Time    string          `json:"time"`
+}
+
+var (
+	panSearchBuildIDRe   = regexp.MustCompile(`"buildId"\s*:\s*"([^"]+)"`)
+	panSearchNextDataRe  = regexp.MustCompile(`(?s)<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>`)
+	panSearchLineBreakRe = regexp.MustCompile(`(?i)<br\s*/?>|</p\s*>|</div\s*>|\n`)
+)
+
+func extractPanSearchBuildID(page []byte) string {
+	if m := panSearchBuildIDRe.FindSubmatch(page); len(m) > 1 {
+		return strings.TrimSpace(string(m[1]))
+	}
+	if m := panSearchNextDataRe.FindSubmatch(page); len(m) > 1 {
+		var meta struct {
+			BuildID string `json:"buildId"`
+		}
+		if err := json.Unmarshal(m[1], &meta); err == nil {
+			return strings.TrimSpace(meta.BuildID)
+		}
+	}
+	return ""
+}
+
+func panSearchTitleFromContent(content, keyword string) string {
+	text := html.UnescapeString(panSearchLineBreakRe.ReplaceAllString(content, "\n"))
+	for _, prefix := range []string{"名称：", "名称:"} {
+		idx := strings.Index(text, prefix)
+		if idx < 0 {
+			continue
+		}
+		rest := text[idx+len(prefix):]
+		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+			rest = rest[:nl]
+		}
+		if title := cleanPanHubText(strings.TrimSpace(rest)); title != "" {
+			return title
+		}
+	}
+	return keyword
+}
+
+func (s *panHubSource) fetchPansearch(ctx context.Context, keyword string) ([]Item, error) {
+	buildID := s.buildID
+	if buildID == "" && (s.dataPath == "" || strings.Contains(s.dataPath, "{build_id}")) {
+		pageURL := panHubJoinURL(s.baseURL, s.searchPath)
+		page, err := panHubRequest(ctx, s.client, http.MethodGet, pageURL, nil, map[string]string{
+			"Accept":  "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+			"Referer": s.origin() + "/",
+		})
+		if err != nil {
+			return nil, fmt.Errorf("search: 来源 %s: %w", s.meta.Name, err)
+		}
+		buildID = extractPanSearchBuildID(page)
+		if buildID == "" {
+			return nil, fmt.Errorf("search: 来源 %s 未能从检索页提取 buildId", s.meta.Name)
+		}
+	}
+
+	const pageSize = 10
+	items := make([]Item, 0)
+	seen := map[string]bool{}
+	for page := 1; page <= s.pages; page++ {
+		offset := (page - 1) * pageSize
+		var endpoint string
+		if s.dataPath != "" {
+			path := strings.ReplaceAll(s.dataPath, "{build_id}", url.PathEscape(buildID))
+			endpoint = panHubJoinURL(s.baseURL, path)
+		} else {
+			pageRoute := strings.TrimLeft(strings.TrimSpace(s.searchPath), "/")
+			endpoint = s.origin() + "/_next/data/" + url.PathEscape(buildID) + "/" + pageRoute + ".json"
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil {
+			return nil, fmt.Errorf("search: 构造来源 %s 请求: %w", s.meta.Name, err)
+		}
+		q := u.Query()
+		q.Set("keyword", keyword)
+		q.Set("offset", strconv.Itoa(offset))
+		u.RawQuery = q.Encode()
+
+		body, err := panHubRequest(ctx, s.client, http.MethodGet, u.String(), nil, map[string]string{
+			"Accept":  "application/json, text/plain, */*",
+			"Referer": s.origin() + "/",
+		})
+		if err != nil {
+			return nil, fmt.Errorf("search: 来源 %s: %w", s.meta.Name, err)
+		}
+		var resp panSearchResponse
+		if err := json.Unmarshal(body, &resp); err != nil {
+			return nil, fmt.Errorf("search: 解析来源 %s: %w", s.meta.Name, err)
+		}
+		if resp.PageProps.Data == nil || len(resp.PageProps.Data.Data) == 0 {
+			break
+		}
+		for _, it := range resp.PageProps.Data.Data {
+			title := panSearchTitleFromContent(it.Content, keyword)
+			refs := extractPanHubLinkRefs(it.Content, s.origin()+"/")
+			for _, ref := range refs {
+				item, ok := panHubItemFromLink(title, ref.URL, ref.Code, strings.TrimSpace(it.Time), "", seen)
+				if !ok {
+					continue
+				}
+				items = append(items, item)
+			}
+		}
+		if len(resp.PageProps.Data.Data) < pageSize {
+			break
+		}
+		if resp.PageProps.Data.Total > 0 && offset+len(resp.PageProps.Data.Data) >= resp.PageProps.Data.Total {
+			break
+		}
+	}
+	return items, nil
+}
+
+// ---------- ouge / wanou（苹果 CMS JSON，同一上游） ----------
+
+type nxogResponse struct {
+	Code      int        `json:"code"`
+	Msg       string     `json:"msg"`
+	Page      int        `json:"page"`
+	PageCount int        `json:"pagecount"`
+	Limit     int        `json:"limit"`
+	Total     int        `json:"total"`
+	List      []nxogItem `json:"list"`
+}
+
+type nxogItem struct {
+	VodID       json.RawMessage `json:"vod_id"`
+	VodName     string          `json:"vod_name"`
+	VodDownFrom string          `json:"vod_down_from"`
+	VodDownURL  string          `json:"vod_down_url"`
+	VodPubdate  string          `json:"vod_pubdate"`
+	VodTime     string          `json:"vod_time"`
+	VodRemarks  string          `json:"vod_remarks"`
+	VodYear     string          `json:"vod_year"`
+}
+
+func (s *panHubSource) fetchNxog(ctx context.Context, keyword string) ([]Item, error) {
+	endpoint := panHubJoinURL(s.baseURL, s.searchPath)
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("search: 构造来源 %s 请求: %w", s.meta.Name, err)
+	}
+	q := u.Query()
+	q.Set("ac", "detail")
+	q.Set("wd", keyword)
+	u.RawQuery = q.Encode()
+
+	body, err := panHubRequest(ctx, s.client, http.MethodGet, u.String(), nil, map[string]string{
+		"Accept":  "application/json, text/plain, */*",
+		"Referer": s.origin() + "/",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("search: 来源 %s: %w", s.meta.Name, err)
+	}
+	var resp nxogResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("search: 解析来源 %s: %w", s.meta.Name, err)
+	}
+	if resp.Code != 1 {
+		return nil, fmt.Errorf("search: 来源 %s 返回业务错误 code=%d msg=%s", s.meta.Name, resp.Code, strings.TrimSpace(resp.Msg))
+	}
+	if len(resp.List) == 0 {
+		return []Item{}, nil
+	}
+
+	items := make([]Item, 0)
+	seen := map[string]bool{}
+	for _, it := range resp.List {
+		title := cleanPanHubText(strings.TrimSpace(it.VodName))
+		if title == "" {
+			continue
+		}
+		fromParts := strings.Split(it.VodDownFrom, "$$$")
+		urlParts := strings.Split(it.VodDownURL, "$$$")
+		n := len(fromParts)
+		if len(urlParts) < n {
+			n = len(urlParts)
+		}
+		if n == 0 {
+			continue
+		}
+		publishedAt := firstNonEmpty(strings.TrimSpace(it.VodPubdate), strings.TrimSpace(it.VodTime))
+		for i := 0; i < n; i++ {
+			rawURL := strings.TrimSpace(urlParts[i])
+			if rawURL == "" {
+				continue
+			}
+			item, ok := panHubItemFromLink(title, rawURL, "", publishedAt, "", seen)
+			if !ok {
+				continue
+			}
+			items = append(items, item)
+		}
 	}
 	return items, nil
 }

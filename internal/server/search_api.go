@@ -602,7 +602,7 @@ func supportedChannels(kind, tags string) []string {
 			add("磁力")
 			add("种子")
 		}
-	case "tg-channel", "panhub", "melost", "quark4k", "dyyjv":
+	case "tg-channel", "panhub", "melost", "quark4k", "dyyjv", "pansearch", "ouge", "wanou":
 		if len(set) == 0 {
 			add("115")
 			add("夸克")

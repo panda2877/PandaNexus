@@ -7,7 +7,7 @@ import (
 
 func TestSupportedChannelsPanHubSources(t *testing.T) {
 	wantAll := []string{"115", "夸克", "百度", "其他网盘"}
-	for _, kind := range []string{"panhub", "melost", "quark4k", "dyyjv"} {
+	for _, kind := range []string{"panhub", "melost", "quark4k", "dyyjv", "pansearch", "ouge", "wanou"} {
 		if got := supportedChannels(kind, ""); !reflect.DeepEqual(got, wantAll) {
 			t.Errorf("supportedChannels(%q, \"\") = %v, want %v", kind, got, wantAll)
 		}
