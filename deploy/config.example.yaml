@@ -44,3 +44,12 @@ patrol:
   jitter: 0.3                 # 抖动比例 0..1
   backoff_base_ms: 30000      # 失败退避起始（毫秒）
   backoff_max_ms: 600000      # 失败退避封顶（毫秒）
+
+transfer:                     # BR-2 转存 / 跨盘复制（数值待 V-4 / V-6 实测回填）
+  backoff_sec: [60, 120, 240, 480]  # 失败退避序列（秒），超上限转人工
+  max_attempts: 4             # 最大尝试次数
+  min_write_gap_ms: 200       # 网盘写操作最小间隔（毫秒，+0~50% 抖动）
+  read_concurrency: 2         # 只读（列目录等）并发上限
+  part_size_mb: 4             # 跨盘分片大小（MB，建议 4–8）
+  quark_temp_dir: "/pandanexus-transfer"  # 夸克中转目录（批次完成即清理）
+  poll_interval_sec: 30       # 常驻 worker 轮询间隔（秒）

@@ -25,6 +25,7 @@ type Config struct {
 	Gateway  Gateway  `yaml:"gateway" json:"gateway"`
 	Organize Organize `yaml:"organize" json:"organize"`
 	Patrol   Patrol   `yaml:"patrol" json:"patrol"`
+	Transfer Transfer `yaml:"transfer" json:"transfer"`
 }
 
 // Gateway 是入口层常驻播放网关（BR-R4 降级路径，独立于中枢的进程）。
@@ -93,6 +94,17 @@ type Patrol struct {
 	BackoffMaxMS  int     `yaml:"backoff_max_ms" json:"backoff_max_ms"`   // 退避上限（毫秒），默认 600000
 }
 
+// Transfer 是 BR-2 转存服务的限速 / 重试 / 分片参数（数值待 M-4 / V-4 / V-6 实测回填）。
+type Transfer struct {
+	BackoffSec      []int  `yaml:"backoff_sec" json:"backoff_sec"`             // 失败退避序列（秒），默认 60/120/240/480
+	MaxAttempts     int    `yaml:"max_attempts" json:"max_attempts"`           // 最大尝试次数，默认 4
+	MinWriteGapMS   int    `yaml:"min_write_gap_ms" json:"min_write_gap_ms"`   // 写操作最小间隔（毫秒），默认 200
+	ReadConcurrency int    `yaml:"read_concurrency" json:"read_concurrency"`   // 只读并发上限，默认 2
+	PartSizeMB      int    `yaml:"part_size_mb" json:"part_size_mb"`           // 分片大小（MB），默认 4
+	QuarkTempDir    string `yaml:"quark_temp_dir" json:"quark_temp_dir"`       // 夸克中转目录，默认 /pandanexus-transfer
+	PollIntervalSec int    `yaml:"poll_interval_sec" json:"poll_interval_sec"` // worker 轮询间隔（秒），默认 30
+}
+
 // Default 返回缺省配置。
 func Default() Config {
 	return Config{
@@ -104,6 +116,10 @@ func Default() Config {
 		Patrol: Patrol{
 			Enabled: true, IntervalSec: 600, Sample: 2,
 			MinGapMS: 1500, Jitter: 0.3, BackoffBaseMS: 30000, BackoffMaxMS: 600000,
+		},
+		Transfer: Transfer{
+			BackoffSec: []int{60, 120, 240, 480}, MaxAttempts: 4, MinWriteGapMS: 200,
+			ReadConcurrency: 2, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
 		},
 	}
 }
