@@ -60,7 +60,7 @@
 | I-4 | 中枢资源预算 | 常驻 ≤300MB，实测后调 | T-5.1 |
 | I-5 | 报告总量上限 | 默认 200MB，实测后调 | BR-11 |
 | I-6 | 磁盘阈值 80% / 90% | 待确认是否调整 | BR-9 |
-| I-7 | 上游变更提示是否接通知 | 等告警渠道定了再接 | BR-1 |
+| I-7 | 上游变更提示是否接通知 | 等告警渠道定了再接（提示同步/API/`/sources` 页展示已落地，2026-12-28） | BR-1 |
 | I-8 | agent 转发形态 | 远期，仅接口留位 | BR-7 |
 
 ## 五、最近的下一步
@@ -72,6 +72,7 @@
 - **已完成（本地）**：P3 整理与刮削桩（命名/分类规则/NFO 模板/未识别/挂起恢复，`pandanexus demo p3` 跑通）
 - **已完成（全功能离线验证）**：`pandanexus verify` 子命令（BR-1–BR-12 端到端、外部依赖用假适配器）→ xibei16g 上 **88 项断言全 PASS**，见 [tech/verify-offline.md](tech/verify-offline.md)。顺带修了搜索聚合器未调用 `Normalize`、`onboard.Build` WAN 地址两处缺陷。
 - **已完成（2026-12-28，BR-2 转存执行层）**：`internal/transfer` 契约与执行层落地——幂等键/链接规范化、查重（名+大小）→ `skipped`、全局单写 worker + 只读并发上限 + 任务级指数退避、429/403 停该账号并标 `rate_limited`/`auth_invalid`、跨盘分片下载/上传/校验/断点续传/清理中转目录、HTTP Range 下载器、`serve` 常驻 worker、`transfer.*` 配置、转存页（类型/尝试/耗时/子任务进度）与夸克 Cookie 绑定入口；单测 7 项，`verify` 88 项全 PASS。**待实测**：115 分享转存/分片上传/删除（M-2 剩）、夸克转存/直链/删除（M-3）、限速数值（M-4/V-4/V-6）——详见 [tech/br-02-transfer-copy.md](tech/br-02-transfer-copy.md)「落地状态」
+- **已完成（2026-12-28，BR-1 任务 2 收尾：上游来源变更提示）**：`serve` 常驻每日同步（`internal/server/upstream.go` `UpstreamLoop` + `cmd/pandanexus/serve.go`，启动即跑一次不阻塞、失败不崩、ctx 取消优雅退出）；配置 `upstream.enabled/interval_hours/feeds`（默认 24h，默认订阅 `wu529778790/panhub.shenzjd.com` 与 `Prowlarr/Indexers` 的 `commits.atom`）；API `GET /api/v1/upstream/notices`、`POST /api/v1/upstream/sync`；`/sources` 页新增「上游来源变更提示」区块 + 立即同步表单；单测覆盖幂等落库/API/SSR/调度。详见 `docs/tech/br-01-resource-discovery.md`「上游来源变更提示」
 - **当前路径**：看用户安排——要么继续用真凭据/连内网把 M 与 V 项实测回填（M-2/M-3/M-4/M-6/M-8/V-1/V-4/V-6），要么先做界面/入口层（BR-6 / BR-10 的 HTTP 路由与登录页）
 - **已完成（2026-12-28）**：BR-1 需求细化定稿（`docs/requirements/br-01-resource-discovery.md`）；落地实现合入（三路并行：检索核心/存储+115 云离线/HTTP API+SSR 页面+接线，merge `5c485ec` / `cc154f7` / `7b8d8c3`），`go build/vet/test ./...` 全过，`pandanexus verify` 88 项 PASS；代码位置与边界见 `docs/tech/br-01-resource-discovery.md` 的「实现落地」
 - **已完成（2026-12-28，BR-1 真实接口回填）**：来源实测与适配器收口（AnimeGarden `/resources` 启用、AniBT `/rss/magnets.xml` 启用、PanHub 站点 melost/quark4k/dyyjv 启用；dmhy/acgrip/nyaa 超时保留停用；单源超时默认 20s 可配）；115 云离线真实端点联调并修正（`115.com/web/lixian/` `add_task_url` / `task_lists`，任务 ID=`info_hash`，错误取 `error_msg`/`errcode`）；`.torrent` 直链可直接提交，115 网页版无种子文件上传接口（`OfflineAddTorrent` 明确报错）；遗留：`wp_path_id` 固定 0 与 BR-3 待整理目录映射待定

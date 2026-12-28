@@ -50,6 +50,11 @@ type Server struct {
 	// BR-1 来源最近检查时间（内存态，按来源名）。
 	sourceMu      sync.Mutex
 	sourceChecked map[string]time.Time
+
+	// BR-1 §8 上游来源变更提示同步状态（内存态，展示用）。
+	upstreamMu       sync.Mutex
+	upstreamLastSync time.Time
+	upstreamLastErr  string
 }
 
 // New 构造服务并注册路由。
@@ -84,6 +89,7 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("GET /sources", s.withAuth(s.handleSourcesPage))
 	s.mux.HandleFunc("POST /sources/toggle", s.withAuth(s.handleSourcesTogglePage))
 	s.mux.HandleFunc("POST /sources/check", s.withAuth(s.handleSourcesCheckPage))
+	s.mux.HandleFunc("POST /sources/upstream/sync", s.withAuth(s.handleSourcesUpstreamSync))
 	s.mux.HandleFunc("GET /history", s.withAuth(s.handleHistoryPage))
 
 	// BR-1 资源发现 REST API。
@@ -97,6 +103,9 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("POST /api/v1/sources/{name}/disable", s.withAuth(s.handleAPISourceDisable))
 	s.mux.HandleFunc("POST /api/v1/sources/{name}/check", s.withAuth(s.handleAPISourceCheck))
 	s.mux.HandleFunc("GET /api/v1/landing-history", s.withAuth(s.handleAPILandingHistory))
+	// BR-1 §8 上游来源变更提示（列表 + 手动触发同步）。
+	s.mux.HandleFunc("GET /api/v1/upstream/notices", s.withAuth(s.handleAPIUpstreamNotices))
+	s.mux.HandleFunc("POST /api/v1/upstream/sync", s.withAuth(s.handleAPIUpstreamSync))
 
 	s.mux.HandleFunc("GET /transfers", s.withAuth(s.handleTransfersPage))
 	s.mux.HandleFunc("POST /transfers", s.withAuth(s.handleTransferSubmit))

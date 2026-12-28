@@ -27,6 +27,7 @@ type Config struct {
 	Patrol   Patrol   `yaml:"patrol" json:"patrol"`
 	Transfer Transfer `yaml:"transfer" json:"transfer"`
 	Search   Search   `yaml:"search" json:"search"`
+	Upstream Upstream `yaml:"upstream" json:"upstream"`
 }
 
 // Search 是 BR-1 资源发现的来源清单配置（可插拔，支持多源）。
@@ -61,6 +62,30 @@ func DefaultSearchSources() []SearchSource {
 		{Name: "melost", Kind: "panhub", URL: "https://www.melost.cn", Enabled: true, Priority: 35, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "melost", "pages": "1"}},
 		{Name: "quark4k", Kind: "quark4k", URL: "https://quark4k.com", Enabled: true, Priority: 35, Tags: "pan,115,quark,baidu,other"},
 		{Name: "dyyjv", Kind: "panhub", URL: "https://dyyjv.com", Enabled: true, Priority: 30, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "dyyjv", "max_details": "2"}},
+	}
+}
+
+// Upstream 是 BR-1 §8「上游来源变更提示」的低频订阅配置。
+// 只拉取上游仓库 commit atom 源、幂等落 upstream_notice，不自动改代码。
+type Upstream struct {
+	Enabled       bool           `yaml:"enabled" json:"enabled"`               // 是否启用定时同步，默认 true
+	IntervalHours int            `yaml:"interval_hours" json:"interval_hours"` // 同步间隔（小时），默认 24
+	Feeds         []UpstreamFeed `yaml:"feeds" json:"feeds"`                   // 订阅源（GitHub 仓库 commit atom 源）
+}
+
+// UpstreamFeed 是单个上游订阅源：repo 为仓库标识（owner/repo），url 为 commit atom 地址。
+type UpstreamFeed struct {
+	Repo string `yaml:"repo" json:"repo"` // 仓库标识（owner/repo），用于落库与展示
+	URL  string `yaml:"url" json:"url"`   // commit atom 源地址；留空按 GitHub 默认分支 commits.atom 派生
+}
+
+// DefaultUpstreamFeeds 返回文档（docs/tech/br-01-resource-discovery.md §8）已列明的订阅目标：
+// PanHub 插件目录（wu529778790/panhub.shenzjd.com）与 Prowlarr/Indexers 定义仓库。
+// 不在文档中的仓库不预置；需要增删订阅源改 config.yaml 的 upstream.feeds。
+func DefaultUpstreamFeeds() []UpstreamFeed {
+	return []UpstreamFeed{
+		{Repo: "wu529778790/panhub.shenzjd.com", URL: "https://github.com/wu529778790/panhub.shenzjd.com/commits.atom"},
+		{Repo: "Prowlarr/Indexers", URL: "https://github.com/Prowlarr/Indexers/commits.atom"},
 	}
 }
 
@@ -158,6 +183,10 @@ func Default() Config {
 			ReadConcurrency: 2, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
 		},
 		Search: Search{TimeoutSec: 20, Sources: DefaultSearchSources()},
+		Upstream: Upstream{
+			Enabled: true, IntervalHours: 24,
+			Feeds: DefaultUpstreamFeeds(),
+		},
 	}
 }
 
@@ -226,6 +255,28 @@ func (c *Config) ApplyDefaults() {
 	if len(c.Search.Sources) == 0 {
 		c.Search.Sources = d.Search.Sources
 	}
+	if c.Upstream.IntervalHours <= 0 {
+		c.Upstream.IntervalHours = d.Upstream.IntervalHours
+	}
+	if len(c.Upstream.Feeds) == 0 {
+		c.Upstream.Feeds = d.Upstream.Feeds
+	}
+	// 上游订阅源去重 / 规整：repo 必填，url 留空按 GitHub 默认分支 commits.atom 派生。
+	seenFeed := map[string]bool{}
+	feeds := make([]UpstreamFeed, 0, len(c.Upstream.Feeds))
+	for _, f := range c.Upstream.Feeds {
+		f.Repo = strings.TrimSpace(f.Repo)
+		f.URL = strings.TrimSpace(f.URL)
+		if f.Repo == "" || seenFeed[f.Repo] {
+			continue
+		}
+		if f.URL == "" {
+			f.URL = "https://github.com/" + f.Repo + "/commits.atom"
+		}
+		seenFeed[f.Repo] = true
+		feeds = append(feeds, f)
+	}
+	c.Upstream.Feeds = feeds
 	// 去重并补齐缺省字段（同名的后一项不覆盖前一项）。
 	seen := map[string]bool{}
 	out := make([]SearchSource, 0, len(c.Search.Sources))

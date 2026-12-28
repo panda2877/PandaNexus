@@ -407,10 +407,23 @@ type sourcesPageView struct {
 	Sources []sourcePageRow
 	Msg     string
 	MsgBad  bool
+
+	// BR-1 §8 上游来源变更提示（/sources 页展示区块）。
+	UpstreamNotices       []upstreamNoticeView
+	UpstreamLastSync      string
+	UpstreamLastErr       string
+	UpstreamFeeds         int
+	UpstreamIntervalHours int
 }
 
 func (s *Server) sourcesPageData(r *http.Request) sourcesPageView {
-	v := sourcesPageView{}
+	v := sourcesPageView{
+		UpstreamFeeds:         len(s.cfg.Upstream.Feeds),
+		UpstreamIntervalHours: s.cfg.Upstream.IntervalHours,
+	}
+	if v.UpstreamIntervalHours <= 0 {
+		v.UpstreamIntervalHours = 24
+	}
 	for _, sv := range s.allSourceViews(r.Context()) {
 		v.Sources = append(v.Sources, sourcePageRow{
 			sourceView:  sv,
@@ -418,6 +431,17 @@ func (s *Server) sourcesPageData(r *http.Request) sourcesPageView {
 			StatusLabel: healthLabel(sv.Status),
 		})
 	}
+	if s.st != nil {
+		if rows, err := s.st.ListUpstreamNotices(r.Context(), defaultUpstreamLimit); err == nil {
+			v.UpstreamNotices = upstreamNoticeViews(rows)
+		}
+	}
+	s.upstreamMu.Lock()
+	if !s.upstreamLastSync.IsZero() {
+		v.UpstreamLastSync = s.upstreamLastSync.UTC().Format(time.RFC3339)
+	}
+	v.UpstreamLastErr = s.upstreamLastErr
+	s.upstreamMu.Unlock()
 	return v
 }
 
@@ -686,6 +710,26 @@ func init() {
   {{end}}
 </table>
 {{else}}<p class="sub">暂无来源配置。请在 config.yaml 的 search.sources 中添加来源后重启。</p>{{end}}
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">上游来源变更提示</h3>
+  <p class="sub">低频订阅上游仓库 commit（默认每 {{.UpstreamIntervalHours}} 小时同步，当前 {{.UpstreamFeeds}} 个订阅源），只产出新增源 / 移除源 / 修复源提示，不自动改代码。{{if .UpstreamLastSync}}上次同步：{{.UpstreamLastSync}}{{end}}{{if .UpstreamLastErr}} · <span class="bad">{{.UpstreamLastErr}}</span>{{end}}</p>
+  <form class="inline" method="post" action="/sources/upstream/sync"><button>立即同步</button></form>
+  {{if .UpstreamNotices}}
+  <table>
+    <tr><th>时间</th><th>仓库</th><th>类型</th><th>插件</th><th>标题</th><th>commit</th></tr>
+    {{range .UpstreamNotices}}
+    <tr>
+      <td class="sub">{{.SeenAt}}</td>
+      <td>{{.Repo}}</td>
+      <td>{{.KindLabel}}</td>
+      <td>{{if .Plugin}}<code>{{.Plugin}}</code>{{else}}—{{end}}</td>
+      <td>{{.Title}}</td>
+      <td><code>{{.SHA}}</code></td>
+    </tr>
+    {{end}}
+  </table>
+  {{else}}<p class="sub">暂无上游变更提示。</p>{{end}}
 </div>`)
 
 	addPage("history", `<h1>历史</h1>

@@ -64,6 +64,13 @@ func runServe(args []string) error {
 			log.Printf("serve: 未绑定 115 凭据，巡检不启动")
 		}
 	}
+	// BR-1 §8 上游来源变更提示：低频定时同步（默认每日），启动即跑一次但不阻塞启动；
+	// 失败只记日志不崩，ctx 取消时优雅退出。
+	if cfg.Upstream.Enabled && len(cfg.Upstream.Feeds) > 0 {
+		go srv.UpstreamLoop(ctx)
+		log.Printf("serve: 上游来源变更提示同步已启用（每 %d 小时，%d 个订阅源）",
+			cfg.Upstream.IntervalHours, len(cfg.Upstream.Feeds))
+	}
 	// BR-2 转存 worker：全局单写串行 + 限速/风控（状态全落库，重启从库恢复）。
 	if ts := srv.Transfer(); ts != nil {
 		go ts.Loop(ctx)
