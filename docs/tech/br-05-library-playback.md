@@ -155,7 +155,9 @@
 
 #### 4.3 降级边界（BR-R4 / BR-A9）
 
-- 中枢业务进程不可用（API / SSR / worker 挂掉，Caddy 入口与 Emby 仍在跑）：`.strm` 已是直链 + Emby 本地库 + 本地元数据 + 本地图片 → **照常播放**，无需中枢参与。
+- 中枢业务进程不可用（API / SSR / worker 挂掉，**入口网关与 Emby 仍在跑**）：`.strm` 已回写直链的条目直接 302 到 CDN；还在 `redirect` 模式的条目由网关独立完成 Emby 反代 → 拉流拦截 302 → `/play/<pickcode>` 换链 → 客户端直连 115 CDN。**照常播放**，无需中枢进程参与。
+- **入口层与中枢拆分（2026-12-27 实现，m03179 用户拍板）**：`pandanexus gateway` 是独立常驻进程（systemd `pandanexus-gateway`，对外 0.0.0.0:8080），只做四件事：`/emby/*` 反代与拉流拦截、`/play/<pickcode>` 换链 302，其余请求反代给中枢（中枢改听 127.0.0.1:8081）。它只读/写同一个 SQLite（WAL + busy_timeout）与 keyring，不依赖中枢进程存活。NAT 映射仍指向入口端口，不需要多开口。
+- **验证（xibei16g）**：`systemctl stop pandanexus` 后 `/healthz` → 502（中枢不可用），但 `/emby/System/Info/Public` → 200、`/emby/Videos/7/stream?static=true` → 302 → `/play/c61lekjsvw6k7dmci` → 302 → 115 CDN，全部正常；`systemctl start pandanexus` 后恢复。
 - 若直链会过期且中枢长期不可用 → 到期后失效，属**已知边界**（须在报告与验收口径里写明）。中枢重新可用后自动续期修复。
 - 若整机 / 盒子掉电或宿主故障 → Emby 与入口同时不可用，继承同一故障域（cross-cutting 单点风险），不计入「中枢进程不可用」口径（见 §12）。
 - 资源在 115 被删除 → 直链失效为 `resource_deleted`，不可续期，界面与报告明示。
@@ -257,7 +259,7 @@ BR-2 转存/跨盘复制 done
 ### 12. 验收与不变量校验（BR-A5 / BR-A9 / INV-4）
 
 - **口径定义（先写清，便于可测）**：
-  - 「中枢不可用」= 中枢业务进程（API / SSR / worker）不可用；入口反代（Caddy，含 `/emby/*` 透传）与 Emby 仍运行。整机/盒子掉电属同一故障域，不计入本口径（见 §4.3）。
+  - 「中枢不可用」= 中枢业务进程（API / SSR / worker）不可用；**入口网关**（`pandanexus gateway`，含 `/emby/*` 反代与 `/play` 换链）与 Emby 仍运行。整机/盒子掉电属同一故障域，不计入本口径（见 §4.3）。
   - 「已入库内容」= `library_item` 状态为已入库的条目集合。
   - 「可播」= 经统一入口的 Emby 协议路径请求播放，返回 302 且直链 Range 拉流成功（不是网页、不需转码）。
 - **BR-A9 验收方法**：
@@ -282,7 +284,7 @@ BR-2 转存/跨盘复制 done
 | 直链生成归属 | 依赖 MP 插件 / 中枢自研 | **中枢自研 `p115.get_play_url`** | 去 MoviePilot 依赖；MP 要下线 |
 | 直链续期 | 默认必须续期 / 待实测 / 委托神医助手 | **先 M-6 实测定分支；需要时由中枢自研续期** | 未证实必然过期；不把播放依赖挂到第三方 Emby 插件 |
 | 双地址处理 | 双库双 `.strm` / 单库双入口 | **单库单 `.strm` + 客户端按网络选出入口地址** | 直链与客户端网络无关；避免双写不一致 |
-| 降级承诺 | 中枢挂就播不了 / 中枢挂仍可播 | **中枢业务进程挂仍可播（入口与 Emby 存活）** | 直链写入方案天然满足 BR-R4/BR-A9 |
+| 降级承诺 | 中枢挂就播不了 / 中枢挂仍可播 | **中枢业务进程挂仍可播（入口网关与 Emby 存活）** | 直链写入 + 入口层拆成独立常驻网关进程；中枢停掉时网关仍能做 `/emby` 拦截 302 与 `/play` 换链（实测 B-4.4） |
 | 元数据落地 | 115 / 本地库目录 | **本地库目录，与 `.strm` 同目录** | 避免 Emby 扫 115 触发风控 |
 | 播放状态来源 | 网关流量 / Emby 会话 API | **Emby 会话 API** | 流量不经盒子，无法靠流量判断 |
 | 失败写入 | 写空文件占位 / 失败不写 | **失败不写空/半截 `.strm`，临时文件 + 原子 rename** | 与 BR-4 同口径，避免把失败伪装成可播条目 |
@@ -318,6 +320,7 @@ BR-2 转存/跨盘复制 done
 | B-4.1 | 直链过期 → 403 → 失效判定 → 重签 → 再播 | 对 115 `.torrent`（140121 B，TTL≈906 s）建条目（id=2）→ `play --ua Infuse/7.6` 两次（第 1 次 302 换链、第 2 次 UA 学习成功回写直链，`mode=direct hits=2`）→ 等到 `expires_at`(16:24:28Z) 之后 `check` | `status=403 verdict=不可拉流（失败分类 link_invalid）` → `CheckResult=link_invalid` → 条目状态 已入库 → **降级**；`.strm` 文件保留未删。随后 `refresh`：`action=rewritten state=降级 url_changed=true expire_at=16:40:29Z` → `probe` 返回 **206**（`content-range: bytes 0-0/140121`），条目 `check=ok` |
 | B-4.2 | 115 文件被删 → 404 → 标失效，不删 `.strm` | 用不存在的 pickcode（`zzzznonexistentpc9`）建条目（id=3，redirect 模式入库不取链）→ `refresh` 触发取链 | 115 返回 `state=false errno=50015 msg=文件不存在或已删除` → 适配器映射 50015 → HTTP 404 → `action=invalidated failure=resource_deleted` → 条目状态 **失效**；`.strm` 保留 |
 | B-4.3 | 中枢停机时已回写的 `.strm` 仍可播（BR-A9） | 条目 id=2 处于 `mode=direct` 时 `systemctl stop pandanexus`（服务 inactive）→ 直接 `curl -r 0-1023 -A Infuse/7.6 <strm 里的 CDN URL>` | **206 Partial Content**（`Server: AliyunOSS`，不经中枢）；随后 `systemctl start` 恢复 `health=200` |
+| B-4.4 | 入口层拆成独立网关后，中枢挂掉仍可播（`redirect` 模式，含换链） | 新增 `pandanexus gateway`（对外 0.0.0.0:8080；中枢改 127.0.0.1:8081）；`systemctl stop pandanexus` → curl `:8080` | `/healthz` → **502**（中枢不可用）；`/emby/System/Info/Public` → **200**；`/emby/Videos/7/stream?static=true` → **302** → `/play/c61lekjsvw6k7dmci` → **302** → 115 CDN；外部 NAT 入口 `http://103.39.66.167:60725` 结果一致；`systemctl start pandanexus` 后恢复 |
 
 补充修复（演练中暴露）：`netdisk` 取链失败响应原本只解析 `code`，115 新接口把业务码放在 `errno` 且文案在 `msg`，
 导致「文件不存在/已删除」被归为 unknown(502)。已在 `internal/netdisk/p115_files.go` 解析 `errno`/`msg`，

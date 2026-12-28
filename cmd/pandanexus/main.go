@@ -43,6 +43,8 @@ func run(args []string) error {
 		return runLibrary(args[1:])
 	case "serve":
 		return runServe(args[1:])
+	case "gateway":
+		return runGateway(args[1:])
 	case "verify":
 		return runVerify(args[1:])
 	default:
@@ -65,6 +67,7 @@ func usage() {
   pandanexus probe emby --base URL --item ID [--apikey K] [--expect-file FILE.strm]
   pandanexus probe serve --addr 127.0.0.1:8888 [--ttl 30m] [--emit-strm FILE]
   pandanexus serve [--config /opt/pandanexus/config.yaml] [--addr HOST:PORT]
+  pandanexus gateway [--config /opt/pandanexus/config.yaml] [--addr HOST:PORT] [--hub URL]
   pandanexus verify [--db FILE] [--root DIR]
 `)
 }

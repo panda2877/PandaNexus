@@ -120,6 +120,7 @@
 - ✅ B-4.1 直链过期 → 403 → `library --action check` 判 link_invalid → 降级（`.strm` 保留）→ `--action refresh` 重签改写 `.strm` → probe 206
 - ✅ B-4.2 115 文件不存在（errno 50015）→ 映射 404 → resource_deleted → 状态「失效」、`.strm` 不删
 - ✅ B-4.3 中枢停机（`systemctl stop pandanexus`）时已回写的直链 `.strm` 直接 curl → 206（不经中枢）
+- ✅ B-4.4 入口层拆成独立常驻网关（`pandanexus gateway`，0.0.0.0:8080；中枢改 127.0.0.1:8081，`pandanexus-gateway.service` 独立 systemd unit）→ 中枢停机后 `/emby` 反代 200、拉流拦截 302、`/play` 换链 302 全正常（`/healthz` 502），NAT 入口同样生效
 - ✅ 验收记录已写入 `docs/tech/br-05-library-playback.md` §13
 - 遗留：降级/失效为终态（P3+ 自动恢复）；Renew/Refresh 尚无周期调度（BR-7 巡检接入）
 
@@ -129,4 +130,4 @@
 
 ### 步骤 6 — 回填文档
 
-- ✅ B-6.1 M-2 / M-6 / V-1 / Emby 行为 实测结论已写回 `docs/tech/br-05-library-playback.md`（§1/§2.3/§13），提交 623e830 / f288c54 / ad5626a
+- ✅ B-6.1 M-2 / M-6 / V-1 / Emby 行为 / 网关拆分 实测结论已写回 `docs/tech/br-05-library-playback.md`（§1/§2.3/§4.3/§13）、`docs/tech/architecture.md`，提交 623e830 / f288c54 / ad5626a

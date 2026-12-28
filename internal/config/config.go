@@ -22,7 +22,14 @@ type Config struct {
 	TMDB     TMDB     `yaml:"tmdb" json:"tmdb"`
 	Netdisk  Netdisk  `yaml:"netdisk" json:"netdisk"`
 	Playback Playback `yaml:"playback" json:"playback"`
+	Gateway  Gateway  `yaml:"gateway" json:"gateway"`
 	Organize Organize `yaml:"organize" json:"organize"`
+}
+
+// Gateway 是入口层常驻播放网关（BR-R4 降级路径，独立于中枢的进程）。
+type Gateway struct {
+	Addr string `yaml:"addr" json:"addr"` // 网关监听地址（对外），如 0.0.0.0:8080
+	Hub  string `yaml:"hub" json:"hub"`   // 中枢内部地址，如 http://127.0.0.1:8081
 }
 
 type Server struct {
