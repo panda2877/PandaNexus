@@ -61,6 +61,35 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestUpstreamDefaultsAndOverrides(t *testing.T) {
+	c := Default()
+	if !c.Upstream.Enabled || c.Upstream.IntervalHours != 24 {
+		t.Errorf("upstream defaults = %+v", c.Upstream)
+	}
+	if len(c.Upstream.Feeds) != 2 {
+		t.Fatalf("default feeds=%d want 2", len(c.Upstream.Feeds))
+	}
+	if c.Upstream.Feeds[0].Repo != "wu529778790/panhub.shenzjd.com" || c.Upstream.Feeds[1].Repo != "Prowlarr/Indexers" {
+		t.Errorf("default feed repos = %+v", c.Upstream.Feeds)
+	}
+	// 配置文件覆盖间隔与订阅源；url 留空按 GitHub 默认分支 commits.atom 派生。
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(p, []byte("upstream:\n  interval_hours: 6\n  feeds:\n    - repo: foo/bar\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cc, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cc.Upstream.IntervalHours != 6 || len(cc.Upstream.Feeds) != 1 {
+		t.Fatalf("upstream override = %+v", cc.Upstream)
+	}
+	if cc.Upstream.Feeds[0].URL != "https://github.com/foo/bar/commits.atom" {
+		t.Errorf("derived feed url = %q", cc.Upstream.Feeds[0].URL)
+	}
+}
+
 func TestEnsureDirs(t *testing.T) {
 	c := Default()
 	c.Data.Dir = filepath.Join(t.TempDir(), "data")

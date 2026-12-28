@@ -150,7 +150,25 @@
 | 离线提交与幂等 | `internal/transfer/offline.go`（`SubmitOffline` / `RefreshOffline`） |
 | HTTP API | `internal/server/search_api.go`：`POST /api/v1/search`、`GET /api/v1/search/history`、重跑、`POST /api/v1/paste`、`GET /api/v1/sources`、启停/检查、`GET /api/v1/landing-history` |
 | SSR 页面 | `internal/server/search_web.go`：`/search`、`/sources`、`/history` |
-| 配置与接线 | `internal/config/config.go`（`Search.Sources` 默认清单：mikan/animegarden/anibt/melost/quark4k/dyyjv 启用；dmhy/acgrip/nyaa 保留停用；`search.timeout_sec` 默认 20s）、`internal/server/search_api.go`（`SearchSpecs`/`SyncSources`）、`cmd/pandanexus/serve.go` |
+| 配置与接线 | `internal/config/config.go`（`Search.Sources` 默认清单：mikan/animegarden/anibt/melost/quark4k/dyyjv 启用；dmhy/acgrip/nyaa 保留停用；`search.timeout_sec` 默认 20s；`upstream.*` 见下）、`internal/server/search_api.go`（`SearchSpecs`/`SyncSources`）、`cmd/pandanexus/serve.go` |
+| 上游来源变更提示（定时同步） | `internal/server/upstream.go`（`POST /api/v1/upstream/sync`、`GET /api/v1/upstream/notices`、`POST /sources/upstream/sync`、`UpstreamLoop`）、`cmd/pandanexus/serve.go`（常驻每日同步）、`internal/server/search_web.go`（`/sources` 页「上游来源变更提示」区块） |
+
+### 上游来源变更提示（BR-1 §8，2026-12-28 补齐）
+
+- **配置**（`config.yaml` 的 `upstream` 段，见 `internal/config/config.go`）：
+  - `upstream.enabled`：是否启用定时同步，默认 `true`
+  - `upstream.interval_hours`：同步间隔（小时），默认 `24`（每日 1 次）；`<=0` 回退默认 24
+  - `upstream.feeds`：订阅源列表，元素为 `{ repo: owner/repo, url: <commit atom 源> }`；`url` 留空按 `https://github.com/<repo>/commits.atom` 派生，`repo` 为空或重复的项忽略
+  - **默认订阅源**（文档 §8 已列明的两个仓库，未编造）：
+    - `wu529778790/panhub.shenzjd.com` → `https://github.com/wu529778790/panhub.shenzjd.com/commits.atom`
+    - `Prowlarr/Indexers` → `https://github.com/Prowlarr/Indexers/commits.atom`
+  - 注意：显式配置 `upstream.feeds` 会整体替换默认清单（不会把默认源合并进来）；要增删订阅源改 `upstream.feeds` 即可。
+- **调度**：`serve` 启动后若 `upstream.enabled && len(feeds)>0`，后台 goroutine `srv.UpstreamLoop(ctx)` 启动即跑一次（不阻塞 HTTP 启动），之后每 `interval_hours` 跑一次；单 feed 失败只记错误、不崩不阻塞其它 feed；`ctx` 取消（信号退出）时 goroutine 立即优雅退出。同步逻辑复用 `search.ParseUpstreamFeed` + `search.SyncUpstreamNotices`，幂等落 `upstream_notice`。
+- **API**（鉴权/中间件与现有 `/api/v1/*` 一致，未登录返回 401）：
+  - `GET /api/v1/upstream/notices?limit=N`：返回 `{"items":[{"repo","sha","kind","kind_label","plugin","title","seen_at"}],"count":N}`；`kind` 为 `added/removed/fixed`，`kind_label` 为对应中文（新增源/移除源/修复源）；默认 limit 50，上限 500。
+  - `POST /api/v1/upstream/sync`：立即同步全部订阅源，返回 `{"ok","feeds","added","failed","errors"}`；部分/全部 feed 失败时 `failed>0`、`ok=false`、`errors` 列出原因，HTTP 仍 200。
+- **SSR**：`/sources` 页新增「上游来源变更提示」区块（展示最近 50 条：时间/仓库/类型/插件/标题/commit，以及上次同步时间/错误、订阅源数量、间隔），带「立即同步」表单 `POST /sources/upstream/sync`（成功后 303 回 `/sources?msg=...`）；无数据时显示「暂无上游变更提示」。
+- **边界**：提示只落库并在 `/sources` 页与 API 展示，尚未接入 BR-7 通知渠道 / BR-11 报告（见未决问题）；不自动改代码。同步为串行拉取各 feed，受 HTTP 客户端超时约束。
 
 ### 实现边界 / 与方案的差异
 
@@ -160,6 +178,7 @@
 - 检索历史 `type/year` 已落库（`search_request` 列 + 老库懒迁移），重跑按历史恢复
 - 来源“支持渠道”由 kind/tags 推导，未做独立配置字段
 - 已落地的集成修正：`SetSourceEnabled` 允许启停库中已登记来源；停用来源健康展示优先显示 `disabled`
+- 上游提示默认订阅源按文档 §8 取 PanHub 插件目录与 Prowlarr/Indexers 的 GitHub commit atom 源；`upstream.feeds` 显式配置时整体替换默认（见上「上游来源变更提示」节）
 - 验收：`go build ./...`、`go vet ./...`、`go test ./...` 全通过；`pandanexus verify` 88 项 PASS
 
 ### 真实接口回填（2026-12-28，真实 115 账号实测）
