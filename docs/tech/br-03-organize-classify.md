@@ -107,15 +107,19 @@
 - [ ] 分类规则的具体口径（重新校准，后续单独讨论）—— 代码已做成可配置规则表（`organize_rule` + `DefaultRules()` + `rules_file`），口径定了只改配置/种子
 - [ ] 现有二级分类规则配置导出（缺技术信息 3，需连盒子读取）
 - [ ] 匹配阈值与候选打分权重 —— 已成为配置项（`organize.threshold` / `organize.weights`，默认 0.5 / exact 1.0·contains 0.7·other 0.2·year_match 0.2·year_mismatch -0.3），待实测调参
+- [x] `wp_path_id` / 待整理目录映射 —— 已统一为 `netdisk.p115_organize_cid`（BR-1 云离线与 BR-3 待整理目录单一事实源；真实 cid 待填）
 
 ## 落地状态
 
 - ✅ 解析/打分/规则/扫描/移动/未识别/重匹配/幂等：`internal/organize/{parse,rules,rules_store,service,service_ext}.go` + `internal/store/p3.go`（`organize_rule` / `organize_task` / `unmatched_item`）
-- ✅ 真实适配器：`internal/organize/tmdb_searcher.go`（TMDB v3 key / v4 bearer、movie+tv 搜索、IMDb `/find`、详情补全、FallbackLang）、`internal/organize/p115_mover.go`（逐级建目录 + `files/move`、附属文件一并、已存在 skipped）
+- ✅ 真实适配器：`internal/organize/tmdb_searcher.go`（TMDB v3 key / v4 bearer、movie+tv 搜索、IMDb `/find`、详情补全、FallbackLang）、`internal/organize/p115_mover.go`（逐级建目录 + `files/move`、附属文件一并、已存在 skipped）、`internal/organize/p115_lister.go`（按 115 待整理目录 cid 列媒体文件）
 - ✅ 配置：`internal/config` `organize.{enabled,threshold,rules_file,inbox_dir,scan_interval_sec,weights}`
+- ✅ 与 BR-1 对齐：115 待整理目录 cid 统一用 `netdisk.p115_organize_cid`（与 BR-1 云离线提交 `wp_path_id` 共用单一事实源；默认 `"0"`，真实 cid 待填）
+- ✅ 与 BR-2 对齐：115 请求按 BR-2 口径节流（只读 ≤1 req/s 间隔 1s / 写间隔 3s + 抖动），并共享 `account_cooldown` 持久化冷却阶梯（60s/5m/15m/30m；命中风控经 `OnRateLimit` 升级冷却，冷却中 `Scan` 返回 `ErrOrganizeBlocked`）
+- ✅ 与 BR-2 对齐：转存完成事件通过 `transfer.Config.OnCompleted → organize.Service.TriggerScan()` 触发扫描（主触发），10 分钟 `ScanLoop` 仅兜底
 - ✅ HTTP API + SSR 整理页（`/organize`）：`internal/server/organize*.go`
 - ✅ 演示链路：`pandanexus demo p3`（`cmd/pandanexus/demo_p3.go`）
-- ⏳ 待实测：115 `files/add` / `files/move` 表单字段口径（以真机为准）；分类规则口径（U-6）；`wp_path_id` 待整理目录映射（BR-1 遗留）
+- ⏳ 待实测：115 `files/add` / `files/move` 表单字段口径（以真机为准）；分类规则口径（U-6）；真实环境待整理目录 cid 待填入 `netdisk.p115_organize_cid`
 
 ## 风险
 

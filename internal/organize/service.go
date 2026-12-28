@@ -104,6 +104,7 @@ type Config struct {
 	Threshold float64 // 匹配阈值（默认 0.5；口径待试）
 	Weights   Weights // 候选打分权重（零值用 DefaultWeights）
 	Now       func() time.Time
+	Blocked   func(ctx context.Context) bool // 115 账号风控冷却中 → Scan 短路返回 ErrOrganizeBlocked
 }
 
 // Service 是整理服务。
@@ -113,6 +114,8 @@ type Service struct {
 	mover    Mover
 	lister   Lister
 	cfg      Config
+
+	trigger chan struct{}
 
 	mu          sync.RWMutex
 	rules       RuleSet
@@ -139,7 +142,18 @@ func NewService(st *store.Store, searcher Searcher, mover Mover, cfg Config) *Se
 	if mover == nil {
 		mover = LocalMover{}
 	}
-	return &Service{st: st, searcher: searcher, mover: mover, cfg: cfg}
+	return &Service{st: st, searcher: searcher, mover: mover, cfg: cfg, trigger: make(chan struct{}, 1)}
+}
+
+// TriggerScan 非阻塞触发一次整理扫描（BR-2 转存完成事件主触发；队列满则丢弃，兜底仍靠 ScanLoop）。
+func (s *Service) TriggerScan() {
+	if s == nil || s.trigger == nil {
+		return
+	}
+	select {
+	case s.trigger <- struct{}{}:
+	default:
+	}
 }
 
 // Result 是一次整理的结果（业务状态在 State/Reason 中，不靠 error 表达未识别）。

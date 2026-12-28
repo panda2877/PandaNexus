@@ -29,6 +29,9 @@ type Config struct {
 	P115OrganizeCID  string          // 115 待整理目录 cid（云离线 wp_path_id），默认 "0"
 	PollInterval     time.Duration   // 常驻 worker 轮询间隔，默认 30s
 	Now              func() time.Time
+	// OnCompleted 是 BR-3 主触发——转存完成事件回调：任务最终态落库为 TransferDone 或
+	// TransferSkipped 且最后一次 UpdateTransferTask 成功后调用（不改变任务状态与返回值）。
+	OnCompleted func(ctx context.Context, t store.TransferTask)
 }
 
 // DefaultConfig 返回默认参数。
@@ -372,7 +375,25 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 		}
 	}
 	t.ElapsedMS = s.cfg.Now().Sub(start).Milliseconds()
-	return s.st.UpdateTransferTask(ctx, t)
+	err := s.st.UpdateTransferTask(ctx, t)
+	if err == nil && (t.State == store.TransferDone || t.State == store.TransferSkipped) {
+		s.notifyCompleted(ctx, t)
+	}
+	return err
+}
+
+// notifyCompleted 调用转存完成回调（panic 防护，不影响任务落库结果）。
+func (s *Service) notifyCompleted(ctx context.Context, t store.TransferTask) {
+	cb := s.cfg.OnCompleted
+	if cb == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("transfer: OnCompleted 回调 panic（已忽略）: %v", r)
+		}
+	}()
+	cb(ctx, t)
 }
 
 const storeCredAuthInvalid = "auth_invalid"
