@@ -78,6 +78,7 @@ type fakeQuark struct {
 	files    []ShareFile
 	saveErr  error
 	deleted  []string
+	saves    int
 	download string
 }
 
@@ -85,6 +86,7 @@ func (q *fakeQuark) SaveShare(_ context.Context, _, _ string) ([]ShareFile, erro
 	if q.saveErr != nil {
 		return nil, q.saveErr
 	}
+	q.saves++
 	return q.files, nil
 }
 func (q *fakeQuark) DownloadURL(_ context.Context, p string) (DownloadLink, error) {
@@ -410,6 +412,9 @@ func TestCrossPanRetryAfterDownloadFailure(t *testing.T) {
 	if len(p.files) != 0 {
 		t.Fatalf("下载失败不应上传任何内容: %v", p.files)
 	}
+	if q.saves != 1 {
+		t.Fatalf("首次执行应转存夸克 1 次, 实际 %d", q.saves)
+	}
 	// 恢复后重试：整文件重传（115 极简路径不支持按片续传）。
 	if err := svc.Retry(ctx, tk.ID); err != nil {
 		t.Fatal(err)
@@ -427,6 +432,9 @@ func TestCrossPanRetryAfterDownloadFailure(t *testing.T) {
 	}
 	if len(q.deleted) != 1 {
 		t.Fatalf("批次完成应清理中转目录: %v", q.deleted)
+	}
+	if q.saves != 1 {
+		t.Fatalf("重试应复用已有子任务，不重复转存夸克: %d", q.saves)
 	}
 }
 

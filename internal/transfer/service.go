@@ -347,6 +347,7 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 	t.State = store.TransferResolving
 	t.FailureReason, t.RawError = "", ""
 	_ = s.st.UpdateTransferTask(ctx, t)
+	log.Printf("transfer: 任务 %d 开始（kind=%s attempts=%d）", t.ID, t.Kind, t.Attempts)
 
 	var runErr error
 	if t.Kind == "crosspan" {
@@ -409,6 +410,7 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 	pctx, pcancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer pcancel()
 	err := s.st.UpdateTransferTask(pctx, t)
+	log.Printf("transfer: 任务 %d 结束 state=%s elapsed=%s err=%v", t.ID, t.State, time.Duration(t.ElapsedMS)*time.Millisecond, runErr)
 	if err == nil && (t.State == store.TransferDone || t.State == store.TransferSkipped) {
 		s.notifyCompleted(pctx, t)
 	}
@@ -581,8 +583,18 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 		return &Failure{Kind: FailUnknown, Err: errors.New("跨盘复制适配器未配置")}
 	}
 	tempDir := s.cfg.QuarkTempDir
+	// 已有子任务（上次执行过的重试）：直接沿用清单，不再向夸克中转目录重复转存
+	// （否则会生成 水杉输入法(1) 之类的重复副本）。
+	prev, err := s.st.ListTransferSubtasks(ctx, t.ID)
+	if err != nil {
+		return err
+	}
 	var files []ShareFile
-	if err := s.doWrite(ctx, func() error {
+	if len(prev) > 0 {
+		for _, sub := range prev {
+			files = append(files, ShareFile{Path: sub.FilePath, Size: sub.Size})
+		}
+	} else if err := s.doWrite(ctx, func() error {
 		var e error
 		files, e = s.quark.SaveShare(ctx, t.ShareURL, tempDir)
 		return e
@@ -602,10 +614,6 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 	}
 
 	// 建立子任务（幂等：已有子任务则复用其进度）。
-	prev, err := s.st.ListTransferSubtasks(ctx, t.ID)
-	if err != nil {
-		return err
-	}
 	byPath := map[string]store.TransferSubtask{}
 	for _, sub := range prev {
 		byPath[sub.FilePath] = sub
@@ -651,6 +659,7 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 			sub.State = "failed"
 			sub.Reason = err.Error()
 			failed++
+			log.Printf("transfer: 任务 %d 文件失败 %s: %v", t.ID, sub.FilePath, err)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -688,6 +697,7 @@ func joinTarget(targetDir, rel string) string {
 // 所以这里用管道把下载分片和上传串起来（不整文件入内存）；下载片数落库作为进度。
 func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, targetDir string) error {
 	targetPath := joinTarget(targetDir, sub.FilePath)
+	log.Printf("transfer: 文件开始 %s（%d 字节）→ %s", sub.FilePath, sub.Size, targetPath)
 	link, err := s.quark.DownloadURL(ctx, sub.FilePath)
 	if err != nil {
 		return WithAccount(err, "quark")
