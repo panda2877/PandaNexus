@@ -1,0 +1,450 @@
+package organize
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"pandanexus/internal/store"
+)
+
+// IMDBSearcher 是可选的 IMDb ID 检索能力（真实 TMDB searcher 实现，假实现可不实现）。
+type IMDBSearcher interface {
+	SearchByIMDB(ctx context.Context, imdbID string) ([]Candidate, error)
+}
+
+// InboxEntry 是待整理目录下的一个媒体文件条目。
+type InboxEntry struct {
+	Path  string `json:"path"` // 相对媒体根目录的 slash 路径
+	Name  string `json:"name"`
+	IsDir bool   `json:"is_dir"`
+}
+
+// Lister 列出待整理目录的媒体文件（本地桩用 LocalLister；真实环境用 115 目录适配器）。
+type Lister interface {
+	List(ctx context.Context, dir string) ([]InboxEntry, error)
+}
+
+// LocalLister 在本地文件系统扫描待整理目录（递归最多 3 层，跳过隐藏文件）。
+type LocalLister struct {
+	Root string
+}
+
+func (l LocalLister) List(_ context.Context, dir string) ([]InboxEntry, error) {
+	if dir == "" {
+		dir = "待整理"
+	}
+	var out []InboxEntry
+	var walk func(rel string, depth int) error
+	walk = func(rel string, depth int) error {
+		abs := filepath.Join(l.Root, filepath.FromSlash(rel))
+		entries, err := os.ReadDir(abs)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			p := path.Join(rel, name)
+			if e.IsDir() {
+				if depth < 3 {
+					if err := walk(p, depth+1); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			out = append(out, InboxEntry{Path: p, Name: name})
+		}
+		return nil
+	}
+	if err := walk(dir, 1); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, nil
+}
+
+// mediaExt 是会被整理的媒体文件后缀白名单。
+var mediaExt = map[string]bool{
+	".mkv": true, ".mp4": true, ".avi": true, ".mov": true, ".ts": true, ".m2ts": true,
+	".wmv": true, ".flv": true, ".rmvb": true, ".webm": true, ".mpg": true, ".mpeg": true, ".m4v": true,
+}
+
+// IsMediaFile 判断文件名是否为可整理的媒体文件（附属文件/非媒体文件返回 false）。
+func IsMediaFile(name string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	if ext == "" || nonMediaExt[ext] {
+		return false
+	}
+	return mediaExt[ext]
+}
+
+// listInbox 列出待整理目录的媒体文件（默认 LocalLister）。
+func (s *Service) listInbox(ctx context.Context) ([]InboxEntry, error) {
+	lister := s.lister
+	if lister == nil {
+		lister = LocalLister{Root: s.cfg.Root}
+	}
+	entries, err := lister.List(ctx, s.cfg.InboxDir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]InboxEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir || !IsMediaFile(e.Name) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// SetLister 覆盖待整理目录列举器（真实 115 目录适配 / 测试用）。
+func (s *Service) SetLister(l Lister) { s.lister = l }
+
+// Scan 扫描待整理目录并逐个整理（BR-3 §1 / 定时兜底入口）。
+// 每个条目按 p115_path 关联 media_item（不存在则新建），再走 Organize 全流程。
+func (s *Service) Scan(ctx context.Context) ([]Result, error) {
+	entries, err := s.listInbox(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var results []Result
+	for _, e := range entries {
+		var mediaItemID int64
+		if s.st != nil {
+			m, err := s.st.GetMediaItemByP115Path(ctx, e.Path)
+			switch {
+			case err == nil:
+				mediaItemID = m.ID
+			case errors.Is(err, sql.ErrNoRows):
+				id, ierr := s.st.InsertMediaItem(ctx, store.MediaItem{P115Path: e.Path})
+				if ierr != nil {
+					results = append(results, Result{State: StateFailed, Reason: "insert_media_item: " + ierr.Error()})
+					continue
+				}
+				mediaItemID = id
+			default:
+				results = append(results, Result{State: StateFailed, Reason: "get_media_item: " + err.Error()})
+				continue
+			}
+		}
+		res, err := s.Organize(ctx, mediaItemID, e.Path)
+		if err != nil {
+			res = Result{MediaItemID: mediaItemID, State: StateFailed, Reason: err.Error()}
+		}
+		results = append(results, res)
+	}
+	return results, nil
+}
+
+// ScanLoop 周期扫描待整理目录（默认 10 分钟，BR-3 §1 兜底触发）。
+func (s *Service) ScanLoop(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 10 * time.Minute
+	}
+	_, _ = s.Scan(ctx)
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			_, _ = s.Scan(ctx)
+		}
+	}
+}
+
+// ---------- 分类规则（DB 持久化 + 缓存） ----------
+
+// currentRules 返回当前生效的分类规则：优先 DB 中的规则表；DB 为空时播种 cfg.Rules（默认 DefaultRules）。
+func (s *Service) currentRules(ctx context.Context) RuleSet {
+	s.mu.RLock()
+	if s.rulesLoaded {
+		r := s.rules
+		s.mu.RUnlock()
+		return r
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rulesLoaded {
+		return s.rules
+	}
+	if s.st != nil {
+		if recs, err := s.st.ListOrganizeRules(ctx); err == nil && len(recs) > 0 {
+			if rs, err := ruleSetFromRecords(recs); err == nil && len(rs.Rules) > 0 {
+				s.rules = rs
+				s.rulesLoaded = true
+				return s.rules
+			}
+		}
+		// 空表：播种默认（或配置传入）规则
+		if recs := recordsFromRules(s.cfg.Rules); len(recs) > 0 {
+			_ = s.st.ReplaceOrganizeRules(ctx, recs)
+		}
+	}
+	s.rules = s.cfg.Rules
+	s.rulesLoaded = true
+	return s.rules
+}
+
+// Rules 返回当前生效的分类规则表。
+func (s *Service) Rules(ctx context.Context) RuleSet {
+	return s.currentRules(ctx)
+}
+
+// SetRules 校验并持久化分类规则表（全量替换），同时刷新缓存。
+func (s *Service) SetRules(ctx context.Context, rs RuleSet) error {
+	if err := ValidateRuleSet(rs); err != nil {
+		return err
+	}
+	if s.st != nil {
+		if err := s.st.ReplaceOrganizeRules(ctx, recordsFromRules(rs)); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	s.rules = rs
+	s.rulesLoaded = true
+	s.mu.Unlock()
+	return nil
+}
+
+// ReloadRules 丢弃缓存，下次读取重新从 DB 加载。
+func (s *Service) ReloadRules() {
+	s.mu.Lock()
+	s.rulesLoaded = false
+	s.mu.Unlock()
+}
+
+// ---------- 重匹配（BR-3 §5：输片名或 IMDb ID 重匹配） ----------
+
+// ScoredCandidate 是带分数的匹配候选（界面展示用）。
+type ScoredCandidate struct {
+	Candidate
+	Score float64 `json:"score"`
+}
+
+// RematchOptions 是重匹配输入：Query（片名）、IMDbID（tt1234567）、或直接选定 Candidate。
+type RematchOptions struct {
+	Query     string     `json:"query,omitempty"`
+	IMDbID    string     `json:"imdb_id,omitempty"`
+	Year      int        `json:"year,omitempty"`
+	Kind      string     `json:"kind,omitempty"`
+	Candidate *Candidate `json:"candidate,omitempty"`
+}
+
+// isIMDbID 判断是否 tt + 数字 形态的 IMDb ID。
+func isIMDbID(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if !strings.HasPrefix(s, "tt") || len(s) < 3 {
+		return false
+	}
+	for _, r := range s[2:] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// Candidates 检索候选并打分排序（界面重匹配候选列表）。
+func (s *Service) Candidates(ctx context.Context, opt RematchOptions) ([]ScoredCandidate, error) {
+	if s.searcher == nil {
+		return nil, errors.New("organize: searcher 未配置")
+	}
+	q := strings.TrimSpace(opt.Query)
+	imdb := strings.TrimSpace(opt.IMDbID)
+	var cands []Candidate
+	var err error
+	switch {
+	case imdb != "" || isIMDbID(q):
+		if imdb == "" {
+			imdb = q
+		}
+		imdb = strings.ToLower(imdb)
+		if im, ok := s.searcher.(IMDBSearcher); ok {
+			cands, err = im.SearchByIMDB(ctx, imdb)
+		} else {
+			cands, err = s.searcher.Search(ctx, imdb, opt.Year, opt.Kind)
+		}
+	default:
+		if q == "" {
+			return nil, errors.New("organize: 缺少检索词（query 或 imdb_id）")
+		}
+		cands, err = s.searcher.Search(ctx, q, opt.Year, opt.Kind)
+	}
+	if err != nil {
+		return nil, err
+	}
+	parsed := Parsed{Title: q, Year: opt.Year, Kind: opt.Kind}
+	if imdb != "" || isIMDbID(q) {
+		parsed.Title = "" // IMDb 检索无片名可比，只按年份与外部相关度排序
+	}
+	out := make([]ScoredCandidate, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, ScoredCandidate{Candidate: c, Score: scoreCandidateW(c, parsed, s.cfg.Weights)})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Score > out[j].Score })
+	return out, nil
+}
+
+// Rematch 对未识别条目重匹配：用新候选走完整整理流程；成功后把 unmatched_item 标记 resolved。
+// 文件当前位置按未识别分支约定为 <未识别>/<file_name>。
+func (s *Service) Rematch(ctx context.Context, unmatchedID int64, opt RematchOptions) (Result, error) {
+	if s.st == nil {
+		return Result{}, errors.New("organize: store 未配置")
+	}
+	u, err := s.st.GetUnmatchedItem(ctx, unmatchedID)
+	if err != nil {
+		return Result{}, err
+	}
+	var parsed Parsed
+	if strings.TrimSpace(u.ParsedJSON) != "" {
+		_ = json.Unmarshal([]byte(u.ParsedJSON), &parsed)
+	}
+	var best Candidate
+	if opt.Candidate != nil {
+		best = *opt.Candidate
+	} else {
+		o := opt
+		if strings.TrimSpace(o.Query) == "" && strings.TrimSpace(o.IMDbID) == "" {
+			o.Query = parsed.Title
+			if o.Year == 0 {
+				o.Year = parsed.Year
+			}
+			if o.Kind == "" {
+				o.Kind = parsed.Kind
+			}
+		}
+		scs, err := s.Candidates(ctx, o)
+		if err != nil {
+			return Result{}, err
+		}
+		if len(scs) == 0 {
+			return Result{}, errors.New("organize: 未找到匹配候选")
+		}
+		imdbMode := strings.TrimSpace(o.IMDbID) != "" || isIMDbID(o.Query)
+		if !imdbMode && scs[0].Score < s.cfg.Threshold {
+			return Result{}, fmt.Errorf("organize: 候选低于阈值 (best=%.2f < %.2f)", scs[0].Score, s.cfg.Threshold)
+		}
+		best = scs[0].Candidate
+	}
+	if best.Kind == "" {
+		if parsed.Kind != "" {
+			best.Kind = parsed.Kind
+		} else {
+			best.Kind = KindMovie
+		}
+	}
+	fileName := strings.TrimSpace(u.FileName)
+	if fileName == "" {
+		fileName = path.Base(strings.ReplaceAll(u.SrcPath, "\\", "/"))
+	}
+	srcPath := path.Join(UnmatchedDir, fileName)
+
+	res, err := s.organize(ctx, u.MediaItemID, srcPath, &best)
+	if err != nil {
+		return res, err
+	}
+	if res.State == StateDone {
+		_ = s.st.ResolveUnmatchedItem(ctx, unmatchedID)
+	}
+	return res, nil
+}
+
+// ---------- 概览（BR-3 §7：待整理 / 未识别 / 已整理 三处条目数与最近条目） ----------
+
+// Overview 是整理与分类的总览快照。
+type Overview struct {
+	InboxDir        string                `json:"inbox_dir"`
+	PendingCount    int                   `json:"pending_count"`
+	Pending         []InboxEntry          `json:"pending"`
+	UnmatchedCount  int                   `json:"unmatched_count"`
+	Unmatched       []store.UnmatchedItem `json:"unmatched"`
+	OrganizedCount  int                   `json:"organized_count"`
+	OrganizedRecent []store.OrganizeTask  `json:"organized_recent"`
+	RecentTasks     []store.OrganizeTask  `json:"recent_tasks"`
+	TaskCounts      map[string]int        `json:"task_counts"`
+	StateCounts     map[string]int        `json:"state_counts"`
+	OnlyDeclared    []string              `json:"only_declared"`
+	OnlyActual      []string              `json:"only_actual"`
+	RulesCount      int                   `json:"rules_count"`
+	Threshold       float64               `json:"threshold"`
+}
+
+// Overview 汇总待整理、未识别、已整理（BR-3 §7）与分类规则对照（BR-3 §6）。
+func (s *Service) Overview(ctx context.Context) (Overview, error) {
+	ov := Overview{
+		InboxDir:        s.cfg.InboxDir,
+		Pending:         []InboxEntry{},
+		Unmatched:       []store.UnmatchedItem{},
+		RecentTasks:     []store.OrganizeTask{},
+		OrganizedRecent: []store.OrganizeTask{},
+		TaskCounts:      map[string]int{},
+		StateCounts:     map[string]int{},
+		Threshold:       s.cfg.Threshold,
+	}
+	ov.RulesCount = len(s.currentRules(ctx).Rules)
+
+	pending, err := s.listInbox(ctx)
+	if err != nil {
+		return ov, err
+	}
+	ov.Pending = pending
+	ov.PendingCount = len(pending)
+
+	if s.st != nil {
+		if n, err := s.st.CountUnmatchedOpen(ctx); err == nil {
+			ov.UnmatchedCount = n
+		}
+		if items, err := s.st.ListUnmatchedItems(ctx, true, 20); err == nil && items != nil {
+			ov.Unmatched = items
+		}
+		if sc, err := s.st.CountMediaItemsByState(ctx); err == nil && sc != nil {
+			ov.StateCounts = sc
+			ov.OrganizedCount = sc["已整理"]
+		}
+		if tc, err := s.st.CountOrganizeTasksByState(ctx); err == nil && tc != nil {
+			ov.TaskCounts = tc
+		}
+		if tasks, err := s.st.ListOrganizeTasks(ctx, 20); err == nil && tasks != nil {
+			ov.RecentTasks = tasks
+			for _, t := range tasks {
+				if t.State == StateDone {
+					ov.OrganizedRecent = append(ov.OrganizedRecent, t)
+				}
+			}
+		}
+		if od, oa, err := s.CategoryCompare(ctx); err == nil {
+			if od != nil {
+				ov.OnlyDeclared = od
+			} else {
+				ov.OnlyDeclared = []string{}
+			}
+			if oa != nil {
+				ov.OnlyActual = oa
+			} else {
+				ov.OnlyActual = []string{}
+			}
+		}
+	}
+	return ov, nil
+}

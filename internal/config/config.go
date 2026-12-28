@@ -115,8 +115,21 @@ type Playback struct {
 }
 
 type Organize struct {
-	Threshold float64 `yaml:"threshold" json:"threshold"`
-	RulesFile string  `yaml:"rules_file" json:"rules_file"`
+	Enabled         bool            `yaml:"enabled" json:"enabled"`                     // 是否启用整理调度（默认 true）
+	Threshold       float64         `yaml:"threshold" json:"threshold"`                 // 匹配阈值，默认 0.5（I-1 可调）
+	RulesFile       string          `yaml:"rules_file" json:"rules_file"`               // 初始分类规则文件（DB 为空时播种）
+	InboxDir        string          `yaml:"inbox_dir" json:"inbox_dir"`                 // 待整理目录（相对媒体根），默认 待整理
+	ScanIntervalSec int             `yaml:"scan_interval_sec" json:"scan_interval_sec"` // 扫描待整理目录间隔（秒），默认 600
+	Weights         OrganizeWeights `yaml:"weights" json:"weights"`                     // 候选打分权重（I-1）
+}
+
+// OrganizeWeights 是匹配候选打分权重（零值字段用缺省值）。
+type OrganizeWeights struct {
+	Exact        float64 `yaml:"exact" json:"exact"`                 // 标题完全匹配，默认 1.0
+	Contains     float64 `yaml:"contains" json:"contains"`           // 标题包含，默认 0.7
+	Other        float64 `yaml:"other" json:"other"`                 // 都不命中，默认 0.2
+	YearMatch    float64 `yaml:"year_match" json:"year_match"`       // 年份一致，默认 0.2
+	YearMismatch float64 `yaml:"year_mismatch" json:"year_mismatch"` // 年份冲突，默认 -0.3
 }
 
 // Patrol 是 BR-5 步骤 5 的低频巡检与外部请求节流配置（BR-R1：单并发 + 抖动 + 失败退避）。
@@ -149,7 +162,10 @@ func Default() Config {
 		Data:     Data{Dir: "/opt/pandanexus/data"},
 		Media:    Media{Root: "/opt/pandanexus/media"},
 		TMDB:     TMDB{Lang: "zh-CN", FallbackLang: "en-US"},
-		Organize: Organize{Threshold: 0.5},
+		Organize: Organize{
+			Enabled: true, Threshold: 0.5, InboxDir: "待整理", ScanIntervalSec: 600,
+			Weights: OrganizeWeights{Exact: 1.0, Contains: 0.7, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.3},
+		},
 		Patrol: Patrol{
 			Enabled: true, IntervalSec: 600, Sample: 2,
 			MinGapMS: 1500, Jitter: 0.3, BackoffBaseMS: 30000, BackoffMaxMS: 600000,
@@ -199,6 +215,16 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Organize.Threshold <= 0 {
 		c.Organize.Threshold = d.Organize.Threshold
+	}
+	if strings.TrimSpace(c.Organize.InboxDir) == "" {
+		c.Organize.InboxDir = d.Organize.InboxDir
+	}
+	if c.Organize.ScanIntervalSec <= 0 {
+		c.Organize.ScanIntervalSec = d.Organize.ScanIntervalSec
+	}
+	// 权重：全零 → 整套缺省；部分零值（如 year_mismatch=0 显式关闭）保持原值，仅在全零时回退。
+	if c.Organize.Weights == (OrganizeWeights{}) {
+		c.Organize.Weights = d.Organize.Weights
 	}
 	if strings.TrimSpace(c.Emby.MediaMount) == "" {
 		c.Emby.MediaMount = "/media"

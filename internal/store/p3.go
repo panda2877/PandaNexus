@@ -63,21 +63,27 @@ type UnmatchedItem struct {
 	FileName    string
 	ParsedJSON  string
 	Reason      string
+	State       string // open | resolved
+	ResolvedAt  string
 	CreatedAt   string
 }
 
-// InsertUnmatchedItem 幂等写入（同一 src_path 不重复插入）。
+// InsertUnmatchedItem 幂等写入（同一 src_path 不重复插入；再次未识别时重置为 open）。
 func (s *Store) InsertUnmatchedItem(ctx context.Context, u UnmatchedItem) (int64, error) {
 	now := nowRFC3339()
-	res, err := s.db.ExecContext(ctx, `
-INSERT OR IGNORE INTO unmatched_item (media_item_id, src_path, file_name, parsed_json, reason, created_at)
-VALUES (?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO unmatched_item (media_item_id, src_path, file_name, parsed_json, reason, state, resolved_at, created_at)
+VALUES (?, ?, ?, ?, ?, 'open', '', ?)
+ON CONFLICT(src_path) DO UPDATE SET
+  media_item_id=excluded.media_item_id, file_name=excluded.file_name,
+  parsed_json=excluded.parsed_json, reason=excluded.reason, state='open', resolved_at=''`,
 		u.MediaItemID, u.SrcPath, u.FileName, u.ParsedJSON, u.Reason, now)
 	if err != nil {
 		return 0, err
 	}
-	id, _ := res.LastInsertId()
-	return id, nil
+	var id int64
+	err = s.db.QueryRowContext(ctx, `SELECT id FROM unmatched_item WHERE src_path = ?`, u.SrcPath).Scan(&id)
+	return id, err
 }
 
 func (s *Store) CountUnmatchedItems(ctx context.Context) (int, error) {

@@ -58,6 +58,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 		{"strm_link", "player_ua", "ALTER TABLE strm_link ADD COLUMN player_ua TEXT NOT NULL DEFAULT ''"},
 		{"strm_link", "player_ua_hits", "ALTER TABLE strm_link ADD COLUMN player_ua_hits INTEGER NOT NULL DEFAULT 0"},
 		{"strm_link", "multi_ua", "ALTER TABLE strm_link ADD COLUMN multi_ua INTEGER NOT NULL DEFAULT 0"},
+		// BR-3 §5：未识别条目状态（open | resolved）。
+		{"unmatched_item", "state", "ALTER TABLE unmatched_item ADD COLUMN state TEXT NOT NULL DEFAULT 'open'"},
+		{"unmatched_item", "resolved_at", "ALTER TABLE unmatched_item ADD COLUMN resolved_at TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, a := range additions {
 		has, err := s.hasColumn(ctx, a.table, a.col)

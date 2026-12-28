@@ -10,11 +10,27 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"pandanexus/internal/store"
 	"pandanexus/internal/strm"
 )
+
+// Weights 是匹配候选打分权重（BR-3 §3 / I-1，可配置）。
+// 分数 = 标题分（Exact / Contains / Other）+ 年份分（YearMatch / YearMismatch）+ 外部相关度 Score。
+type Weights struct {
+	Exact        float64 `json:"exact" yaml:"exact"`
+	Contains     float64 `json:"contains" yaml:"contains"`
+	Other        float64 `json:"other" yaml:"other"`
+	YearMatch    float64 `json:"year_match" yaml:"year_match"`
+	YearMismatch float64 `json:"year_mismatch" yaml:"year_mismatch"`
+}
+
+// DefaultWeights 返回缺省打分权重（口径标定前的保守默认值，I-1）。
+func DefaultWeights() Weights {
+	return Weights{Exact: 1.0, Contains: 0.7, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.3}
+}
 
 // 整理任务状态机（BR-3 §7）
 const (
@@ -64,11 +80,18 @@ func (LocalMover) Move(_ context.Context, src, dst string) (bool, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
+	fi, err := os.Stat(src)
+	if err != nil {
+		return false, fmt.Errorf("organize: 源不存在 %s: %w", src, err)
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return false, err
 	}
 	if err := os.Rename(src, dst); err != nil {
 		return false, fmt.Errorf("organize: 移动失败 %s → %s: %w", src, dst, err)
+	}
+	if !fi.IsDir() {
+		moveAffiliates(filepath.Dir(src), filepath.Base(src), filepath.Dir(dst), filepath.Base(dst))
 	}
 	return false, nil
 }
@@ -76,8 +99,10 @@ func (LocalMover) Move(_ context.Context, src, dst string) (bool, error) {
 // Config 是整理服务配置。
 type Config struct {
 	Root      string  // 媒体库根目录（本地桩为本地目录；真实为盒子上 Emby 库根）
-	Rules     RuleSet // 分类规则表（可配置，BR-3 §6）
+	InboxDir  string  // 待整理目录（相对 Root，默认 "待整理"）
+	Rules     RuleSet // 分类规则表（可配置，BR-3 §6；为空时从 DB 加载或播种 DefaultRules）
 	Threshold float64 // 匹配阈值（默认 0.5；口径待试）
+	Weights   Weights // 候选打分权重（零值用 DefaultWeights）
 	Now       func() time.Time
 }
 
@@ -86,16 +111,27 @@ type Service struct {
 	st       *store.Store
 	searcher Searcher
 	mover    Mover
+	lister   Lister
 	cfg      Config
+
+	mu          sync.RWMutex
+	rules       RuleSet
+	rulesLoaded bool
 }
 
-// NewService 构造整理服务；Threshold<=0 用默认 0.5，Rules 为空用 DefaultRules()。
+// NewService 构造整理服务；Threshold<=0 用默认 0.5，Rules 为空时首用播种 DefaultRules()。
 func NewService(st *store.Store, searcher Searcher, mover Mover, cfg Config) *Service {
 	if cfg.Threshold <= 0 {
 		cfg.Threshold = 0.5
 	}
+	if cfg.Weights == (Weights{}) {
+		cfg.Weights = DefaultWeights()
+	}
 	if len(cfg.Rules.Rules) == 0 {
 		cfg.Rules = DefaultRules()
+	}
+	if cfg.InboxDir == "" {
+		cfg.InboxDir = "待整理"
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -118,12 +154,18 @@ type Result struct {
 	Parsed        Parsed
 	Match         *Candidate
 	CandidateCnt  int
+	Score         float64
 	ElapsedMS     int64
 }
 
 // Organize 执行一次整理：解析 → 匹配 → 分类 → 移动重命名 → 推进状态。
 // 幂等：同一 src_path 已有 done 任务或目标已存在 → skipped，不覆盖、不重复移动。
 func (s *Service) Organize(ctx context.Context, mediaItemID int64, srcPath string) (Result, error) {
+	return s.organize(ctx, mediaItemID, srcPath, nil)
+}
+
+// organize 是 Organize 的内部实现；override 非空时跳过检索与阈值判定（重匹配选定候选）。
+func (s *Service) organize(ctx context.Context, mediaItemID int64, srcPath string, override *Candidate) (Result, error) {
 	start := s.cfg.Now()
 	res := Result{MediaItemID: mediaItemID}
 
@@ -190,32 +232,44 @@ func (s *Service) Organize(ctx context.Context, mediaItemID int64, srcPath strin
 	}
 
 	// ---- matching ----
-	if s.searcher == nil {
-		finish(StateFailed, "searcher 未配置")
-		return res, nil
+	var best Candidate
+	if override != nil {
+		task.State = StateMatching
+		_ = s.st.UpdateOrganizeTask(ctx, task)
+		best = *override
+		res.CandidateCnt = 1
+		res.Score = 1.0
+	} else {
+		if s.searcher == nil {
+			finish(StateFailed, "searcher 未配置")
+			return res, nil
+		}
+		task.State = StateMatching
+		_ = s.st.UpdateOrganizeTask(ctx, task)
+		cands, err := s.searcher.Search(ctx, parsed.Title, parsed.Year, parsed.Kind)
+		if err != nil {
+			finish(StateFailed, "search: "+err.Error())
+			return res, nil
+		}
+		res.CandidateCnt = len(cands)
+		if len(cands) == 0 {
+			return unmatched("matching: 无候选", parsed)
+		}
+		var bestScore float64
+		best, bestScore = pickCandidateW(cands, parsed, s.cfg.Weights)
+		res.Score = bestScore
+		if bestScore < s.cfg.Threshold {
+			res.Match = &best
+			return unmatched(fmt.Sprintf("matching: 候选低于阈值 (best=%.2f < %.2f)", bestScore, s.cfg.Threshold), parsed)
+		}
 	}
-	task.State = StateMatching
-	_ = s.st.UpdateOrganizeTask(ctx, task)
-	cands, err := s.searcher.Search(ctx, parsed.Title, parsed.Year, parsed.Kind)
-	if err != nil {
-		finish(StateFailed, "search: "+err.Error())
-		return res, nil
-	}
-	res.CandidateCnt = len(cands)
-	if len(cands) == 0 {
-		return unmatched("matching: 无候选", parsed)
-	}
-	best, bestScore := pickCandidate(cands, parsed)
 	res.Match = &best
-	if bestScore < s.cfg.Threshold {
-		return unmatched(fmt.Sprintf("matching: 候选低于阈值 (best=%.2f < %.2f)", bestScore, s.cfg.Threshold), parsed)
-	}
 	if best.Kind == "" {
 		best.Kind = parsed.Kind
 	}
 
 	// ---- 分类 ----
-	category, _ := s.cfg.Rules.Classify(Meta{
+	category, _ := s.currentRules(ctx).Classify(Meta{
 		Language: best.Language, Country: best.Country, Genres: best.Genres, Year: best.Year,
 	})
 	// 片名优先用匹配到的标题；年份优先匹配年份；季集用解析结果
@@ -286,6 +340,19 @@ func (s *Service) CompareCategories(actual []string) (onlyDeclared, onlyActual [
 	return s.cfg.Rules.CompareCategories(actual)
 }
 
+// CategoryCompare 对照 DB 中规则表声明与实际媒体条目上出现过的分类（BR-3 §6 对照视图）。
+func (s *Service) CategoryCompare(ctx context.Context) (onlyDeclared, onlyActual []string, err error) {
+	if s.st == nil {
+		return nil, nil, errors.New("organize: store 未配置")
+	}
+	actual, err := s.st.ListMediaItemCategories(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	onlyDeclared, onlyActual = s.currentRules(ctx).CompareCategories(actual)
+	return onlyDeclared, onlyActual, nil
+}
+
 // targetRelPath 生成整理目标相对路径：与 BR-5 的 .strm 路径同构，后缀换回媒体扩展名。
 func targetRelPath(parsed Parsed, cand Candidate, title string, year int, category string) (string, error) {
 	ext := strings.ToLower(path.Ext(parsed.Raw))
@@ -318,14 +385,14 @@ func StrmRelPath(parsed Parsed, cand Candidate, title string, year int, category
 
 // PickCandidate 按相关度选出最佳候选并返回分数（供测试与真实实现复用）。
 func PickCandidate(cands []Candidate, parsed Parsed) (Candidate, float64) {
-	return pickCandidate(cands, parsed)
+	return pickCandidateW(cands, parsed, DefaultWeights())
 }
 
-func pickCandidate(cands []Candidate, parsed Parsed) (Candidate, float64) {
+func pickCandidateW(cands []Candidate, parsed Parsed, w Weights) (Candidate, float64) {
 	best := cands[0]
-	bestScore := -1.0
+	bestScore := -1e9
 	for _, c := range cands {
-		sc := scoreCandidate(c, parsed)
+		sc := scoreCandidateW(c, parsed, w)
 		if sc > bestScore {
 			best, bestScore = c, sc
 		}
@@ -339,26 +406,61 @@ func normalizeTitle(s string) string {
 	return repl.Replace(s)
 }
 
-func scoreCandidate(c Candidate, p Parsed) float64 {
+func scoreCandidateW(c Candidate, p Parsed, w Weights) float64 {
 	score := 0.0
 	a, b := normalizeTitle(c.Title), normalizeTitle(p.Title)
 	switch {
 	case a != "" && a == b:
-		score += 1.0
+		score += w.Exact
 	case a != "" && b != "" && (strings.Contains(a, b) || strings.Contains(b, a)):
-		score += 0.7
+		score += w.Contains
 	default:
-		score += 0.2
+		score += w.Other
 	}
 	if p.Year > 0 && c.Year > 0 {
 		if p.Year == c.Year {
-			score += 0.2
+			score += w.YearMatch
 		} else {
-			score -= 0.3
+			score += w.YearMismatch
 		}
 	}
 	if c.Score > 0 {
 		score += c.Score
 	}
 	return score
+}
+
+// LocalMover 在本地文件系统实现同盘 mv（P3 本地桩）；附属文件（字幕/nfo/图片）随主文件一同移动。
+func moveAffiliates(srcDir, srcBase, dstDir, dstBase string) {
+	srcStem := strings.TrimSuffix(srcBase, path.Ext(srcBase))
+	dstStem := strings.TrimSuffix(dstBase, path.Ext(dstBase))
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if name == srcBase || !strings.HasPrefix(name, srcStem+".") {
+			continue
+		}
+		ext := strings.ToLower(path.Ext(name))
+		if !affiliateExt[ext] {
+			continue
+		}
+		newName := dstStem + strings.TrimPrefix(name, srcStem)
+		dst := filepath.Join(dstDir, newName)
+		if _, err := os.Stat(dst); err == nil {
+			continue // 不覆盖已存在的附属文件
+		}
+		_ = os.Rename(filepath.Join(srcDir, name), dst)
+	}
+}
+
+// affiliateExt 是随主文件一同移动的附属文件后缀（BR-3 §4 决策）。
+var affiliateExt = map[string]bool{
+	".nfo": true, ".srt": true, ".ass": true, ".ssa": true, ".sub": true, ".idx": true,
+	".jpg": true, ".jpeg": true, ".png": true, ".txt": true,
 }
