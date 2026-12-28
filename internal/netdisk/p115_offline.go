@@ -1,14 +1,13 @@
 package netdisk
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -22,10 +21,13 @@ type OfflineTask struct {
 	Err     string
 }
 
-// p115OfflineBase 可注入的 115 云离线接口 base；为空时跟随 p115WebBase（便于 httptest 单测）。
+// 115 网页版云离线接口基址（2026-12 实测：接口在 115.com/web/lixian/ 下，webapi.115.com 已 404）。
+const p115OfflineDefaultBase = "https://115.com"
+
+// p115OfflineBase 可注入的 115 云离线接口 base；为空时使用 p115OfflineDefaultBase（便于 httptest 单测）。
 var p115OfflineBase string
 
-// SetOfflineBaseURL 设置 115 云离线接口 base URL（空字符串恢复默认 webapi.115.com）。
+// SetOfflineBaseURL 设置 115 云离线接口 base URL（空字符串恢复默认 https://115.com）。
 // 单测可指向 httptest.Server；进程内全局生效，测试结束应恢复。
 func SetOfflineBaseURL(u string) {
 	p115OfflineBase = strings.TrimRight(strings.TrimSpace(u), "/")
@@ -35,7 +37,7 @@ func (p *P115) offlineBaseURL() string {
 	if b := strings.TrimRight(strings.TrimSpace(p115OfflineBase), "/"); b != "" {
 		return b
 	}
-	return strings.TrimRight(p115WebBase, "/")
+	return p115OfflineDefaultBase
 }
 
 func (p *P115) offlineHTTPClient() *http.Client {
@@ -46,21 +48,28 @@ func (p *P115) offlineHTTPClient() *http.Client {
 }
 
 type offlineEnvelope struct {
-	State   *bool           `json:"state"`
-	Success *bool           `json:"success"`
-	Errno   any             `json:"errno"`
-	Code    any             `json:"code"`
-	Error   string          `json:"error"`
-	Message string          `json:"message"`
-	Msg     string          `json:"msg"`
-	Data    json.RawMessage `json:"data"`
-	TaskID  any             `json:"task_id"`
-	Taskid  any             `json:"taskid"`
-	ID      any             `json:"id"`
+	State     any              `json:"state"`
+	Success   any              `json:"success"`
+	Errno     any              `json:"errno"`
+	ErrCode   any              `json:"errcode"`
+	ErrType   string           `json:"errtype"`
+	Code      any              `json:"code"`
+	Error     string           `json:"error"`
+	ErrorMsg  string           `json:"error_msg"`
+	Message   string           `json:"message"`
+	Msg       string           `json:"msg"`
+	InfoHash  string           `json:"info_hash"`
+	Data      json.RawMessage  `json:"data"`
+	Tasks     []map[string]any `json:"tasks"`
+	Page      int              `json:"page"`
+	PageCount int              `json:"page_count"`
+	TaskID    any              `json:"task_id"`
+	Taskid    any              `json:"taskid"`
+	ID        any              `json:"id"`
 }
 
 func offlineMsg(env offlineEnvelope) string {
-	for _, s := range []string{env.Error, env.Message, env.Msg} {
+	for _, s := range []string{env.ErrorMsg, env.Error, env.Message, env.Msg} {
 		if strings.TrimSpace(s) != "" {
 			return strings.TrimSpace(s)
 		}
@@ -69,24 +78,27 @@ func offlineMsg(env offlineEnvelope) string {
 }
 
 func offlineCode(env offlineEnvelope) int {
-	c := intOf(env.Code)
-	if c == 0 {
-		c = intOf(env.Errno)
+	// 真实错误响应形如 {"state":false,"error_msg":"错误的链接","errno":0,"errcode":10004}，
+	// errno 可能为 0，取第一个非 0 的 code 字段。
+	for _, v := range []any{env.ErrCode, env.Code, env.Errno} {
+		if c := anyToInt(v); c != 0 {
+			return c
+		}
 	}
-	return c
+	return 0
 }
 
 func (env offlineEnvelope) ok() bool {
 	if env.State != nil {
-		return *env.State
+		return anyToBool(env.State)
 	}
 	if env.Success != nil {
-		return *env.Success
+		return anyToBool(env.Success)
 	}
-	if env.Errno != nil || env.Code != nil {
+	if env.ErrCode != nil || env.Errno != nil || env.Code != nil {
 		return offlineCode(env) == 0
 	}
-	return len(env.Data) > 0
+	return len(env.Data) > 0 || len(env.Tasks) > 0
 }
 
 // offlineFriendlyError 把 115 业务错误映射为明确的中文失败原因（BR-R3 不静默）。
@@ -130,7 +142,7 @@ func offlineFriendlyError(code int, raw string) error {
 func (p *P115) readOfflineResponse(resp *http.Response, op string) (offlineEnvelope, []byte, error) {
 	var env offlineEnvelope
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode != http.StatusOK {
 		code := resp.StatusCode
 		raw := strings.TrimSpace(string(body))
@@ -145,22 +157,24 @@ func (p *P115) readOfflineResponse(resp *http.Response, op string) (offlineEnvel
 	return env, body, nil
 }
 
-// OfflineAddURL 提交磁力 / 种子直链到 115 云离线，返回 115 任务 ID。
+// OfflineAddURL 提交磁力 / .torrent 直链到 115 云离线，返回 115 任务 ID（info_hash）。
+// 真实端点：POST https://115.com/web/lixian/?ct=lixian&ac=add_task_url（表单 url + wp_path_id）。
+// 2026-12 实测：磁力与 .torrent 直链均可直接提交；成功响应带 info_hash。
 func (p *P115) OfflineAddURL(ctx context.Context, cookie, rawURL string) (string, error) {
 	if strings.TrimSpace(rawURL) == "" {
 		return "", &ErrP115API{Msg: "115 云离线失败：参数错误（链接为空）"}
 	}
 	form := url.Values{
-		"urls":       {rawURL},
-		"ac":         {"add_task_urls"},
+		"url":        {rawURL},
 		"wp_path_id": {"0"},
 	}.Encode()
-	req, err := http.NewRequestWithContext(ctx, "POST", p.offlineBaseURL()+"/offline/add_task_urls", strings.NewReader(form))
+	req, err := http.NewRequestWithContext(ctx, "POST", p.offlineBaseURL()+"/web/lixian/?ct=lixian&ac=add_task_url", strings.NewReader(form))
 	if err != nil {
 		return "", err
 	}
 	p.setWebHeaders(req, cookie, "")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json, text/plain, */*")
 	resp, err := p.offlineHTTPClient().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("netdisk: 115 云离线提交请求失败: %w", err)
@@ -176,94 +190,87 @@ func (p *P115) OfflineAddURL(ctx context.Context, cookie, rawURL string) (string
 	return extractOfflineTaskID(env)
 }
 
-// OfflineAddTorrent 上传 .torrent 文件到 115 云离线，返回 115 任务 ID。
+// OfflineAddTorrent 提交 .torrent 文件到 115 云离线。
+// 2026-12 实测：115 网页版无 seed 文件上传接口（ac=add_task_torrent 返回 "undefined action!"）；
+// .torrent 直链可通过 OfflineAddURL 直接提交。这里保留方法以满足契约，但明确报错（BR-R3 不静默）。
 func (p *P115) OfflineAddTorrent(ctx context.Context, cookie string, torrent []byte, name string) (string, error) {
-	if len(torrent) == 0 {
-		return "", &ErrP115API{Msg: "115 云离线失败：参数错误（种子文件为空）"}
-	}
-	name = strings.TrimSpace(name)
-	if name == "" {
-		name = "upload.torrent"
-	} else if !strings.Contains(strings.ToLower(name), ".torrent") {
-		name += ".torrent"
-	}
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	fw, err := mw.CreateFormFile("file", name)
-	if err != nil {
-		return "", err
-	}
-	if _, err := fw.Write(torrent); err != nil {
-		return "", err
-	}
-	_ = mw.WriteField("ac", "add_task_torrent")
-	_ = mw.WriteField("wp_path_id", "0")
-	if err := mw.Close(); err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", p.offlineBaseURL()+"/offline/add_task_torrent", &buf)
-	if err != nil {
-		return "", err
-	}
-	p.setWebHeaders(req, cookie, "")
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	resp, err := p.offlineHTTPClient().Do(req)
-	if err != nil {
-		return "", fmt.Errorf("netdisk: 115 云离线上传种子请求失败: %w", err)
-	}
-	env, body, err := p.readOfflineResponse(resp, "云离线上传种子")
-	if err != nil {
-		return "", err
-	}
-	if !env.ok() {
-		code, msg := offlineErrInfo(env, body)
-		return "", offlineFriendlyError(code, msg)
-	}
-	return extractOfflineTaskID(env)
+	return "", &ErrP115API{Msg: "115 云离线不支持直接上传 .torrent 文件，请使用 .torrent 直链或磁力链接"}
 }
 
-// OfflineList 查询 115 云离线任务列表。
+// OfflineList 查询 115 云离线任务列表（逐页拉取）。
+// 真实端点：GET https://115.com/web/lixian/?ct=lixian&ac=task_lists&page=N
+// 响应顶层带 tasks[]（字段 info_hash/name/status/percentDone/size/errmsg/status_text 等）。
 func (p *P115) OfflineList(ctx context.Context, cookie string) ([]OfflineTask, error) {
-	q := url.Values{"ac": {"get_list"}, "page": {"1"}, "limit": {"100"}, "offset": {"0"}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, "GET", p.offlineBaseURL()+"/offline/get_list?"+q, nil)
-	if err != nil {
-		return nil, err
-	}
-	p.setWebHeaders(req, cookie, "")
-	resp, err := p.offlineHTTPClient().Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("netdisk: 115 云离线列表请求失败: %w", err)
-	}
-	env, body, err := p.readOfflineResponse(resp, "云离线列表")
-	if err != nil {
-		return nil, err
-	}
-	if !env.ok() {
-		code, msg := offlineErrInfo(env, body)
-		return nil, offlineFriendlyError(code, msg)
-	}
-	rawTasks := extractOfflineTaskArray(env.Data)
-	out := make([]OfflineTask, 0, len(rawTasks))
-	for _, raw := range rawTasks {
-		obj, ok := raw.(map[string]any)
-		if !ok {
-			continue
+	const maxPages = 20
+	var out []OfflineTask
+	page := 1
+	for {
+		q := url.Values{
+			"ct":   {"lixian"},
+			"ac":   {"task_lists"},
+			"page": {strconv.Itoa(page)},
+		}.Encode()
+		req, err := http.NewRequestWithContext(ctx, "GET", p.offlineBaseURL()+"/web/lixian/?"+q, nil)
+		if err != nil {
+			return nil, err
 		}
-		ot := OfflineTask{}
-		ot.TaskID = anyToString(firstMapVal(obj, "task_id", "taskid", "id"))
-		ot.Name = anyToString(firstMapVal(obj, "name", "title", "file_name"))
-		ot.Size = anyToString(firstMapVal(obj, "size", "file_size"))
-		rawStatus := firstMapVal(obj, "status", "state")
-		percent := anyToInt(firstMapVal(obj, "percent", "percentDone", "percent_done", "progress"))
-		ot.Percent = percent
-		ot.State = mapOfflineState(rawStatus, percent)
-		ot.Err = anyToString(firstMapVal(obj, "errmsg", "err_msg", "error", "message", "msg", "reminder"))
-		if ot.State == "failed" && ot.Err == "" {
-			ot.Err = "115 云离线下载失败"
+		p.setWebHeaders(req, cookie, "")
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+		resp, err := p.offlineHTTPClient().Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("netdisk: 115 云离线列表请求失败: %w", err)
 		}
-		out = append(out, ot)
+		env, body, err := p.readOfflineResponse(resp, "云离线列表")
+		if err != nil {
+			return nil, err
+		}
+		if !env.ok() {
+			code, msg := offlineErrInfo(env, body)
+			return nil, offlineFriendlyError(code, msg)
+		}
+		rawTasks := env.Tasks
+		if len(rawTasks) == 0 {
+			for _, item := range extractOfflineTaskArray(env.Data) {
+				if obj, ok := item.(map[string]any); ok {
+					rawTasks = append(rawTasks, obj)
+				}
+			}
+		}
+		for _, obj := range rawTasks {
+			out = append(out, offlineTaskFromMap(obj))
+		}
+		if len(rawTasks) == 0 {
+			break
+		}
+		if env.PageCount > 0 && page >= env.PageCount {
+			break
+		}
+		if page >= maxPages {
+			break
+		}
+		page++
 	}
 	return out, nil
+}
+
+func offlineTaskFromMap(obj map[string]any) OfflineTask {
+	ot := OfflineTask{}
+	ot.TaskID = anyToString(firstMapVal(obj, "info_hash", "task_id", "taskid", "id"))
+	ot.Name = anyToString(firstMapVal(obj, "name", "title", "file_name"))
+	ot.Size = anyToString(firstMapVal(obj, "size", "file_size"))
+	rawStatus := firstMapVal(obj, "status", "state")
+	percent := anyToInt(firstMapVal(obj, "percentDone", "percent_done", "percent", "display_percent"))
+	displayStatus := strings.ToLower(anyToString(firstMapVal(obj, "display_status", "displayStatus")))
+	ot.Percent = percent
+	ot.State = mapOfflineStateEx(rawStatus, displayStatus, percent)
+	ot.Err = anyToString(firstMapVal(obj, "errmsg", "err_msg", "error", "message", "msg", "reminder"))
+	if ot.Err == "" && ot.State == "failed" {
+		ot.Err = anyToString(firstMapVal(obj, "status_text", "statusText"))
+	}
+	if ot.State == "failed" && ot.Err == "" {
+		ot.Err = "115 云离线下载失败"
+	}
+	return ot
 }
 
 func offlineErrInfo(env offlineEnvelope, body []byte) (int, string) {
@@ -298,8 +305,8 @@ func offlineErrorInData(raw json.RawMessage, defaultCode int) (int, string) {
 			}
 		case map[string]any:
 			if st, has := t["state"]; has && !anyToBool(st) {
-				c := anyToInt(firstMapVal(t, "errno", "code", "err"))
-				m := anyToString(firstMapVal(t, "error", "message", "msg"))
+				c := anyToInt(firstMapVal(t, "errcode", "errno", "code", "err"))
+				m := anyToString(firstMapVal(t, "error_msg", "error", "message", "msg"))
 				if c == 0 {
 					c = defaultCode
 				}
@@ -322,8 +329,11 @@ func offlineErrorInData(raw json.RawMessage, defaultCode int) (int, string) {
 	return c, m
 }
 
-// extractOfflineTaskID 从响应中提取 115 任务 ID（兼容顶层 / data 对象 / data 数组 / data 字符串）。
+// extractOfflineTaskID 从响应中提取 115 任务 ID（真实 add_task_url 返回 info_hash；兼容顶层 / data 对象 / data 数组 / data 字符串）。
 func extractOfflineTaskID(env offlineEnvelope) (string, error) {
+	if id := strings.TrimSpace(env.InfoHash); id != "" {
+		return id, nil
+	}
 	if id := anyToString(firstMapVal(map[string]any{
 		"task_id": env.TaskID, "taskid": env.Taskid, "id": env.ID,
 	}, "task_id", "taskid", "id")); id != "" {
@@ -359,14 +369,14 @@ func taskIDFromAny(v any) (string, error) {
 		}
 	case map[string]any:
 		if st, has := x["state"]; has && !anyToBool(st) {
-			code := anyToInt(firstMapVal(x, "errno", "code"))
-			msg := anyToString(firstMapVal(x, "error", "message", "msg"))
+			code := anyToInt(firstMapVal(x, "errcode", "errno", "code"))
+			msg := anyToString(firstMapVal(x, "error_msg", "error", "message", "msg"))
 			if msg == "" {
 				msg = "115 云离线失败"
 			}
 			return "", offlineFriendlyError(code, msg)
 		}
-		if id := anyToString(firstMapVal(x, "task_id", "taskid", "id")); id != "" {
+		if id := anyToString(firstMapVal(x, "info_hash", "task_id", "taskid", "id")); id != "" {
 			return id, nil
 		}
 		for _, k := range []string{"data", "task", "tasks", "list"} {
@@ -400,7 +410,7 @@ func extractOfflineTaskArray(raw json.RawMessage) []any {
 				return arr
 			}
 		}
-		if firstMapVal(x, "task_id", "taskid", "id") != nil {
+		if firstMapVal(x, "info_hash", "task_id", "taskid", "id") != nil {
 			return []any{x}
 		}
 	}
@@ -477,33 +487,49 @@ func anyToBool(v any) bool {
 	return false
 }
 
-func mapOfflineState(raw any, percent int) string {
+// mapOfflineStateEx 映射 115 任务状态。真实状态字段：
+// status 0=等待/新建，1=进行中或等待（配合 display_status="waiting"），2=完成，-1=失败；
+// percentDone 为 0-100 进度。
+func mapOfflineStateEx(raw any, displayStatus string, percent int) string {
+	statusNum := -999
 	switch x := raw.(type) {
 	case float64:
-		switch int(x) {
-		case 2:
-			return "done"
-		case -1:
-			return "failed"
-		case 1:
-			return "running"
-		case 0:
-			return "pending"
-		}
+		statusNum = int(x)
 	case int:
-		return mapOfflineState(float64(x), percent)
+		statusNum = x
+	case json.Number:
+		n, err := x.Int64()
+		if err == nil {
+			statusNum = int(n)
+		}
 	case string:
 		s := strings.ToLower(strings.TrimSpace(x))
 		switch s {
 		case "2", "done", "success", "completed", "complete", "完成", "已完成", "下载成功":
-			return "done"
+			statusNum = 2
 		case "-1", "failed", "fail", "error", "失败", "下载失败":
-			return "failed"
+			statusNum = -1
 		case "1", "running", "downloading", "下载中", "进行中":
-			return "running"
+			statusNum = 1
 		case "0", "pending", "waiting", "allocating", "分配中", "等待中", "提交中":
+			statusNum = 0
+		}
+	}
+	switch statusNum {
+	case 2:
+		return "done"
+	case -1:
+		return "failed"
+	case 1:
+		if displayStatus == "waiting" || displayStatus == "pending" || displayStatus == "queued" {
 			return "pending"
 		}
+		return "running"
+	case 0:
+		if percent >= 100 {
+			return "done"
+		}
+		return "pending"
 	}
 	if percent >= 100 {
 		return "done"

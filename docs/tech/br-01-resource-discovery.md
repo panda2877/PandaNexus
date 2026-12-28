@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定；实现已合入（2026-12-28，离线验证通过；来源清单已改为实测筛选，115 离线接口待联调） |
+| 状态 | 🟩 已定；实现已合入（2026-12-28；来源清单实测筛选；115 云离线真实端点已联调并回填） |
 | 业务需求 | [BR-1 资源发现](../requirements/v2.md#br-1-资源发现) |
 | 相关议题 | T-3.7 搜盘来源接入、T-2.5 网盘限速、T-2.6 前端形态 |
 | 前置验证 | V-5 搜盘来源可长期依赖 |
@@ -156,13 +156,20 @@
 
 - 单源超时改为 `context.WithTimeout` 主动取消并记为失败（`status=timeout`）；不再保留旧的“慢源后台继续写缓存”异步语义
 - 115 远端任务 ID 暂存于 `transfer_task.raw_error` 的 `115_task_id=<id>` 前缀（未加独立列）
-- 115 离线接口按已知 webapi 路径实现并用 httptest 验证；真实账号未联调
+- 115 云离线接口已按 2026-12-28 真实账号实测端点修正：`GET/POST https://115.com/web/lixian/?ct=lixian&ac=add_task_url|task_lists`（原 `webapi.115.com/offline/*` 已 404）；任务 ID 为响应 `info_hash`
 - 检索历史 `type/year` 已落库（`search_request` 列 + 老库懒迁移），重跑按历史恢复
 - 来源“支持渠道”由 kind/tags 推导，未做独立配置字段
 - 已落地的集成修正：`SetSourceEnabled` 允许启停库中已登记来源；停用来源健康展示优先显示 `disabled`
 - 验收：`go build ./...`、`go vet ./...`、`go test ./...` 全通过；`pandanexus verify` 88 项 PASS
 
+### 真实接口回填（2026-12-28，真实 115 账号实测）
+
+- 提交：`POST https://115.com/web/lixian/?ct=lixian&ac=add_task_url`，表单 `url=<磁力或 .torrent 直链>&wp_path_id=0`；成功返回 `state=true` + `info_hash`（任务 ID）。
+- 失败样例：`{"state":false,"error_msg":"错误的链接","errno":0,"errcode":10004}`（错误提示优先取 `error_msg`，`errno` 可能为 0，取非 0 的 `errcode`）。
+- 列表：`GET https://115.com/web/lixian/?ct=lixian&ac=task_lists&page=N`，顶层 `tasks[]`（`info_hash` / `name` / `status` 0 等待、1 下载中或等待、2 完成、-1 失败 / `percentDone` / `display_status` / `status_text` / `errmsg`），按 `page_count` 逐页拉取。
+- `.torrent` 直链可直接喂 115 云离线（已实测提交成功）；115 网页版无 seed 文件上传接口（`ac=add_task_torrent` 返回 `undefined action!`），`OfflineAddTorrent` 保留契约但明确报错，不静默。
+- 遗留：提交时 `wp_path_id` 固定 `0`（115 默认离线目录）；与「离线完成后进入 115 待整理目录（BR-3）」的目录映射待定（需取待整理目录 cid）。
+
 ### 仍需真实环境验证
 
-- 115 云离线真实提交（`offline/add_task_urls` / `add_task_torrent` / `get_list` 路径与返回结构）
-- `.torrent` 直链能否直接提交 115 云离线（不能则走 `OfflineAddTorrent` 下载种子文件后上传）
+- 无（115 云离线真实提交/查询/失败原因已回填）

@@ -3,7 +3,6 @@ package transfer
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -42,30 +41,35 @@ func TestSubmitOfflineIdempotentAndRefresh(t *testing.T) {
 	var mu sync.Mutex
 	urlCalls := 0
 	listState := 1
-	taskID := "remote-1"
+	taskID := "89e33e8eac2caf3272abd1f6ec0c483bcf63fdd3"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/offline/add_task_urls":
+		if r.URL.Path != "/web/lixian/" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			return
+		}
+		switch r.URL.Query().Get("ac") {
+		case "add_task_url":
 			_ = r.ParseForm()
 			mu.Lock()
 			urlCalls++
 			mu.Unlock()
-			if strings.TrimSpace(r.Form.Get("urls")) == "" {
-				t.Errorf("urls 为空")
+			if strings.TrimSpace(r.Form.Get("url")) == "" {
+				t.Errorf("url 为空")
 			}
-			_, _ = w.Write([]byte(`{"state":true,"data":{"task_id":"` + taskID + `"}}`))
-		case "/offline/get_list":
+			_, _ = w.Write([]byte(`{"state":true,"errno":0,"errtype":"","errcode":0,"info_hash":"` + taskID + `"}`))
+		case "task_lists":
 			mu.Lock()
 			st := listState
 			mu.Unlock()
-			status := st
+			tasks := []map[string]any{
+				{"info_hash": taskID, "name": "x", "status": st, "percentDone": 100, "display_status": "finished"},
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"state": true,
-				"data": map[string]any{"tasks": []map[string]any{
-					{"task_id": taskID, "name": "x", "status": status, "percent": 100},
-				}},
+				"state": true, "errcode": 0, "page": 1, "page_count": 1, "tasks": tasks,
 			})
+		default:
+			t.Errorf("unexpected ac %s", r.URL.Query().Get("ac"))
 		}
 	}))
 	defer srv.Close()
@@ -111,7 +115,7 @@ func TestSubmitOfflineIdempotentAndRefresh(t *testing.T) {
 		t.Fatalf("入库历史不符: %+v err=%v", recs, err)
 	}
 
-	// 刷新为 done
+	// 刷新为 done（真实状态：status 2 = 完成）
 	mu.Lock()
 	listState = 2
 	mu.Unlock()
@@ -139,45 +143,43 @@ func TestSubmitOfflineIdempotentAndRefresh(t *testing.T) {
 	}
 }
 
-func TestSubmitOfflineTorrent(t *testing.T) {
-	var gotSize int
+func TestSubmitOfflineTorrentURLAndBytes(t *testing.T) {
+	var gotURL string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/offline/add_task_torrent" {
-			t.Errorf("unexpected path %s", r.URL.Path)
+		if r.URL.Path != "/web/lixian/" || r.URL.Query().Get("ac") != "add_task_url" {
+			t.Errorf("unexpected %s?%s", r.URL.Path, r.URL.RawQuery)
 		}
-		if err := r.ParseMultipartForm(1 << 20); err != nil {
-			t.Errorf("multipart 解析失败: %v", err)
-		}
-		f, _, err := r.FormFile("file")
-		if err != nil {
-			t.Errorf("缺少 file: %v", err)
-		} else {
-			b, _ := io.ReadAll(f)
-			gotSize = len(b)
-			f.Close()
-		}
+		_ = r.ParseForm()
+		gotURL = r.Form.Get("url")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"state":true,"data":{"task_id":"tor-1"}}`))
+		_, _ = w.Write([]byte(`{"state":true,"errno":0,"errcode":0,"info_hash":"tor-1"}`))
 	}))
 	defer srv.Close()
 	netdisk.SetOfflineBaseURL(srv.URL)
 	t.Cleanup(func() { netdisk.SetOfflineBaseURL("") })
 
 	svc, _, _, ctx := newOfflineTestService(t)
-	task, created, err := svc.SubmitOffline(ctx, "", "种子电影", "手动粘贴", "", []byte("d8:announce4:test"))
+	// .torrent 直链可直接提交（2026-12 实测）
+	torrentURL := "https://anibt.net/api/torrent/rel_test.torrent"
+	task, created, err := svc.SubmitOffline(ctx, torrentURL, "种子电影", "手动粘贴", "", nil)
 	if err != nil || !created {
-		t.Fatalf("种子提交失败 created=%v err=%v", created, err)
+		t.Fatalf("种子直链提交失败 created=%v err=%v", created, err)
 	}
-	if gotSize != 17 {
-		t.Fatalf("种子内容长度不符: %d", gotSize)
+	if gotURL != torrentURL || task.State != store.TransferTransferring {
+		t.Fatalf("提交内容/任务状态不符 url=%q task=%+v", gotURL, task)
 	}
-	if task.State != store.TransferTransferring || task.ShareURL != "" {
-		t.Fatalf("任务不符: %+v", task)
-	}
-	// 相同种子幂等
-	_, created2, err := svc.SubmitOffline(ctx, "", "另一个名字", "", "", []byte("d8:announce4:test"))
+	// 相同种子直链幂等
+	_, created2, err := svc.SubmitOffline(ctx, torrentURL, "另一个名字", "", "", nil)
 	if err != nil || created2 {
-		t.Fatalf("相同种子应幂等 created=%v err=%v", created2, err)
+		t.Fatalf("相同种子直链应幂等 created=%v err=%v", created2, err)
+	}
+	// 只有种子字节：115 网页版无上传接口，必须显式报错并落失败任务（不静默）
+	task3, _, err := svc.SubmitOffline(ctx, "", "种子字节", "手动粘贴", "", []byte("d8:announce4:test"))
+	if err == nil || !strings.Contains(err.Error(), ".torrent") {
+		t.Fatalf("种子字节应明确报错，得到 %v", err)
+	}
+	if task3.State != store.TransferFailed || !strings.Contains(task3.FailureReason, ".torrent") {
+		t.Fatalf("失败原因应可见: %+v", task3)
 	}
 	// 空链接且无种子
 	if _, _, err := svc.SubmitOffline(ctx, " ", "", "", "", nil); err == nil {
@@ -196,10 +198,10 @@ func TestSubmitOfflineFailureVisibleAndRetry(t *testing.T) {
 		f := fail
 		mu.Unlock()
 		if f {
-			_, _ = w.Write([]byte(`{"state":false,"errno":911,"error":"容量超限，空间不足"}`))
+			_, _ = w.Write([]byte(`{"state":false,"errno":911,"errcode":911,"error":"容量超限，空间不足"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"state":true,"data":{"task_id":"ok-2"}}`))
+		_, _ = w.Write([]byte(`{"state":true,"errno":0,"errcode":0,"info_hash":"ok-2"}`))
 	}))
 	defer srv.Close()
 	netdisk.SetOfflineBaseURL(srv.URL)
