@@ -68,9 +68,18 @@ func runTransfer(args []string) error {
 		}
 	}
 	n, rerr := svc.RunOnce(ctx)
-	got, _ := st.GetTransferTask(ctx, task.ID)
-	subs, _ := st.ListTransferSubtasks(ctx, task.ID)
+	got, gerr := st.GetTransferTask(ctx, task.ID)
+	subs, lerr := st.ListTransferSubtasks(ctx, task.ID)
 	fmt.Fprintf(os.Stderr, "执行: processed=%d state=%s attempts=%d reason=%q\n", n, got.State, got.Attempts, got.FailureReason)
+	if rerr != nil {
+		fmt.Fprintf(os.Stderr, "  run_err: %v\n", rerr)
+	}
+	if gerr != nil {
+		fmt.Fprintf(os.Stderr, "  get_err: %v\n", gerr)
+	}
+	if lerr != nil {
+		fmt.Fprintf(os.Stderr, "  list_err: %v\n", lerr)
+	}
 	for _, s := range subs {
 		fmt.Fprintf(os.Stderr, "  - %s state=%s reason=%q progress=%d/%d\n", s.FilePath, s.State, s.Reason, s.UploadedParts, s.TotalParts)
 	}
