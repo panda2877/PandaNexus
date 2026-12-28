@@ -62,8 +62,17 @@ netdisk:
   quark_cookie: ""
 
 organize:
-  threshold: 0.5              # 片名+年份匹配阈值
+  enabled: true               # BR-3 整理模块开关（含常驻扫描）
+  threshold: 0.5              # 片名+年份匹配阈值（低于此进未识别）
   rules_file: ""              # 二级分类规则文件（JSON），空则用内置口径
+  inbox_dir: "待整理"          # 115「待整理目录」（相对媒体库根或独立名）
+  scan_interval_sec: 600      # 兜底扫描待整理目录的间隔（秒，默认 10 分钟）
+  weights:                    # 候选项打分权重（合计建议归一，留空用默认）
+    exact_title: 0.55         # 片名完全匹配
+    prefix_title: 0.35        # 片名前缀匹配
+    year: 0.25                # 年份一致
+    language: 0.05            # 语种一致
+    kind: 0.05                # 类型一致
 
 gateway:
   addr: "0.0.0.0:8080"        # 入口层常驻网关监听（对外；NAT 指向这里）

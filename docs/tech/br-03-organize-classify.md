@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定（分类规则口径待后续校准） |
+| 状态 | 🟩 已定；核心+适配器已落地（2026-12-28），分类规则口径/阈值默认值待校准 |
 | 业务需求 | [BR-3 整理与分类](../requirements/v2.md#br-3-整理与分类) |
 | 相关议题 | T-4.4 分类规则迁移、T-2.4 幂等键 |
 | 总架构 | [architecture.md](architecture.md)（§4 `media_item` 主干实体） |
@@ -103,9 +103,18 @@
 
 ## 未决问题
 
-- [ ] 分类规则的具体口径（重新校准，后续单独讨论）
+- [ ] 分类规则的具体口径（重新校准，后续单独讨论）—— 代码已做成可配置规则表（`organize_rule` + `DefaultRules()` + `rules_file`），口径定了只改配置/种子
 - [ ] 现有二级分类规则配置导出（缺技术信息 3，需连盒子读取）
-- [ ] 匹配阈值与候选打分权重（可配置，默认值待试）
+- [ ] 匹配阈值与候选打分权重 —— 已成为配置项（`organize.threshold` / `organize.weights`，默认 0.5 / exact 0.55·prefix 0.35·year 0.25·lang 0.05·kind 0.05），待实测调参
+
+## 落地状态
+
+- ✅ 解析/打分/规则/扫描/移动/未识别/重匹配/幂等：`internal/organize/{parse,rules,rules_store,service,service_ext}.go` + `internal/store/p3.go`（`organize_rule` / `organize_task` / `unmatched_item`）
+- ✅ 真实适配器：`internal/organize/tmdb_searcher.go`（TMDB v3 key / v4 bearer、movie+tv 搜索、IMDb `/find`、详情补全、FallbackLang）、`internal/organize/p115_mover.go`（逐级建目录 + `files/move`、附属文件一并、已存在 skipped）
+- ✅ 配置：`internal/config` `organize.{enabled,threshold,rules_file,inbox_dir,scan_interval_sec,weights}`
+- ✅ HTTP API + SSR 整理页（`/organize`）：`internal/server/organize*.go`
+- ✅ 演示链路：`pandanexus demo p3`（`cmd/pandanexus/demo_p3.go`）
+- ⏳ 待实测：115 `files/add` / `files/move` 表单字段口径（以真机为准）；分类规则口径（U-6）；`wp_path_id` 待整理目录映射（BR-1 遗留）
 
 ## 风险
 
