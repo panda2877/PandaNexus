@@ -25,7 +25,7 @@
 | M-1 | ~~PanSou 启用来源基线~~ **已取消（2026-12-28）**：PanSou 停更、已搜不到资源；改为活跃开源仓库公开源清单 + 可达性实测（见 `docs/tech/br-01-resource-discovery.md`「来源实测」） | BR-1 |
 | M-2 | 115 Cookie 接口清单（转存、分片上传、目录列表） | BR-2 |
 | M-2 ✅ | 已实测（2026-12-27）：列目录 `GET webapi.115.com/files?aid=1&cid=…&show_dir=1&limit=1150`（条目含 `fid`/`cid`/`n`/`s`/`pc`）；取直链 `POST proapi.115.com/app/chrome/downurl?t=` + m115 加密 `{"pickcode":…}`，响应解密得 `url/client/oss_id/file_name/file_size`；另测 web（`webapi.115.com/files/download?pickcode=…`，≤200MB，f=3）与 android（`proapi.115.com/android/2.0/ufile/download`）。代码：`internal/netdisk/p115_files.go`，CLI：`pandanexus probe p115`。**未测**：转存（share receive）、分片上传 |
-| M-2 部分 ✅ | 已落地（2026-12-28）：`internal/transfer/p115_adapter.go` 真实实现了 `List`（逐级解析 cid）、`VerifyUpload`、`ShareFiles`（`share/snap`）、`SaveShare`（`share/receive`）、`Delete`（`rb/delete`）、`UploadFile`（极简上传 ≤5GiB）；115 实现见 `internal/netdisk/p115_share.go` / `p115_upload.go`。**待测**：`SaveShare` 真分享链、跨盘全链路、限速数值 |
+| M-2 部分 ✅ | 已落地（2026-12-28）：`internal/transfer/p115_adapter.go` 真实实现了 `List`（逐级解析 cid）、`VerifyUpload`、`ShareFiles`（`share/snap`）、`SaveShare`（`share/receive`）、`Delete`（`rb/delete`）、`UploadFile`（极简上传 ≤5GiB）；115 实现见 `internal/netdisk/p115_share.go` / `p115_upload.go`。**已真机跑通**：跨盘全链路（夸克 28 文件 → 115，6m13s）与 `probe p115 --write-upload`（4MB）；**待测**：限速数值（V-4/V-6）、115 真分享链 `--write-share`、>5GiB 大文件 |
 | M-3 | 夸克 Cookie 接口清单（转存、下载直链有效期） | BR-2 |
 | M-4 | 限速数值（全局间隔、并发、退避上限、分片大小 4–8MB） | BR-2 / T-2.5 |
 | M-5 | 现有二级分类规则配置导出 | BR-3 | 待连盒子读取；导出后直接转成 `organize_rule` JSON 导入 |

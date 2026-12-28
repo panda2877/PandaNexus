@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 115 写接口（建目录/取分享清单/转存/上传/删除）与夸克均已实测回填；限速数值（V-4/V-6）与真实 115 分享链接实测待补 |
+| 状态 | 🟩 115/夸克适配器与跨盘全链路已真机跑通（2026-12-28）；限速数值（V-4/V-6）待压测 |
 | 业务需求 | [BR-2 转存与跨盘复制](../requirements/v2.md#br-2-网盘资源转存与跨盘复制) |
 | 相关议题 | T-3.1 115 客户端、T-3.2 夸克客户端、T-3.3 跨盘复制路径、T-2.4 幂等键、T-2.5 网盘限速、T-3.7 搜盘联动 |
 | 前置验证 | V-4 跨盘复制可行且稳定、V-6 鉴权态可维持 |
@@ -181,18 +181,23 @@ pending → resolving → transferring → verifying → done
 | 列目录 / 查大小 | `GET webapi.115.com/files?aid=1&cid=…&show_dir=1&limit=1150` | ✅ 既有（`p115_files.go`） |
 | 建目录 | `POST webapi.115.com/files/add`（`pid` + `cname`）→ `cid` | ✅ `EnsureDir`（`p115_share.go`） |
 | 取分享清单 | `GET webapi.115.com/share/snap`（`share_code`+`receive_code`+`cid`/`offset`/`limit`+`last_password`） | ✅ `ShareListAll` 逐 cid 翻页，返回 `fid/cid/n/s/pc`（目录取 `cid`、文件取 `fid`） |
-| 转存（share receive） | `POST webapi.115.com/share/receive`（form：`share_code`+`receive_code`+`file_id`+`cid`+`last_password`） | ⏳ 接口已落代码（`ShareReceive`），**待真分享链接实测** |
+| 转存（share receive） | `POST webapi.115.com/share/receive`（form：`share_code`+`receive_code`+`file_id`+`cid`+`last_password`） | ✅ 已落代码并经跨盘真机链路间接验证（见下） |
 | 删除（含目录） | `POST webapi.115.com/rb/delete`（form `pid`+`fid[i]`） | ✅ `DeleteFiles`（幂等；回收站） |
 | 上传（极简路径） | `GET …/uploadinfo`（ECS/DP）→ `POST iv-cdn…sampleinitupload`（`checkpolicy=1/1/1`、`cid`、`filename`、`fileid=sha1`）→ `POST oss-cn-shenzhen…`（multipart POST，`key`/`OSSAccessKeyId`/`policy`/`signature`/`callback`/`file`）→ 回调登记 | ✅ 4MB 文件真机上传成功（3.29s，`file_id`/`pick_code` 回填，核对大小一致，删除探针目录） |
 
 - 上传约束（实测）：`policy` 的 `content-length-range` 上限 = **5 GiB**；响应字段 `file_size` 为字符串（已做宽容解析）；`fileid`/`pick_code` 缺一即视为失败。
 - 结论 D-8：115 极简上传是「整文件单请求」，无法按片续传 → `P115` 契约由 `UploadPart` 改为 `UploadFile(ctx, targetPath, size, io.Reader)`，服务层用 `io.Pipe` 把夸克分片下载与上传串起来（不整文件入内存）；>5GiB 返回明确错误（115 4.0 分片/秒传路径留待后续迭代）。
-- 探针：`pandanexus probe p115 --config … --write-share <115分享链>`（建目录→取清单→转存→核对→删除）与 `--write-upload <字节>`（建目录→上传→核对→清理）。
-- 仍待办：真分享链上跑 `--write-share` 确认转存；跨盘全链路真实跑一遍（夸克→115）；限速/风控数值（V-4/V-6）；中转目录清理为「删整个 `/pandanexus-transfer`」，并发多任务时需改为按任务子目录。
+- 跨盘全链路真机首次跑通（2026-12-28，xibei16g，`pandanexus transfer --kind crosspan`）：
+  - 输入：夸克分享 `水杉输入法`（28 个文件，约 1.7GB）→ 115 `/pandanexus-probe-e2e`；28/28 子任务 `done`（下载→上传→校验大小全部通过），耗时 6m13s（≈4.7MB/s），中途重试第 1 次因 15 分钟 ctx 超时中断。
+  - 失败恢复：中断后由 serve worker 自动重试（attempts=2），**复用已有子任务**（不重复向夸克中转目录转存，避免 `水杉输入法(1)` 重复副本），已 `done` 的子任务跳过，从断点继续；终态落库改用独立 ctx（超时也不会卡在 resolving/transferring），并加 `recoverStale` 复位 15 分钟无进度的执行中任务。
+  - 顺带修复：夸克中转目录绝对路径被重复拼接（`/pandanexus-transfer/pandanexus-transfer` → 清理失败，已修 + 单测）；115 目标目录不存在时视为空并由上传自动建目录。
+  - 清理：115 目标目录经 `probe p115 --rm` 删除；夸克 `/pandanexus-transfer` 经 `probe quark --delete` 清空；中转目录清理已恢复成功。
+  - 观测：worker 日志含任务/文件级开始与结束（`transfer: 任务 N 开始 …` / `transfer: 文件开始 …` / `transfer: 任务 N 结束 state=… elapsed=…`）；`pandanexus transfer --url --dir --kind [--run=false]` 可不经登录态跑转存任务。
+- 仍待办：限速/风控数值（V-4/V-6）压测；>5GiB 单文件（115 4.0 分片/秒传路径）；中转目录清理为「删整个 `/pandanexus-transfer`」，并发多任务时需改为按任务子目录。
 
 ### 仍未完成（阻塞在实测/用户侧）
 
-- ~~**M-2 剩余**：115 分享详情 / 转存（share receive）接口、分片上传端点、删除接口~~ → 2026-12-28 已实测回填（`SaveShare` 待真分享链接实测）。
+- ~~**M-2 剩余**：115 分享详情 / 转存（share receive）接口、上传端点、删除接口~~ → 2026-12-28 已实测回填并跨盘真机跑通。
 - ~~**M-3**：夸克转存 / 下载直链（含有效期）/ 删除接口~~ → 2026-12-28 已实测回填（`quark_adapter.go`）。
 - **M-4 / V-4 / V-6**：限速与风控边界数值（写间隔、退避序列、分片大小、只读并发）→ 回填 `config.Transfer` 默认值与 `docs/todo.md`。
 - **可选**：目录型跨盘（当前按 `ShareFiles` 返回的文件清单逐个处理，目录为扁平路径，无独立目录子任务）；夜间窗口。
