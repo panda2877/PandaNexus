@@ -105,7 +105,7 @@
 
 - [ ] 分类规则的具体口径（重新校准，后续单独讨论）—— 代码已做成可配置规则表（`organize_rule` + `DefaultRules()` + `rules_file`），口径定了只改配置/种子
 - [ ] 现有二级分类规则配置导出（缺技术信息 3，需连盒子读取）
-- [ ] 匹配阈值与候选打分权重 —— 已成为配置项（`organize.threshold` / `organize.weights`，默认 0.5 / exact 0.55·prefix 0.35·year 0.25·lang 0.05·kind 0.05），待实测调参
+- [ ] 匹配阈值与候选打分权重 —— 已成为配置项（`organize.threshold` / `organize.weights`，默认 0.5 / exact 1.0·contains 0.7·other 0.2·year_match 0.2·year_mismatch -0.3），待实测调参
 
 ## 落地状态
 

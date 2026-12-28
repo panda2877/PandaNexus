@@ -54,7 +54,7 @@
 
 | # | 项 | 现状 | 相关 |
 |---|---|---|---|
-| I-1 | 匹配阈值与候选打分权重 | **已可配置**：`organize.threshold`（默认 0.5）、`organize.weights`（`exact_title` 0.55 / `prefix_title` 0.35 / `year` 0.25 / `language` 0.05 / `kind` 0.05），待实测调参 | BR-3 |
+| I-1 | 匹配阈值与候选打分权重 | **已可配置**：`organize.threshold`（默认 0.5）、`organize.weights`（`exact` 1.0 / `contains` 0.7 / `other` 0.2 / `year_match` 0.2 / `year_mismatch` -0.3），待实测调参 | BR-3 |
 | I-2 | 刮削并发与间隔 | 待实测后调 | BR-4 |
 | I-3 | 巡检周期与请求预算 | 框架已定（60s / 5min / 10min），数值实测后定 | BR-7 |
 | I-4 | 中枢资源预算 | 常驻 ≤300MB，实测后调 | T-5.1 |
