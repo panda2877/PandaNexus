@@ -560,11 +560,12 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 	t.State = store.TransferTransferring
 	_ = s.st.UpdateTransferTask(ctx, *t)
 
-	// 115 目标目录已有项（查重：名称 + 大小，BR-2 §5）。
+	// 115 目标目录已有项（查重：名称 + 大小，BR-2 §5）；目标目录尚不存在时视为空，
+	// 上传时会自动建目录（UploadFile → EnsureDir）。
 	existing := map[string]bool{}
 	if entries, lerr := s.readList(ctx, t.TargetDir); lerr == nil {
 		existing = existingIndex(entries)
-	} else if f := ClassifyError(0, "", lerr); f.Kind != FailNotImplemented {
+	} else if f := ClassifyError(0, "", lerr); f.Kind != FailNotImplemented && f.Kind != FailNotFound {
 		return WithAccount(lerr, "p115")
 	}
 

@@ -61,6 +61,15 @@ func runTransfer(args []string) error {
 	if !*doRun {
 		return nil
 	}
+	// 已存在且处于失败终态的任务先手动重试（与页面上的「重试」按钮等价）。
+	if !created {
+		switch task.State {
+		case store.TransferFailed, "rate_limited", "auth_invalid":
+			if rerr := svc.Retry(ctx, task.ID); rerr != nil {
+				return rerr
+			}
+		}
+	}
 	n, rerr := svc.RunOnce(ctx)
 	got, _ := st.GetTransferTask(ctx, task.ID)
 	subs, _ := st.ListTransferSubtasks(ctx, task.ID)
