@@ -74,9 +74,18 @@
 
 ### 6. 限速与风控（BR-2.7 / BR-R1）
 
-- **全局单并发 worker** 执行网盘写操作（上传/转存/删除）；只读（列目录）最多 2 并发。
-- 请求间隔随机抖动，失败指数退避（1 / 2 / 4 / 8 分钟），超上限转人工。
-- 只重试幂等操作；**风控响应（验证码 / 403 / 未知拒绝）→ 立即停该账号所有任务 + 标记 `rate_limited`，不重试**。
+> 数值来源：第三方社区（115master request-control.md、MovieClaw cloud-storage-115.md、driver115）2026-11 实测口径，**非 115 官方阈值**。
+
+- **全局单并发 worker** 执行网盘写操作（上传/转存/删除）；只读（列目录等）并发上限默认 **1**（同时在途仅 1）。
+- 请求间隔：只读业务 `min_read_gap_ms=1000`（≤1 req/s）；写操作 `min_write_gap_ms=3000`（相邻写 ≥3s）；均带 +0~50% 随机抖动。
+- 任务失败退避：1 / 2 / 4 / 8 分钟，达 `max_attempts` 转人工。
+- **写操作（转存/上传/删除）失败不自动重试**：写入结果未知，先核对远端再由人工 `Retry`（`Failure.Write=true` 标记）。
+- **风控信号**（`ClassifyError`）：HTTP 429 / 405（WAF）/ 418、业务码 590075 / 770004、“风控/频繁/稍后再试”；
+  **鉴权失效**：HTTP 401、业务码 99 / 990001 / 401 / 911（滑块/人工验证码）、响应提未登录/验证码；
+  普通 403 不直接判鉴权失效（CDN 不带 cookie 回 403 不代表登录态失效）。
+- **风控响应 → 立即停该账号所有任务**（任务落 `rate_limited`，凭据标 `rate_limited`），并在 `account_cooldown` 表持久化冷却：
+  阶梯 **60s → 5min → 15min → 30min** 升级，冷却未到期该账号所有任务跳过（不消耗 attempts），到期自动恢复 `ok`；
+  下一次成功任务清除升级档位；人工 `UnblockAccount`/重新绑定也清除。进程重启不清零。
 - 可选夜间窗口；具体数值待 V-4 / V-6 实测确定（写入验证项，不写死）。
 
 ### 7. 任务状态机
@@ -138,18 +147,18 @@ pending → resolving → transferring → verifying → done
 | 幂等键 `sha256(share_url_norm + "|" + target_dir)`、链接规范化（去 www/尾斜杠/fragment、提取码归一） | ✅ | `internal/transfer/service.go: NormalizeShareURL / IdemKey / Submit` |
 | 任务状态机（pending/resolving/transferring/verifying/done/skipped/failed/auth_invalid/rate_limited） | ✅（新增 `skipped`） | `internal/store/ext.go`、`internal/transfer/service.go: processOne` |
 | 全局单写 worker（任务级锁 + 单并发写限流 + 只读并发上限 + 任务级指数退避） | ✅ | `internal/transfer/service.go: Loop/RunOnce/doWrite/doRead/retryDue` |
-| 风控/鉴权失效行为（429/403 → 停该账号 + 标记 `rate_limited`/`auth_invalid` 不自动重试；人工 `Retry`/`UnblockAccount` 恢复） | ✅ | `internal/transfer/service.go` |
+| 风控 / 鉴权失效行为（429/405/418/590075/770004/911/990001 → 停该账号；冷却阶梯 60s→5m→15m→30m 持久化；人工 `Retry`/`UnblockAccount` 恢复） | ✅ | `internal/transfer/service.go`、`internal/transfer/adapters.go`、`internal/store/ext.go` |
 | 分享转存流程（取清单 → 目标目录查重（名称+大小，全已存在 → skipped）→ 转存 → 列目录校验） | ✅ | `internal/transfer/service.go: runShare` |
 | 跨盘复制（夸克转存 → 子任务 → 分片下载 → 分片上传 115 → 校验大小 → 清理中转目录；断点续传按 `uploaded_parts` 落库） | ✅ | `internal/transfer/service.go: runCrossPan/transferFile` |
 | HTTP 分片下载器（Range 分片、不支持 Range 视为失败） | ✅ | `internal/transfer/download.go` |
 | 115 适配器：`List`（路径逐级解析 cid）、`VerifyUpload`（目录列表比对大小） | ✅ 真实实现 | `internal/transfer/p115_adapter.go` |
 | 115 适配器：`ShareFiles` / `SaveShare` / `UploadPart` / `Delete` | ⏳ 返回 `not_implemented`（待 M-2 实测回填） | 同上 |
 | 夸克适配器：转存 / 直链 / 删除 | ✅ 真实实现（M-3 已实测回填） | `internal/transfer/quark_adapter.go` |
-| 配置项 `transfer.*`（退避/重试/写间隔/只读并发/分片/中转目录/轮询） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
+| 配置项 `transfer.*`（退避/重试/写间隔/只读间隔/只读并发/分片/中转目录/轮询） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
 | serve 常驻 worker 接线 | ✅ | `cmd/pandanexus/serve.go`、`internal/server/web.go: prepareWeb` |
 | 页面：转存任务（类型选择、尝试次数、耗时、子任务进度/原因） | ✅ | `internal/server/web.go` |
 | 页面：夸克 Cookie 绑定/解绑/状态 | ✅ | `internal/server/netdisk.go`（`POST /netdisk/quark/cookie`、`/netdisk/quark/unbind`） |
-| 单测（幂等键归一、查重 skipped、未实测降级、风控/鉴权停账号、退避重试、断点续传） | ✅ 7 项 | `internal/transfer/service_test.go` |
+| 单测（幂等键归一、查重 skipped、未实测降级、风控冷却持久化与升级、只读退避重试、写失败需人工、断点续传、风控信号分类） | ✅ 18 项 | `internal/transfer/service_test.go`、`internal/transfer/adapters_test.go` |
 | 离线能力验证（`pandanexus verify` BR-2 相关，88 项全 PASS） | ✅ | `cmd/pandanexus/verify.go` |
 
 ### M-3 实测结论（2026-12-28，夸克真机，Cookie 绑定后）

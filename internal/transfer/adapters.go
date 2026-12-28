@@ -4,6 +4,7 @@ package transfer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,6 +21,26 @@ const (
 	FailUnknown        = "unknown"
 )
 
+// RateLimitCooldown 是风控冷却阶梯（115 社区实测保守值）：60s → 5min → 15min → 30min。
+// 重复触发升级到下一档，正常成功清除档位；数值为缓存值，不是 115 官方阈值。
+var RateLimitCooldown = []time.Duration{
+	60 * time.Second,
+	5 * time.Minute,
+	15 * time.Minute,
+	30 * time.Minute,
+}
+
+// CooldownFor 返回升级到第 level 档（1-based）对应的冷却时长；超出封顶取最后一档。
+func CooldownFor(level int) time.Duration {
+	if level <= 0 {
+		level = 1
+	}
+	if level > len(RateLimitCooldown) {
+		level = len(RateLimitCooldown)
+	}
+	return RateLimitCooldown[level-1]
+}
+
 // Failure 是适配器返回的错误分类结果（原始状态码/文本落库存档，便于归因）。
 type Failure struct {
 	Kind    string
@@ -27,6 +48,9 @@ type Failure struct {
 	Status  int
 	Body    string
 	Err     error
+	// Write 为 true 表示该失败发生在「写操作」（转存/上传/删除）期间，
+	// 写入结果未知：不自动重试，需先核对远端再由人工 Retry。
+	Write bool
 }
 
 func (f *Failure) Error() string {
@@ -39,30 +63,96 @@ func (f *Failure) Error() string {
 // Unwrap 支持 errors.Is/As。
 func (f *Failure) Unwrap() error { return f.Err }
 
-// ClassifyError 把适配器返回的原始错误归一为 Failure（BR-2 §6：风控响应可识别）。
+// apiCoder 是带业务错误码的错误（netdisk.ErrP115API / ErrQuarkAPI）。
+type apiCoder interface{ ErrCode() int }
+
+// apiStatuser 是自带 HTTP 状态码的错误（netdisk.ErrQuarkAPI）。
+type apiStatuser interface{ HTTPStatus() int }
+
+func errorCode(err error) int {
+	var c apiCoder
+	if errors.As(err, &c) {
+		return c.ErrCode()
+	}
+	return 0
+}
+
+func errorStatus(err error) int {
+	var s apiStatuser
+	if errors.As(err, &s) {
+		return s.HTTPStatus()
+	}
+	return 0
+}
+
+// bodyCode 从响应体 JSON 里取 errno / code（风控信号可能只在响应体里）。
+func bodyCode(body string) int {
+	trim := strings.TrimSpace(body)
+	if !strings.HasPrefix(trim, "{") {
+		return 0
+	}
+	var env struct {
+		Errno int `json:"errno"`
+		Code  int `json:"code"`
+	}
+	if json.Unmarshal([]byte(trim), &env) != nil {
+		return 0
+	}
+	if env.Errno != 0 {
+		return env.Errno
+	}
+	return env.Code
+}
+
+// 115 / 夸克风控与鉴权信号（社区实测的保守集合，非官方阈值）：
+//   - 鉴权失效：HTTP 401、业务码 99 / 990001 / 401、911（滑块/人工验证码），或响应提到未登录/验证码；
+//   - 限流拦截：HTTP 429 / 405（WAF）/ 418、业务码 590075 / 770004，或响应提到风控/频繁/稍后再试。
+//
+// 普通 403 不直接升级为鉴权失效（CDN 不带 cookie 回 403 不代表登录态失效），除非响应体明确提示未登录。
 func ClassifyError(status int, body string, err error) *Failure {
 	var f *Failure
 	if errors.As(err, &f) {
 		return f
 	}
-	low := strings.ToLower(body)
+	if status == 0 {
+		status = errorStatus(err)
+	}
+	code := errorCode(err)
+	if code == 0 {
+		code = bodyCode(body)
+	}
+	low := strings.ToLower(body + " " + errText(err))
 	kind := FailUnknown
 	switch {
-	case status == 401 || status == 403 ||
+	case code == 99 || code == 990001 || code == 401 || code == 911 || status == 401 ||
+		strings.Contains(low, "http 401") ||
 		strings.Contains(low, "未登录") || strings.Contains(low, "请登录") ||
-		strings.Contains(low, "验证码") || strings.Contains(low, "captcha") ||
-		strings.Contains(low, "login"):
+		strings.Contains(low, "登录失效") || strings.Contains(low, "重新登录") ||
+		strings.Contains(low, "验证码") || strings.Contains(low, "人工验证") ||
+		strings.Contains(low, "captcha") || strings.Contains(low, "滑块"):
 		kind = FailAuthInvalid
-	case status == 429 || strings.Contains(low, "风控") || strings.Contains(low, "频繁") ||
+	case code == 590075 || code == 770004 || code == 429 || code == 405 || code == 418 ||
+		status == 429 || status == 405 || status == 418 ||
+		strings.Contains(low, "http 429") || strings.Contains(low, "http 405") ||
+		strings.Contains(low, "http 418") ||
+		strings.Contains(low, "风控") || strings.Contains(low, "频繁") ||
 		strings.Contains(low, "too many") || strings.Contains(low, "rate limit") ||
-		strings.Contains(low, "访问受限"):
+		strings.Contains(low, "访问受限") || strings.Contains(low, "操作过快") ||
+		strings.Contains(low, "稍后再试"):
 		kind = FailRateLimit
-	case status == 404 || status == 410:
+	case status == 404 || status == 410 || code == 50015:
 		kind = FailNotFound
 	case status == 409:
 		kind = FailConflict
 	}
 	return &Failure{Kind: kind, Status: status, Body: body, Err: err}
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // WithAccount 给失败标注归属账号（跨盘复制里区分夸克侧 / 115 侧），
@@ -76,6 +166,17 @@ func WithAccount(err error, account string) error {
 	if nf.Account == "" {
 		nf.Account = account
 	}
+	return &nf
+}
+
+// MarkWrite 标记该失败发生在写操作期间（保留分类与账号，置 Write=true）。
+func MarkWrite(err error) error {
+	if err == nil {
+		return nil
+	}
+	f := ClassifyError(0, "", err)
+	nf := *f
+	nf.Write = true
 	return &nf
 }
 

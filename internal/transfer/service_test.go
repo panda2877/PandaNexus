@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,7 +123,8 @@ func newTestCred(t *testing.T, st *store.Store) *CredStore {
 
 func newTestService(st *store.Store, cred *CredStore, p P115, q Quark, dl Downloader, tweak func(*Config)) *Service {
 	cfg := DefaultConfig()
-	cfg.MinWriteInterval = 0
+	cfg.MinWriteInterval = time.Millisecond
+	cfg.MinReadGap = time.Millisecond
 	cfg.PartSize = 4
 	if tweak != nil {
 		tweak(&cfg)
@@ -264,11 +266,12 @@ func TestRateLimitStopsAccountAndAuthInvalidRequiresRebind(t *testing.T) {
 	}
 }
 
-func TestFailureBackoffThenRetry(t *testing.T) {
+func TestReadFailureBackoffThenRetry(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 	cred := newTestCred(t, st)
-	p := &fakeP115{saveErr: errors.New("boom")}
+	// 只读阶段失败（列目录）仍按退避自动重试。
+	p := &fakeP115{listErr: errors.New("boom")}
 	svc := newTestService(st, cred, p, nil, nil, func(c *Config) {
 		c.Backoff = []time.Duration{300 * time.Millisecond}
 	})
@@ -296,6 +299,81 @@ func TestFailureBackoffThenRetry(t *testing.T) {
 	g3, _ := st.GetTransferTask(ctx, tk.ID)
 	if g3.State != store.TransferPending || g3.Attempts != 0 || g3.FailureReason != "" {
 		t.Fatalf("手动重试应复位: %+v", g3)
+	}
+}
+
+// 写操作失败（结果未知）不自动重试，需人工核对远端后 Retry。
+func TestWriteFailureRequiresManualRetry(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{saveErr: errors.New("boom")}
+	svc := newTestService(st, cred, p, nil, nil, func(c *Config) {
+		c.Backoff = []time.Duration{time.Millisecond}
+	})
+	tk, _, _ := svc.Submit(ctx, "https://115.com/s/wfail", "/d", "")
+	_, _ = svc.RunOnce(ctx)
+	g1, _ := st.GetTransferTask(ctx, tk.ID)
+	if g1.State != store.TransferFailed || g1.Attempts != svc.cfg.MaxAttempts {
+		t.Fatalf("写失败应标 failed 且不再自动重试: state=%s attempts=%d", g1.State, g1.Attempts)
+	}
+	if !strings.Contains(g1.FailureReason, "写操作结果未知") {
+		t.Fatalf("失败原因应提示核对远端: %q", g1.FailureReason)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if n, _ := svc.RunOnce(ctx); n != 0 {
+		t.Fatalf("写失败不应自动重试, processed=%d", n)
+	}
+	// 人工 Retry 后可再次执行。
+	if err := svc.Retry(ctx, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	p.saveErr = nil
+	if _, err := svc.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	g2, _ := st.GetTransferTask(ctx, tk.ID)
+	if g2.State != store.TransferDone {
+		t.Fatalf("手动重试后应完成: %s (%s)", g2.State, g2.FailureReason)
+	}
+}
+
+// 风控冷却持久化 + 阶梯升级（60s→5m→15m→30m），非重启清零。
+func TestRateLimitCooldownPersistsAndEscalates(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{saveErr: ClassifyError(429, "频率过快", nil)}
+	now := time.Now()
+	svc := newTestService(st, cred, p, nil, nil, func(c *Config) { c.Now = func() time.Time { return now } })
+	t1, _, _ := svc.Submit(ctx, "https://115.com/s/cd1", "/d", "")
+	_, _ = svc.RunOnce(ctx)
+	g1, _ := st.GetTransferTask(ctx, t1.ID)
+	if g1.State != store.TransferRateLimited {
+		t.Fatalf("应落 rate_limited: %s", g1.State)
+	}
+	lvl, until, err := st.GetAccountCooldown(ctx, "p115")
+	if err != nil || lvl != 1 || until.Sub(now) < 59*time.Second {
+		t.Fatalf("首档冷却应 ~60s: level=%d until=%v err=%v", lvl, until, err)
+	}
+	// 冷却未到期（模拟重启：新建 service，状态从库读）→ 仍阻塞，不消耗 attempts。
+	svc2 := newTestService(st, cred, p, nil, nil, func(c *Config) { c.Now = func() time.Time { return now.Add(30 * time.Second) } })
+	t2, _, _ := svc2.Submit(ctx, "https://115.com/s/cd2", "/d", "")
+	if n, _ := svc2.RunOnce(ctx); n != 0 {
+		t.Fatalf("冷却未到期应跳过, processed=%d", n)
+	}
+	g2, _ := st.GetTransferTask(ctx, t2.ID)
+	if g2.Attempts != 0 {
+		t.Fatalf("冷却期间不应消耗 attempts: %d", g2.Attempts)
+	}
+	// 冷却到期后自动恢复 ok，且再次风控升级到第二档（5m）。
+	svc3 := newTestService(st, cred, p, nil, nil, func(c *Config) { c.Now = func() time.Time { return now.Add(61 * time.Second) } })
+	if _, err := svc3.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lvl2, until2, _ := st.GetAccountCooldown(ctx, "p115")
+	if lvl2 != 2 || until2.Sub(now.Add(61*time.Second)) < 4*time.Minute {
+		t.Fatalf("二次风控应升到 5m 档: level=%d until=%v", lvl2, until2)
 	}
 }
 

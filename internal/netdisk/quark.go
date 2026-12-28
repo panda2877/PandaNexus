@@ -47,6 +47,12 @@ func (e *ErrQuarkAPI) Error() string {
 	return fmt.Sprintf("netdisk: 夸克接口失败 code=%d status=%d msg=%q", e.Code, e.Status, e.Message)
 }
 
+// ErrCode 实现 transfer.apiCoder（业务错误码，供错误分类用）。
+func (e *ErrQuarkAPI) ErrCode() int { return e.Code }
+
+// HTTPStatus 实现 transfer.apiStatuser（HTTP 状态码，供错误分类用）。
+func (e *ErrQuarkAPI) HTTPStatus() int { return e.Status }
+
 // Quark 是夸克网盘客户端（cookie 由调用方传入）。
 type Quark struct {
 	UA        string

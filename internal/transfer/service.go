@@ -17,12 +17,13 @@ import (
 	"pandanexus/internal/store"
 )
 
-// Config 是转存服务的可调参数（BR-2 §6：数值待 M-4 / V-4 / V-6 实测确定）。
+// Config 是转存服务的可调参数（BR-2 §6：115 风控保守值，非官方阈值）。
 type Config struct {
 	Backoff          []time.Duration // 失败退避序列，默认 1/2/4/8 分钟
 	MaxAttempts      int             // 最大尝试次数，默认 4
-	MinWriteInterval time.Duration   // 写操作最小间隔（单并发 + 随机抖动），默认 200ms
-	ReadConcurrency  int             // 只读并发上限（列目录等），默认 2
+	MinWriteInterval time.Duration   // 写操作最小间隔（单并发 + 随机抖动），默认 3s（相邻写 ≥3s）
+	MinReadGap       time.Duration   // 只读业务请求最小间隔，默认 1s（≤1 req/s）
+	ReadConcurrency  int             // 只读并发上限（列目录等），默认 1（同时在途仅 1）
 	PartSize         int             // 分片大小，默认 4MB（建议 4–8MB）
 	QuarkTempDir     string          // 夸克中转目录，默认 /pandanexus-transfer
 	PollInterval     time.Duration   // 常驻 worker 轮询间隔，默认 30s
@@ -34,8 +35,9 @@ func DefaultConfig() Config {
 	return Config{
 		Backoff:          []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute},
 		MaxAttempts:      4,
-		MinWriteInterval: 200 * time.Millisecond,
-		ReadConcurrency:  2,
+		MinWriteInterval: 3 * time.Second,
+		MinReadGap:       time.Second,
+		ReadConcurrency:  1,
 		PartSize:         4 << 20,
 		QuarkTempDir:     "/pandanexus-transfer",
 		PollInterval:     30 * time.Second,
@@ -50,6 +52,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.MaxAttempts <= 0 {
 		c.MaxAttempts = d.MaxAttempts
+	}
+	if c.MinWriteInterval <= 0 {
+		c.MinWriteInterval = d.MinWriteInterval
+	}
+	if c.MinReadGap <= 0 {
+		c.MinReadGap = d.MinReadGap
 	}
 	if c.ReadConcurrency <= 0 {
 		c.ReadConcurrency = d.ReadConcurrency
@@ -79,6 +87,7 @@ type Service struct {
 
 	taskMu  sync.Mutex         // 全局单 worker：同一时刻只处理一个任务（BR-2 §6）
 	write   *ratelimit.Limiter // 网盘写操作：单并发 + 间隔抖动 + 失败退避
+	read    *ratelimit.Limiter // 网盘只读业务请求：单并发 + 最小间隔（≤1 req/s）
 	readSem chan struct{}      // 只读并发上限（BR-2 §6）
 }
 
@@ -98,6 +107,12 @@ func NewService(st *store.Store, p115 P115, quark Quark, dl Downloader, cred *Cr
 			Jitter:      0.5,
 			BackoffBase: gapBase,
 			BackoffMax:  gapBase * 4,
+		}),
+		read: ratelimit.New(ratelimit.Config{
+			MinGap:      cfg.MinReadGap,
+			Jitter:      0.5,
+			BackoffBase: cfg.MinReadGap,
+			BackoffMax:  cfg.MinReadGap * 4,
 		}),
 		readSem: make(chan struct{}, cfg.ReadConcurrency),
 	}
@@ -241,7 +256,10 @@ func accountsFor(kind string) []string {
 	return []string{"p115"}
 }
 
-// accountBlocked 检查任务涉及的账号是否处于 auth_invalid / rate_limited（BR-2 §1 / §6）。
+// accountBlocked 检查任务涉及的账号是否处于 auth_invalid / 风控冷却中（BR-2 §1 / §6）。
+//
+// 冷却状态持久化在 account_cooldown（进程重启不清零）：风控后按 60s→5m→15m→30m 阶梯升级，
+// 冷却未到期前该账号所有任务跳过；到期后自动恢复为 ok，下一次成功任务清除升级档位。
 func (s *Service) accountBlocked(ctx context.Context, kind string) bool {
 	if s.cred == nil {
 		return false
@@ -251,8 +269,17 @@ func (s *Service) accountBlocked(ctx context.Context, kind string) bool {
 		if err != nil {
 			continue // 未绑定 → 交给适配器报 auth_invalid
 		}
-		if st == "auth_invalid" || st == "rate_limited" {
+		if st == storeCredAuthInvalid {
 			return true
+		}
+		if _, until, err := s.st.GetAccountCooldown(ctx, name); err == nil && !until.IsZero() {
+			if s.cfg.Now().Before(until) {
+				return true
+			}
+			if st == "rate_limited" {
+				// 冷却已到期：自动恢复到 ok，允许下一轮任务（不手动解封）。
+				_ = s.cred.SetStatus(ctx, name, "ok")
+			}
 		}
 	}
 	return false
@@ -299,6 +326,7 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 			t.State = store.TransferDone
 			t.FailureReason = ""
 		}
+		s.clearCooldown(ctx, accountsFor(t.Kind))
 	} else {
 		f := ClassifyError(0, "", runErr)
 		account := f.Account
@@ -316,8 +344,8 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 			s.markCredential(ctx, account, storeCredAuthInvalid)
 		case FailRateLimit:
 			t.State = store.TransferRateLimited
-			t.FailureReason = "触发风控，已停该账号任务"
-			s.markCredential(ctx, account, "rate_limited")
+			t.FailureReason = "触发风控，已停该账号（冷却阶梯 60s/5m/15m/30m）"
+			s.markRateLimited(ctx, account, f)
 		case FailNotFound:
 			t.State = store.TransferFailed
 			t.FailureReason = "资源不存在或已删除"
@@ -329,7 +357,13 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 			t.FailureReason = "适配器接口待实测"
 		default:
 			t.State = store.TransferFailed
-			t.FailureReason = "转存失败，可重试"
+			if f.Write {
+				// 写操作（转存/上传/删除）失败：结果未知，不自动重试，先核对远端再人工 Retry。
+				t.Attempts = s.cfg.MaxAttempts
+				t.FailureReason = "写操作结果未知，请先核对远端后手动重试"
+			} else {
+				t.FailureReason = "转存失败，可重试"
+			}
 		}
 	}
 	t.ElapsedMS = s.cfg.Now().Sub(start).Milliseconds()
@@ -344,12 +378,44 @@ func (s *Service) markCredential(ctx context.Context, name, status string) {
 	}
 }
 
-// doWrite 执行一次网盘写操作：全局单并发 + 间隔抖动 + 失败退避（BR-2 §6）。
-func (s *Service) doWrite(ctx context.Context, fn func() error) error {
-	return s.write.Do(ctx, fn)
+// markRateLimited 标记凭据 rate_limited 并升级持久化冷却档位（60s→5m→15m→30m）。
+func (s *Service) markRateLimited(ctx context.Context, account string, f *Failure) {
+	level, _, _ := s.st.GetAccountCooldown(ctx, account)
+	next := level + 1
+	if next > len(RateLimitCooldown) {
+		next = len(RateLimitCooldown)
+	}
+	until := s.cfg.Now().Add(CooldownFor(next))
+	_ = s.st.SetAccountCooldown(ctx, account, next, until)
+	s.markCredential(ctx, account, "rate_limited")
+	log.Printf("transfer: 账号 %s 触发风控（%s），冷却 %s（第 %d 档，至 %s）",
+		account, f.Error(), CooldownFor(next), next, until.Format(time.RFC3339))
 }
 
-// doRead 执行一次网盘只读操作：并发上限 ReadConcurrency（默认 2，BR-2 §6）。
+// clearCooldown 在任务成功（冷却已到期后正常完成）时清零升级档位，避免长期惩罚。
+func (s *Service) clearCooldown(ctx context.Context, accounts []string) {
+	for _, name := range accounts {
+		level, until, err := s.st.GetAccountCooldown(ctx, name)
+		if err != nil || level == 0 {
+			continue
+		}
+		if until.IsZero() || !s.cfg.Now().Before(until) {
+			_ = s.st.ClearAccountCooldown(ctx, name)
+		}
+	}
+}
+
+// doWrite 执行一次网盘写操作：全局单并发 + 间隔抖动 + 失败退避（BR-2 §6）。
+// 返回的失败会被标记 Write=true（写操作结果未知，不自动重试）。
+func (s *Service) doWrite(ctx context.Context, fn func() error) error {
+	err := s.write.Do(ctx, fn)
+	if err != nil {
+		return MarkWrite(err)
+	}
+	return nil
+}
+
+// doRead 执行一次网盘只读操作：并发上限 ReadConcurrency（默认 1）+ 最小间隔（默认 1s，≤1 req/s）。
 func (s *Service) doRead(ctx context.Context, fn func() error) error {
 	select {
 	case s.readSem <- struct{}{}:
@@ -357,7 +423,7 @@ func (s *Service) doRead(ctx context.Context, fn func() error) error {
 		return ctx.Err()
 	}
 	defer func() { <-s.readSem }()
-	return fn()
+	return s.read.Do(ctx, fn)
 }
 
 func (s *Service) readList(ctx context.Context, dir string) ([]ShareFile, error) {
@@ -652,8 +718,9 @@ func (s *Service) Retry(ctx context.Context, taskID int64) error {
 	return s.st.UpdateTransferTask(ctx, t)
 }
 
-// UnblockAccount 在用户重新授权/确认恢复后，把凭据状态复位为 ok（BR-2 §1 / §6 人工恢复）。
+// UnblockAccount 在用户重新授权/确认恢复后，把凭据状态复位为 ok 并清除冷却（BR-2 §1 / §6 人工恢复）。
 func (s *Service) UnblockAccount(ctx context.Context, account string) error {
+	_ = s.st.ClearAccountCooldown(ctx, account)
 	if s.cred == nil {
 		return nil
 	}

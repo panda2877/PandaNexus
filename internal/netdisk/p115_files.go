@@ -23,6 +23,9 @@ func (e *ErrP115API) Error() string {
 	return fmt.Sprintf("netdisk: 115 接口失败 code=%d msg=%q", e.Code, e.Msg)
 }
 
+// ErrCode 实现 transfer.apiCoder（业务错误码，供错误分类用）。
+func (e *ErrP115API) ErrCode() int { return e.Code }
+
 // Entry 是 115 目录中的一项（文件或目录）。
 type Entry struct {
 	ID       string

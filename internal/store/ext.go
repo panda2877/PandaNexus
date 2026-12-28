@@ -529,6 +529,45 @@ func (s *Store) SetCredentialStatus(ctx context.Context, name, status string) er
 	return err
 }
 
+// ---------- 账号级风控冷却（BR-2 §6） ----------
+
+// GetAccountCooldown 读取账号风控冷却状态（level=0/零值 until 表示无冷却记录）。
+func (s *Store) GetAccountCooldown(ctx context.Context, name string) (level int, until time.Time, err error) {
+	var untilStr string
+	err = s.db.QueryRowContext(ctx, `SELECT level, until_at FROM account_cooldown WHERE name = ?`, name).
+		Scan(&level, &untilStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, time.Time{}, nil
+	}
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	if untilStr != "" {
+		until, _ = time.Parse(time.RFC3339Nano, untilStr)
+	}
+	return level, until, nil
+}
+
+// SetAccountCooldown 写入/更新账号风控冷却（持久化，重启不清零）。
+func (s *Store) SetAccountCooldown(ctx context.Context, name string, level int, until time.Time) error {
+	now := nowRFC()
+	u := ""
+	if !until.IsZero() {
+		u = until.UTC().Format(time.RFC3339Nano)
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO account_cooldown (name, level, until_at, updated_at) VALUES (?, ?, ?, ?)
+ON CONFLICT(name) DO UPDATE SET level=excluded.level, until_at=excluded.until_at, updated_at=excluded.updated_at`,
+		name, level, u, now)
+	return err
+}
+
+// ClearAccountCooldown 清零账号风控升级档位（连续正常之后调用）。
+func (s *Store) ClearAccountCooldown(ctx context.Context, name string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM account_cooldown WHERE name = ?`, name)
+	return err
+}
+
 // DeleteCredential 解绑：删除该网盘的凭据记录。
 func (s *Store) DeleteCredential(ctx context.Context, name string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM credential WHERE name = ?`, name)

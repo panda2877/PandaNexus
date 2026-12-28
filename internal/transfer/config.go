@@ -23,6 +23,9 @@ func FromConfig(c config.Transfer) Config {
 	if c.MinWriteGapMS > 0 {
 		cfg.MinWriteInterval = time.Duration(c.MinWriteGapMS) * time.Millisecond
 	}
+	if c.MinReadGapMS > 0 {
+		cfg.MinReadGap = time.Duration(c.MinReadGapMS) * time.Millisecond
+	}
 	if c.ReadConcurrency > 0 {
 		cfg.ReadConcurrency = c.ReadConcurrency
 	}

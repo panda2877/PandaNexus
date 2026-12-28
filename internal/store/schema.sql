@@ -82,6 +82,19 @@ CREATE TABLE IF NOT EXISTS organize_task (
 CREATE INDEX IF NOT EXISTS idx_organize_task_src ON organize_task(src_path);
 CREATE INDEX IF NOT EXISTS idx_organize_task_media_item ON organize_task(media_item_id);
 
+-- BR-3 §6 分类规则表（条件 → 目标二级目录，可配置；seq 为匹配顺序）。
+CREATE TABLE IF NOT EXISTS organize_rule (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq         INTEGER NOT NULL DEFAULT 0,
+    name        TEXT    NOT NULL DEFAULT '',
+    when_json   TEXT    NOT NULL DEFAULT '{}',
+    target      TEXT    NOT NULL,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT    NOT NULL,
+    updated_at  TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_organize_rule_seq ON organize_rule(seq, id);
+
 CREATE TABLE IF NOT EXISTS unmatched_item (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     media_item_id INTEGER NOT NULL DEFAULT 0,
@@ -89,6 +102,8 @@ CREATE TABLE IF NOT EXISTS unmatched_item (
     file_name     TEXT    NOT NULL DEFAULT '',
     parsed_json   TEXT    NOT NULL DEFAULT '',
     reason        TEXT    NOT NULL DEFAULT '',
+    state         TEXT    NOT NULL DEFAULT 'open', -- open | resolved
+    resolved_at   TEXT    NOT NULL DEFAULT '',
     created_at    TEXT    NOT NULL
 );
 
@@ -222,6 +237,15 @@ CREATE TABLE IF NOT EXISTS credential (
     updated_at      TEXT    NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_credential_name ON credential(name);
+
+-- 账号级风控冷却（BR-2 §6 / 115 风控实测约束）：level 为升级档位（1→60s 2→5m 3→15m 4→30m），
+-- until_at 为可再次发起请求的时间（RFC3339Nano UTC）。持久化，进程重启不清零。
+CREATE TABLE IF NOT EXISTS account_cooldown (
+    name       TEXT    NOT NULL PRIMARY KEY,
+    level      INTEGER NOT NULL DEFAULT 0,
+    until_at   TEXT    NOT NULL DEFAULT '',
+    updated_at TEXT    NOT NULL DEFAULT ''
+);
 
 CREATE TABLE IF NOT EXISTS transfer_task (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
