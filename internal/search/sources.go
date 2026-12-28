@@ -45,8 +45,8 @@ func buildSources(specs []SourceSpec, client *http.Client) []Source {
 			Tags:     spec.Tags,
 			Enabled:  spec.Enabled,
 		}
-		if kind == "tg-channel" {
-			meta.Kind = "tg-channel"
+		if kind == "tg-channel" || kind == "animegarden" {
+			meta.Kind = kind
 		}
 
 		var src Source
@@ -84,6 +84,8 @@ func buildSources(specs []SourceSpec, client *http.Client) []Source {
 			src = newRSSSource(meta, client, spec, rssKindConfig{keywordParam: "q"})
 		case "tg-channel":
 			src = newTGChannelSource(meta, client, spec)
+		case "animegarden":
+			src = newAnimeGardenSource(meta, client, spec)
 		case "site":
 			src = newHTMLSource(meta, client, spec, "")
 		case "bt4g":
