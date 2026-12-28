@@ -713,7 +713,7 @@ func (s *Server) prepareWeb() {
 		if s.p115 != nil {
 			p115Adapter = transfer.NewP115Adapter(s.p115, s.cred)
 		}
-		quark := transfer.NewQuarkStub(s.cred)
+		quark := transfer.NewQuarkAdapter(s.cred, s.cfg.Transfer.QuarkTempDir)
 		s.transfer = transfer.NewService(s.st, p115Adapter, quark, transfer.NewHTTPDownloader(http.DefaultClient), s.cred, transfer.FromConfig(s.cfg.Transfer))
 	}
 	if s.agg == nil {

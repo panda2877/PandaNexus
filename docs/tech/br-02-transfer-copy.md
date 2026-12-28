@@ -118,7 +118,7 @@ pending → resolving → transferring → verifying → done
 ## 未决问题
 
 - [ ] 115 Cookie 接口清单实测（转存接口、分片上传端点、目录列表返回结构）
-- [ ] 夸克 Cookie 接口清单实测（转存、下载直链有效期）
+- [x] 夸克 Cookie 接口清单实测（转存、下载直链有效期）—— 2026-12-28 完成，结论见下方「M-3 实测结论」
 - [ ] 限速数值（全局间隔、并发、退避上限）→ V-4 / V-6 实测后填
 - [ ] 分片大小实测（建议 4–8 MB 起步）
 
@@ -144,7 +144,7 @@ pending → resolving → transferring → verifying → done
 | HTTP 分片下载器（Range 分片、不支持 Range 视为失败） | ✅ | `internal/transfer/download.go` |
 | 115 适配器：`List`（路径逐级解析 cid）、`VerifyUpload`（目录列表比对大小） | ✅ 真实实现 | `internal/transfer/p115_adapter.go` |
 | 115 适配器：`ShareFiles` / `SaveShare` / `UploadPart` / `Delete` | ⏳ 返回 `not_implemented`（待 M-2 实测回填） | 同上 |
-| 夸克适配器：转存 / 直链 / 删除 | ⏳ 桩实现（待 M-3 实测回填） | `internal/transfer/quark_stub.go` |
+| 夸克适配器：转存 / 直链 / 删除 | ✅ 真实实现（M-3 已实测回填） | `internal/transfer/quark_adapter.go` |
 | 配置项 `transfer.*`（退避/重试/写间隔/只读并发/分片/中转目录/轮询） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
 | serve 常驻 worker 接线 | ✅ | `cmd/pandanexus/serve.go`、`internal/server/web.go: prepareWeb` |
 | 页面：转存任务（类型选择、尝试次数、耗时、子任务进度/原因） | ✅ | `internal/server/web.go` |
@@ -152,9 +152,24 @@ pending → resolving → transferring → verifying → done
 | 单测（幂等键归一、查重 skipped、未实测降级、风控/鉴权停账号、退避重试、断点续传） | ✅ 7 项 | `internal/transfer/service_test.go` |
 | 离线能力验证（`pandanexus verify` BR-2 相关，88 项全 PASS） | ✅ | `cmd/pandanexus/verify.go` |
 
+### M-3 实测结论（2026-12-28，夸克真机，Cookie 绑定后）
+
+| 接口 | 端点 / 形态 | 实测结果 |
+|---|---|---|
+| 分享令牌 | `POST /share/sharepage/token` `{pwd_id, passcode}` → `stoken` | ✅ 返回 44 字符 stoken |
+| 分享详情 | `GET /share/sharepage/detail`（`drive-h` 域，`pwd_id+stoken+pdir_fid`） | ✅ 返回 `fid`/`share_fid_token`/`file_name`/`size`/`dir`；可递归翻子目录（目录分享根层 1 个目录 → 展开 28 个文件） |
+| 转存 | `POST /share/sharepage/save`（`fids`+`fids_token`）→ 异步 `task_id` | ✅ 轮询 `status=2` 完成；根层项整体转存即保留目录结构 |
+| 取直链 | `POST /file/download`（`fids`） | ✅ 返回 `dl-pc-sz.drive.quark.cn` 直链（约 6 小时有效）；**必须带 PC 客户端 UA**（否则 23018） |
+| 下载 | 直链 + `Range` | ⚠️ **CDN 必须带 Cookie**（同一 URL 带 Cookie → `206` + 正确 `Content-Range`；不带 Cookie → `412 Precondition Failed`，Tengine 262B 错页）。故 `Downloader` 增加 headers 参数，`Quark.DownloadURL` 返回 `DownloadLink{URL, Headers}` |
+| 删除 | `POST /file/delete` `{action_type:2, filelist:[fid], exclude_fids:[]}` → 异步 `task_id` | ✅ 轮询 `status=2`；已实测删除整个中转目录 |
+
+- 适配器级端到端：`probe quark --share <url> --e2e` 跑通「转存 → 展开 28 文件 → 取链 → 带 Cookie 下载 1024 字节（`MZP` 头，PE 文件）→ 清理中转目录」。
+- 影响：夸克 CDN 强制 Cookie，若服务端网络被夸克判为异常出口仍可能 412（IP/ASN 级封锁已有公开案例），届时需换出口或降级。
+- 仍待办：`UploadPart` 分片上传 115 侧（M-2）未实测，跨盘全链路尚未打通；中转目录清理为「删整个 `/pandanexus-transfer`」，当前全局单写 worker 串行执行，暂安全（并发多任务时会互删，需改为按任务子目录）。
+
 ### 仍未完成（阻塞在实测/用户侧）
 
 - **M-2 剩余**：115 分享详情 / 转存（share receive）接口、分片上传端点、删除接口 → 回填 `p115_adapter.go` 的 4 个方法。
-- **M-3**：夸克转存 / 下载直链（含有效期）/ 删除接口 → 回填 `quark_stub.go`。
+- ~~**M-3**：夸克转存 / 下载直链（含有效期）/ 删除接口~~ → 2026-12-28 已实测回填（`quark_adapter.go`）。
 - **M-4 / V-4 / V-6**：限速与风控边界数值（写间隔、退避序列、分片大小、只读并发）→ 回填 `config.Transfer` 默认值与 `docs/todo.md`。
 - **可选**：目录型跨盘（当前按 `ShareFiles` 返回的文件清单逐个处理，目录为扁平路径，无独立目录子任务）；夜间窗口。

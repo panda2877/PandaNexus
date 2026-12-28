@@ -81,8 +81,12 @@ func (q *fakeQuark) SaveShare(_ context.Context, _, _ string) ([]ShareFile, erro
 	}
 	return q.files, nil
 }
-func (q *fakeQuark) DownloadURL(_ context.Context, p string) (string, error) {
-	return "https://quark.invalid/" + p, nil
+func (q *fakeQuark) DownloadURL(_ context.Context, p string) (DownloadLink, error) {
+	u := q.download
+	if u == "" {
+		u = "https://quark.invalid/" + p
+	}
+	return DownloadLink{URL: u, Headers: map[string]string{"Cookie": "c_test", "User-Agent": "quark-test-ua"}}, nil
 }
 func (q *fakeQuark) Delete(_ context.Context, dir string) error {
 	q.deleted = append(q.deleted, dir)
@@ -127,7 +131,7 @@ func newTestService(st *store.Store, cred *CredStore, p P115, q Quark, dl Downlo
 }
 
 func sliceDownloader(data []byte) Downloader {
-	return func(_ context.Context, _ string, off, length int64) ([]byte, error) {
+	return func(_ context.Context, _ string, _ map[string]string, off, length int64) ([]byte, error) {
 		if off >= int64(len(data)) {
 			return nil, nil
 		}
@@ -349,4 +353,53 @@ func (f *flakyP115) UploadPart(ctx context.Context, targetPath string, part, tot
 		return errors.New("part upload failed")
 	}
 	return f.P115.UploadPart(ctx, targetPath, part, totalParts, data)
+}
+
+// TestCrossPanForwardsDownloadHeaders 确认夸克直链所需的 Cookie/UA 会透传给下载器
+// （夸克 CDN 不带 Cookie 一律 412 Precondition Failed，实测 2026-12-28）。
+func TestCrossPanForwardsDownloadHeaders(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{}
+	q := &fakeQuark{files: []ShareFile{{Path: "a/b.txt", Size: 10}}, download: "https://dl-pc-sz.drive.quark.cn/x"}
+	var gotHeader map[string]string
+	dl := func(_ context.Context, _ string, headers map[string]string, off, length int64) ([]byte, error) {
+		gotHeader = headers
+		data := []byte("0123456789")
+		if off >= int64(len(data)) {
+			return nil, nil
+		}
+		end := off + length
+		if length <= 0 || end > int64(len(data)) {
+			end = int64(len(data))
+		}
+		return data[off:end], nil
+	}
+	svc := newTestService(st, cred, p, q, dl, nil)
+	tk, _, _ := svc.Submit(ctx, "https://pan.quark.cn/s/q2", "/待整理", "crosspan")
+	_, _ = svc.RunOnce(ctx)
+	subs, _ := st.ListTransferSubtasks(ctx, tk.ID)
+	if len(subs) != 1 || subs[0].State != "done" {
+		t.Fatalf("应完成: %+v", subs)
+	}
+	if gotHeader["Cookie"] == "" || gotHeader["User-Agent"] == "" {
+		t.Fatalf("下载器必须收到 Cookie 与 UA，实际: %v", gotHeader)
+	}
+}
+
+// TestQuarkAdapterAbsPath 校验「相对中转目录路径 → 夸克绝对路径」的拼接。
+func TestQuarkAdapterAbsPath(t *testing.T) {
+	a := &QuarkAdapter{TempDir: "/pandanexus-transfer"}
+	cases := map[string]string{
+		"":           "/pandanexus-transfer",
+		"a/b.txt":    "/pandanexus-transfer/a/b.txt",
+		"/a/b.txt":   "/pandanexus-transfer/a/b.txt",
+		"电影/片 1.mkv": "/pandanexus-transfer/电影/片 1.mkv",
+	}
+	for in, want := range cases {
+		if got := a.abs(in); got != want {
+			t.Errorf("abs(%q)=%q want %q", in, got, want)
+		}
+	}
 }

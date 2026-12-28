@@ -141,8 +141,8 @@ func (q *vQuark) SaveShare(_ context.Context, _ string, _ string) ([]transfer.Sh
 	}
 	return q.files, nil
 }
-func (q *vQuark) DownloadURL(_ context.Context, path string) (string, error) {
-	return "https://quark.example.invalid/dl/" + path, nil
+func (q *vQuark) DownloadURL(_ context.Context, path string) (transfer.DownloadLink, error) {
+	return transfer.DownloadLink{URL: "https://quark.example.invalid/dl/" + path, Headers: map[string]string{"Cookie": "c_verify"}}, nil
 }
 func (q *vQuark) Delete(_ context.Context, dir string) error {
 	q.deleted = append(q.deleted, dir)
@@ -333,7 +333,7 @@ func verifyBR2(ctx context.Context, st *store.Store, v *verifier) {
 	cfg := transfer.DefaultConfig()
 	cfg.MinWriteInterval = 0
 	cfg.PartSize = 4
-	svc := transfer.NewService(st, p115, quark, func(_ context.Context, _ string, off, length int64) ([]byte, error) {
+	svc := transfer.NewService(st, p115, quark, func(_ context.Context, _ string, _ map[string]string, off, length int64) ([]byte, error) {
 		data := []byte("0123456789")
 		if off >= int64(len(data)) {
 			return nil, nil

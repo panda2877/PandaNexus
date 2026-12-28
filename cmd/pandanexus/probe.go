@@ -20,7 +20,7 @@ import (
 func runProbe(args []string) error {
 	if len(args) == 0 {
 		probeUsage()
-		return errors.New("probe: 缺少子命令 url|strm|emby|serve|p115")
+		return errors.New("probe: 缺少子命令 url|strm|emby|serve|p115|quark")
 	}
 	switch args[0] {
 	case "url":
@@ -33,6 +33,8 @@ func runProbe(args []string) error {
 		return probeServe(args[1:])
 	case "p115":
 		return runProbeP115(args[1:])
+	case "quark":
+		return runProbeQuark(args[1:])
 	default:
 		probeUsage()
 		return fmt.Errorf("probe: 未知子命令 %q", args[0])

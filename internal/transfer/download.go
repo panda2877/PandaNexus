@@ -17,10 +17,13 @@ func NewHTTPDownloader(client *http.Client) Downloader {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return func(ctx context.Context, rawURL string, off, length int64) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	return func(ctx context.Context, rawURL string, headers map[string]string, off, length int64) ([]byte, error) {
+		req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodGet, rawURL, nil)
 		if err != nil {
 			return nil, fmt.Errorf("download: 构造请求: %w", err)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
 		}
 		if off > 0 || length > 0 {
 			if length > 0 {

@@ -585,7 +585,7 @@ func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, 
 		if size > 0 && lo+length > size {
 			length = size - lo
 		}
-		data, derr := s.dl(ctx, link, lo, length)
+		data, derr := s.dl(ctx, link.URL, link.Headers, lo, length)
 		if derr != nil {
 			return WithAccount(derr, "quark")
 		}

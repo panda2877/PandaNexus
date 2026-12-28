@@ -102,10 +102,17 @@ type P115 interface {
 	Delete(ctx context.Context, path string) error
 }
 
+// DownloadLink 是下载直链及其所需请求头（夸克 CDN 强制 Cookie + PC 客户端 UA，否则 412）。
+type DownloadLink struct {
+	URL     string
+	Headers map[string]string
+}
+
 // Quark 是夸克客户端适配器契约（BR-2 §2，夸克只做中转）。
+// DownloadURL 的 path 是「相对中转目录」的路径（与 SaveShare 返回的 ShareFile.Path 一致）。
 type Quark interface {
 	SaveShare(ctx context.Context, shareURL, dir string) ([]ShareFile, error)
-	DownloadURL(ctx context.Context, path string) (string, error)
+	DownloadURL(ctx context.Context, path string) (DownloadLink, error)
 	Delete(ctx context.Context, path string) error
 }
 
@@ -113,7 +120,7 @@ type Quark interface {
 //
 // off 为起始偏移，length 为本次最多取多少字节（<=0 表示取到文件尾）。
 // 返回实际取到的字节；短于 length 表示已到文件尾。
-type Downloader func(ctx context.Context, rawURL string, off, length int64) ([]byte, error)
+type Downloader func(ctx context.Context, rawURL string, headers map[string]string, off, length int64) ([]byte, error)
 
 // Quota 是容量查询的可选能力（BR-9）；适配器未实现时返回 FailNotImplemented。
 type Quota interface {
