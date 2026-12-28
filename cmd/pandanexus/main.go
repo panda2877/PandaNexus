@@ -37,6 +37,8 @@ func run(args []string) error {
 		return runStore(args[1:])
 	case "demo":
 		return runDemo(args[1:])
+	case "transfer":
+		return runTransfer(args[1:])
 	case "probe":
 		return runProbe(args[1:])
 	case "library":
