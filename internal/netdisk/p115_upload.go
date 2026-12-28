@@ -182,13 +182,7 @@ func parseUploadResult(body []byte, cid string, size int64) (*UploadResult, erro
 		State   bool            `json:"state"`
 		Message string          `json:"message"`
 		Code    json.RawMessage `json:"code"`
-		Data    struct {
-			FileID   string `json:"file_id"`
-			PickCode string `json:"pick_code"`
-			SHA1     string `json:"sha1"`
-			Size     int64  `json:"file_size"`
-			CID      string `json:"cid"`
-		} `json:"data"`
+		Data    map[string]any  `json:"data"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
 		return nil, fmt.Errorf("netdisk: 115 上传回调响应解析失败: %w (%s)", err, truncate(string(body), 200))
@@ -197,16 +191,51 @@ func parseUploadResult(body []byte, cid string, size int64) (*UploadResult, erro
 		return nil, fmt.Errorf("netdisk: 115 上传登记失败: %s (%s)", env.Message, truncate(string(body), 300))
 	}
 	d := env.Data
-	if d.FileID == "" || d.PickCode == "" {
+	fileID := anyString(d["file_id"])
+	pickCode := anyString(d["pick_code"])
+	if fileID == "" || pickCode == "" {
 		return nil, fmt.Errorf("netdisk: 115 上传登记结果缺少 file_id/pick_code: %s", truncate(string(body), 300))
 	}
-	if d.Size != 0 && d.Size != size {
-		return nil, fmt.Errorf("netdisk: 115 上传登记大小不一致: got %d want %d", d.Size, size)
+	gotSize := anyInt64(d["file_size"])
+	if gotSize != 0 && gotSize != size {
+		return nil, fmt.Errorf("netdisk: 115 上传登记大小不一致: got %d want %d", gotSize, size)
 	}
-	if d.CID != "" && d.CID != cid {
-		return nil, fmt.Errorf("netdisk: 115 上传登记目录不一致: got %s want %s", d.CID, cid)
+	gotCID := anyString(d["cid"])
+	if gotCID != "" && gotCID != cid {
+		return nil, fmt.Errorf("netdisk: 115 上传登记目录不一致: got %s want %s", gotCID, cid)
 	}
-	return &UploadResult{FileID: d.FileID, PickCode: d.PickCode, SHA1: d.SHA1, Size: size, Raw: string(body)}, nil
+	return &UploadResult{FileID: fileID, PickCode: pickCode, SHA1: anyString(d["sha1"]), Size: size, Raw: string(body)}, nil
+}
+
+// anyString 宽容地把 JSON 值转为字符串（115 部分字段会返回数字串）。
+func anyString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case float64:
+		return fmt.Sprintf("%.0f", x)
+	case json.Number:
+		return x.String()
+	case bool:
+		return fmt.Sprintf("%t", x)
+	}
+	return ""
+}
+
+// anyInt64 宽容地把 JSON 值转为 int64。
+func anyInt64(v any) int64 {
+	switch x := v.(type) {
+	case float64:
+		return int64(x)
+	case json.Number:
+		n, _ := x.Int64()
+		return n
+	case string:
+		var n int64
+		_, _ = fmt.Sscanf(x, "%d", &n)
+		return n
+	}
+	return 0
 }
 
 // cookieValue 从 Cookie 头字符串里取指定 name 的值（0 值返回空串）。
