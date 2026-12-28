@@ -228,7 +228,8 @@ func (a *P115Adapter) UploadFile(ctx context.Context, targetPath string, size in
 		return &Failure{Kind: FailUnknown, Account: "p115", Err: fmt.Errorf("netdisk: 文件 %d 字节超过 115 单请求上传上限 5GiB", size)}
 	}
 	dir, base := path.Dir("/"+clean), path.Base(clean)
-	cid, err := a.resolveCID(ctx, cookie, dir)
+	// 目标目录不存在时自动创建（幂等；建目录写在 doWrite 限速内）。
+	cid, err := a.cli.EnsureDir(ctx, cookie, dir)
 	if err != nil {
 		return p115Err(err)
 	}
