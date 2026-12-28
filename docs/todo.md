@@ -110,7 +110,7 @@
 
 - ✅ B-3.1 已用 curl 模拟客户端（`Infuse/7.6`）：`/play/<pickcode>` → 302 → CDN 206（不代理）；同 UA 二次命中 → `.strm` 回写直链；见到第二个 UA → `multi_ua=1` 且 `.strm` 复位为换链地址
 - ✅ B-3.2 docker 装 Emby 4.10.3 接 media root，扫出条目；接 `/emby` 反代，配 `emby.base_url`（**实测修正**：Emby 对 http `.strm` 是代理不是 302，且其 HttpClient 不带 UA → 由中枢 `/emby` 入口层拦截 static 拉流发 302 到 `/play/<pickcode>`，带转码参数的交回 Emby）
-- B-3.3 客户端（SenPlayer 等）实看起播、拖动
+- ✅ B-3.3 客户端（SenPlayer）实看起播：入口 `http://103.39.66.167:60725/emby` → Emby 账号 `panda` → 「扬名立万 (2021)」播放成功；DB 证据 `player_ua=SenPlayer/6.4.3`、`player_ua_hits` 8→18、`last_check_at=2026-12-28T07:29:56Z`（播放期间仍有请求）
 - ✅ B-3.4 已确认：播放载荷不经过中枢（中枢只发 302；停中枢后已回写的直链 `.strm` 仍可 206）
 - 验收：客户端起播成功、拖动可 seek、服务器侧无大流量
 - 遗留：接入地址目前是硬编码公网 `http://103.39.66.167:60725/emby`；局域网客户端若走内网 IP，302 仍会指向公网（后续可改为按请求 Host 派生 `play_base_url`）
@@ -121,12 +121,14 @@
 - ✅ B-4.2 115 文件不存在（errno 50015）→ 映射 404 → resource_deleted → 状态「失效」、`.strm` 不删
 - ✅ B-4.3 中枢停机（`systemctl stop pandanexus`）时已回写的直链 `.strm` 直接 curl → 206（不经中枢）
 - ✅ B-4.4 入口层拆成独立常驻网关（`pandanexus gateway`，0.0.0.0:8080；中枢改 127.0.0.1:8081，`pandanexus-gateway.service` 独立 systemd unit）→ 中枢停机后 `/emby` 反代 200、拉流拦截 302、`/play` 换链 302 全正常（`/healthz` 502），NAT 入口同样生效
+- ✅ B-4.5 BR-R4 真客户端验证（2026-12-28）：SenPlayer 播放中 `systemctl stop pandanexus`（07:30:25Z 停，至 07:33:43Z 起回）→ 播放/拖动全程正常；期间网关 `active`、`/healthz`=502、`/emby/System/Info/Public`=200、`/play/<pickcode>` 仍 302 到 115 CDN；客户端未再找中枢（hits 19 为手测 curl 所致）
 - ✅ 验收记录已写入 `docs/tech/br-05-library-playback.md` §13
 - 遗留：降级/失效为终态（P3+ 自动恢复）；已接入周期调度（`patrol.Loop`：到期 Renew + 样本抽检，见 B-5.1）；`Refresh` 仍靠手动/API
 
 ### 步骤 5 — 风控与观测
 
 - ✅ B-5.1 取链/探测频率遵守 BR-R1（单并发、抖动退避）：`internal/ratelimit`（单并发 + min_gap±jitter + 指数退避）接入 `linkprovider.P115Provider` 与 `internal/patrol`；探针结果落库进报告页（`probe_record` / `strm_link.check_result` / `report` 摘要含 `details`）；真机 `patrol-20261228T065717` 验证通过，`serve` 内置 `patrol.Loop`（默认 600s/轮、每轮 2 条）
+  - 运维注意：CLI 手动跑 `patrol`/`library` 必须用 `sudo -u pandanexus`（否则会把 `/opt/pandanexus/data/{raw,derived}/` 下当天文件写成 root 属主，导致服务侧巡逻轮报 permission denied）
 
 ### 步骤 6 — 回填文档
 
