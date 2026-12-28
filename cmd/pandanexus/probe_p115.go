@@ -30,11 +30,13 @@ func runProbeP115(args []string) error {
 	android := fs.Bool("android", false, "走 115 Android 接口取链（对比 UA 绑定）")
 	web := fs.Bool("web", false, "走 115 网页版接口取链（≤200MB）")
 	uaFlag := fs.String("ua", "", "覆盖取链 UA（验证 UA 绑定方向）")
+	writeShare := fs.String("write-share", "", "写接口实测：先把该分享转存到探针目录（随后校验并清理）")
+	writeUpload := fs.Int64("write-upload", 0, "写接口实测：上传指定字节数的随机测试文件（如 4194304），随后校验并清理")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if !*doList && *pick == "" {
-		return errors.New("probe p115: 至少给 --ls 或 --pickcode")
+	if !*doList && *pick == "" && *writeShare == "" && *writeUpload <= 0 {
+		return errors.New("probe p115: 至少给 --ls / --pickcode / --write-share / --write-upload 之一")
 	}
 
 	cfg, err := config.Load(*cfgPath)
@@ -111,6 +113,11 @@ func runProbeP115(args []string) error {
 			res := probe.ProbeURL(ctx, info.URL, opts)
 			out, _ := json.MarshalIndent(res, "", "  ")
 			fmt.Println(string(out))
+		}
+	}
+	if *writeShare != "" || *writeUpload > 0 {
+		if err := runProbeP115Write(ctx, p, cookie, *writeShare, *writeUpload); err != nil {
+			return err
 		}
 	}
 	_ = os.Stdout

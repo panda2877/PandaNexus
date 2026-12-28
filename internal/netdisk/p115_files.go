@@ -42,6 +42,14 @@ var (
 	p115ProBase = "https://proapi.115.com"
 )
 
+// webBase 返回 webapi base（WebBase 覆盖，测试用）。
+func (p *P115) webBase() string {
+	if p.WebBase != "" {
+		return p.WebBase
+	}
+	return p115WebBase
+}
+
 // ListDir 列出 115 指定目录（cid 为空视为根目录 0）。
 func (p *P115) ListDir(ctx context.Context, cookie, cid string) ([]Entry, error) {
 	if cid == "" {
@@ -53,7 +61,7 @@ func (p *P115) ListDir(ctx context.Context, cookie, cid string) ([]Entry, error)
 		"snap": {"0"}, "natsort": {"0"}, "record_open_time": {"1"},
 		"format": {"json"}, "fc_mix": {"0"},
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", p115WebBase+"/files?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", p.webBase()+"/files?"+q.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +353,7 @@ func (p *P115) DownloadURLAndroid(ctx context.Context, cookie, pickcode, ua stri
 // 该接口限制 ≤200MB；存在意义：验证返回的直链是否带 UA 绑定（f 参数）。
 func (p *P115) DownloadURLWeb(ctx context.Context, cookie, pickcode string) (*DownloadInfo, error) {
 	q := url.Values{"pickcode": {pickcode}, "dl": {"0"}}
-	req, err := http.NewRequestWithContext(ctx, "GET", p115WebBase+"/files/download?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", p.webBase()+"/files/download?"+q.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}

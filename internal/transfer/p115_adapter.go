@@ -94,14 +94,117 @@ func (a *P115Adapter) List(ctx context.Context, dir string) ([]ShareFile, error)
 	return out, nil
 }
 
-// ShareFiles 取分享详情清单（M-2 待实测：115 分享接口尚未接入）。
-func (a *P115Adapter) ShareFiles(ctx context.Context, shareURL string) ([]ShareFile, error) {
-	return nil, NotImplemented("115 分享详情接口（ShareFiles）")
+// p115Err 把 netdisk 的错误归一为 Failure（含归属账号 + 鉴权/风控分类）。
+func p115Err(err error) error {
+	if err == nil {
+		return nil
+	}
+	var f *Failure
+	if errors.As(err, &f) {
+		return f
+	}
+	nf := ClassifyError(0, "", err)
+	out := *nf
+	out.Account = "p115"
+	return &out
 }
 
-// SaveShare 转存分享到目标目录（M-2 待实测）。
+// maxShareDepth 限制分享目录递归深度，避免异常目录树（环/超深）把任务拖死。
+const maxShareDepth = 16
+
+// ShareFiles 取分享详情清单（M-2）：递归展开目录，Path 为相对路径（保结构）。
+func (a *P115Adapter) ShareFiles(ctx context.Context, shareURL string) ([]ShareFile, error) {
+	cookie, err := a.cookie(ctx)
+	if err != nil {
+		return nil, err
+	}
+	link, err := netdisk.ParseP115Share(shareURL)
+	if err != nil {
+		return nil, &Failure{Kind: FailNotFound, Account: "p115", Err: err}
+	}
+	root, err := a.cli.ShareListAll(ctx, cookie, link, "0")
+	if err != nil {
+		return nil, p115Err(err)
+	}
+	var out []ShareFile
+	seen := map[string]bool{}
+	var walk func(cid, prefix string, depth int) error
+	walk = func(cid, prefix string, depth int) error {
+		if depth > maxShareDepth || seen[cid] {
+			return nil
+		}
+		seen[cid] = true
+		entries, err := a.cli.ShareListAll(ctx, cookie, link, cid)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			name := strings.TrimSpace(e.Name)
+			if name == "" {
+				continue
+			}
+			rel := name
+			if prefix != "" {
+				rel = path.Join(prefix, name)
+			}
+			if e.IsDir {
+				if err := walk(e.ID, rel, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			out = append(out, ShareFile{Path: rel, Size: e.Size})
+		}
+		return nil
+	}
+	for _, e := range root {
+		name := strings.TrimSpace(e.Name)
+		if name == "" {
+			continue
+		}
+		if e.IsDir {
+			if err := walk(e.ID, name, 1); err != nil {
+				return nil, p115Err(err)
+			}
+			continue
+		}
+		out = append(out, ShareFile{Path: name, Size: e.Size})
+	}
+	return out, nil
+}
+
+// SaveShare 把分享内容整体转存到 targetDir（M-2 写操作）。
+// 115 的转存接口只接受「分享内单个 id」：这里对分享根层每一项逐个调 share/receive
+// （目录项传自身 cid，115 会连目录结构一起转存）。
 func (a *P115Adapter) SaveShare(ctx context.Context, shareURL, targetDir string) error {
-	return NotImplemented("115 分享转存接口（SaveShare）")
+	cookie, err := a.cookie(ctx)
+	if err != nil {
+		return err
+	}
+	link, err := netdisk.ParseP115Share(shareURL)
+	if err != nil {
+		return &Failure{Kind: FailNotFound, Account: "p115", Err: err}
+	}
+	targetCID, err := a.resolveCID(ctx, cookie, targetDir)
+	if err != nil {
+		return p115Err(err)
+	}
+	root, err := a.cli.ShareListAll(ctx, cookie, link, "0")
+	if err != nil {
+		return p115Err(err)
+	}
+	if len(root) == 0 {
+		return &Failure{Kind: FailNotFound, Account: "p115", Err: errors.New("115 分享为空")}
+	}
+	for _, e := range root {
+		if strings.TrimSpace(e.ID) == "" {
+			continue
+		}
+		if err := a.cli.ShareReceive(ctx, cookie, link, e.ID, targetCID); err != nil {
+			return p115Err(err)
+		}
+	}
+	return nil
 }
 
 // UploadPart 分片上传（M-3 待实测）。
@@ -136,7 +239,39 @@ func (a *P115Adapter) VerifyUpload(ctx context.Context, targetPath string, size 
 	return false, nil
 }
 
-// Delete 删除目标文件（M-3 待实测）。
+// Delete 把 115 里的路径（文件或目录）移入回收站（M-2 写操作）；不存在视为成功（幂等）。
 func (a *P115Adapter) Delete(ctx context.Context, p string) error {
-	return NotImplemented("115 删除接口（Delete）")
+	cookie, err := a.cookie(ctx)
+	if err != nil {
+		return err
+	}
+	clean := strings.Trim(path.Clean("/"+strings.TrimSpace(p)), "/")
+	if clean == "" || clean == "." {
+		return errors.New("netdisk: 拒绝删除 115 根目录")
+	}
+	dir, base := path.Dir("/"+clean), path.Base(clean)
+	parentCID, err := a.resolveCID(ctx, cookie, dir)
+	if err != nil {
+		if f := ClassifyError(0, "", err); f.Kind == FailNotFound {
+			return nil
+		}
+		return p115Err(err)
+	}
+	entries, err := a.cli.ListDir(ctx, cookie, parentCID)
+	if err != nil {
+		return p115Err(err)
+	}
+	var ids []string
+	for _, e := range entries {
+		if e.Name == base {
+			ids = append(ids, e.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := a.cli.DeleteFiles(ctx, cookie, parentCID, ids); err != nil {
+		return p115Err(err)
+	}
+	return nil
 }
