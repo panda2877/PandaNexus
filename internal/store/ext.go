@@ -325,14 +325,16 @@ func (s *Store) ListCredentials(ctx context.Context) ([]Credential, error) {
 }
 
 const (
-	TransferPending       = "pending"
-	TransferResolving     = "resolving"
-	TransferTransferring  = "transferring"
-	TransferVerifying     = "verifying"
-	TransferDone          = "done"
-	TransferFailed        = "failed"
-	TransferAuthInvalid   = "auth_invalid"
-	TransferRateLimited   = "rate_limited"
+	TransferPending      = "pending"
+	TransferResolving    = "resolving"
+	TransferTransferring = "transferring"
+	TransferVerifying    = "verifying"
+	TransferDone         = "done"
+	TransferFailed       = "failed"
+	TransferAuthInvalid  = "auth_invalid"
+	TransferRateLimited  = "rate_limited"
+	// TransferSkipped 表示目标已存在、按 BR-2 §3/§5 直接跳过（transfer 流程收敛时使用）。
+	TransferSkipped = "skipped"
 )
 
 type TransferTask struct {
