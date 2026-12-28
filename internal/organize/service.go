@@ -48,16 +48,16 @@ const UnmatchedDir = "未识别"
 
 // Candidate 是 TMDB（或假数据）匹配候选。
 type Candidate struct {
-	TMDBID        int64
-	Kind          string
-	Title         string
-	OriginalTitle string
-	Year          int
-	Language      string
-	Country       string
-	Genres        []string
-	Overview      string
-	Score         float64 // 外部相关度（可选）
+	TMDBID        int64    `json:"tmdb_id"`
+	Kind          string   `json:"kind"`
+	Title         string   `json:"title"`
+	OriginalTitle string   `json:"original_title,omitempty"`
+	Year          int      `json:"year"`
+	Language      string   `json:"language,omitempty"`
+	Country       string   `json:"country,omitempty"`
+	Genres        []string `json:"genres,omitempty"`
+	Overview      string   `json:"overview,omitempty"`
+	Score         float64  `json:"score"` // 外部相关度（可选）
 }
 
 // Searcher 是匹配检索接口：真实实现走 BR-4 的 TMDB 搜索，本地测试用假实现。
