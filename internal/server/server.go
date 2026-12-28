@@ -15,6 +15,7 @@ import (
 	"pandanexus/internal/library"
 	"pandanexus/internal/netdisk"
 	"pandanexus/internal/onboard"
+	"pandanexus/internal/organize"
 	"pandanexus/internal/report"
 	"pandanexus/internal/search"
 	"pandanexus/internal/store"
@@ -35,6 +36,8 @@ type Server struct {
 	transfer *transfer.Service
 	agg      *search.Aggregator
 	onboard  onboard.Info
+	// BR-3 整理与分类（见 organize.go prepareOrganize）。
+	organize *organize.Service
 
 	// 网盘绑定（BR-2/BR-5）：凭据存储 + 115 扫码客户端 + 待确认二维码。
 	cred *transfer.CredStore
@@ -59,6 +62,7 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 		mux: http.NewServeMux(),
 	}
 	s.prepareWeb()
+	s.prepareOrganize()
 
 	// 公开（不需会话）：探活、登录/设置/退出、Emby 协议路径（Emby 自认证，BR-10.3）。
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -105,6 +109,9 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("GET /onboard", s.withAuth(s.handleOnboardPage))
 	s.mux.HandleFunc("GET /reports", s.withAuth(s.handleReportsPage))
 	s.mux.HandleFunc("GET /reports/export", s.withAuth(s.handleReportExport))
+
+	// BR-3 整理与分类：REST API + SSR 页面。
+	s.registerOrganizeRoutes()
 
 	// 网盘绑定（BR-2 §2 / BR-5）：115 扫码登录。
 	s.mux.HandleFunc("GET /netdisk", s.withAuth(s.handleNetdiskPage))

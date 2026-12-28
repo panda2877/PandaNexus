@@ -73,6 +73,7 @@ const layoutHead = `<!doctype html>
     <a href="/sources" class="{{if eq .Nav "sources"}}cur{{end}}">来源状态</a>
     <a href="/history" class="{{if eq .Nav "history"}}cur{{end}}">历史</a>
     <a href="/transfers" class="{{if eq .Nav "transfers"}}cur{{end}}">转存</a>
+    <a href="/organize" class="{{if eq .Nav "organize"}}cur{{end}}">整理</a>
     <a href="/health" class="{{if eq .Nav "health"}}cur{{end}}">健康</a>
     <a href="/onboard" class="{{if eq .Nav "onboard"}}cur{{end}}">客户端接入</a>
     <a href="/reports" class="{{if eq .Nav "reports"}}cur{{end}}">报告</a>
