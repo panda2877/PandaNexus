@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -136,10 +137,11 @@ func runProbeP115Write(ctx context.Context, p *netdisk.P115, cookie, shareURL st
 			return fmt.Errorf("5) 生成测试数据失败: %w", err)
 		}
 		t0 = time.Now()
-		if err := p.UploadFile(ctx, cookie, cid, "probe-upload.bin", data); err != nil {
+		res, err := p.UploadFile(ctx, cookie, cid, "probe-upload.bin", bytes.NewReader(data), int64(len(data)))
+		if err != nil {
 			return fmt.Errorf("5) 上传测试文件失败: %w", err)
 		}
-		step(fmt.Sprintf("5) 上传 %d 字节 → %s/probe-upload.bin", uploadBytes, probeDir), t0)
+		step(fmt.Sprintf("5) 上传 %d 字节 → %s/probe-upload.bin（file_id=%s pick_code=%s）", uploadBytes, probeDir, res.FileID, res.PickCode), t0)
 		// 6) 核对
 		t0 = time.Now()
 		got, err := p.ListDir(ctx, cookie, cid)
