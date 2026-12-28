@@ -64,6 +64,12 @@ func runServe(args []string) error {
 			log.Printf("serve: 未绑定 115 凭据，巡检不启动")
 		}
 	}
+	// BR-2 转存 worker：全局单写串行 + 限速/风控（状态全落库，重启从库恢复）。
+	if ts := srv.Transfer(); ts != nil {
+		go ts.Loop(ctx)
+		log.Printf("serve: 转存 worker 已启动（轮询 %ds，写间隔 %dms，分片 %dMB）",
+			cfg.Transfer.PollIntervalSec, cfg.Transfer.MinWriteGapMS, cfg.Transfer.PartSizeMB)
+	}
 	listen := cfg.Server.Addr
 	if *addr != "" {
 		listen = *addr

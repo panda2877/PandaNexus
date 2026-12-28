@@ -23,12 +23,13 @@ type pendingQR struct {
 // ---------- 页面 ----------
 
 type netdiskView struct {
-	P115Bound  bool
-	P115Status string
-	P115User   string
-	P115Since  string
-	QuarkBound bool
-	Err        string
+	P115Bound   bool
+	P115Status  string
+	P115User    string
+	P115Since   string
+	QuarkBound  bool
+	QuarkStatus string
+	Err         string
 }
 
 func (s *Server) handleNetdiskPage(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +57,7 @@ func (s *Server) netdiskView(r *http.Request) netdiskView {
 			}
 		case "quark":
 			v.QuarkBound = true
+			v.QuarkStatus = c.Status
 		}
 	}
 	return v
@@ -174,6 +176,34 @@ func (s *Server) handleP115Unbind(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/netdisk", http.StatusSeeOther)
 }
 
+// POST /netdisk/quark/cookie — 绑定夸克 Cookie（BR-2 §2：夸克只做中转）。
+func (s *Server) handleQuarkCookieBind(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	cookie := strings.TrimSpace(r.FormValue("cookie"))
+	if s.cred == nil || s.st == nil {
+		http.Error(w, "凭据存储不可用", http.StatusServiceUnavailable)
+		return
+	}
+	if cookie == "" {
+		http.Redirect(w, r, "/netdisk", http.StatusSeeOther)
+		return
+	}
+	if err := s.cred.SetCookie(r.Context(), "quark", cookie); err != nil {
+		http.Error(w, "保存失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_ = s.cred.SetStatus(r.Context(), "quark", "ok")
+	http.Redirect(w, r, "/netdisk", http.StatusSeeOther)
+}
+
+// POST /netdisk/quark/unbind — 解绑夸克。
+func (s *Server) handleQuarkUnbind(w http.ResponseWriter, r *http.Request) {
+	if s.st != nil {
+		_ = s.st.DeleteCredential(r.Context(), "quark")
+	}
+	http.Redirect(w, r, "/netdisk", http.StatusSeeOther)
+}
+
 // POST /netdisk/p115/check — 用 check/sso 验活（JSON）。
 func (s *Server) handleP115Check(w http.ResponseWriter, r *http.Request) {
 	if s.cred == nil {
@@ -240,7 +270,16 @@ func init() {
 
 <div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">夸克网盘</h3>
-  {{if .QuarkBound}}<p><span class="ok">已绑定</span></p>{{else}}<p>状态：<span class="warn">未接入</span> <span class="sub">（夸克接口清单待实测 M-3）</span></p>{{end}}
+  {{if .QuarkBound}}
+    <p>状态：{{if eq .QuarkStatus "ok"}}<span class="ok">已绑定</span>{{else if eq .QuarkStatus "auth_invalid"}}<span class="bad">凭据已失效，请重新绑定 Cookie</span>{{else if eq .QuarkStatus "rate_limited"}}<span class="warn">被风控限流</span>{{else}}<span class="warn">{{.QuarkStatus}}</span>{{end}}</p>
+    <form class="inline" method="post" action="/netdisk/quark/unbind" onsubmit="return confirm('确认解绑夸克？')"><button>解绑</button></form>
+  {{else}}
+    <p>状态：<span class="warn">未绑定</span> <span class="sub">（夸克只做中转；转存/直链/删除接口待实测回填 M-3）</span></p>
+  {{end}}
+  <form method="post" action="/netdisk/quark/cookie" style="margin-top:10px">
+    <p class="sub">粘贴夸克 Cookie（仅加密保存在本机，不落日志/报告）</p>
+    <p><input type="text" name="cookie" placeholder="__pus=...; __puus=..." style="width:80%" required> <button>保存</button></p>
+  </form>
 </div>
 
 <script>

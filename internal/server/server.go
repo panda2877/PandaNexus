@@ -112,6 +112,9 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("GET /netdisk/p115/qr/status", s.withAuth(s.handleP115QRStatus))
 	s.mux.HandleFunc("POST /netdisk/p115/unbind", s.withAuth(s.handleP115Unbind))
 	s.mux.HandleFunc("POST /netdisk/p115/check", s.withAuth(s.handleP115Check))
+	// 夸克绑定（BR-2 §2：夸克只做中转）。
+	s.mux.HandleFunc("POST /netdisk/quark/cookie", s.withAuth(s.handleQuarkCookieBind))
+	s.mux.HandleFunc("POST /netdisk/quark/unbind", s.withAuth(s.handleQuarkUnbind))
 	return s
 }
 
@@ -123,6 +126,9 @@ func (s *Server) Library() *library.Service { return s.library }
 
 // Report 返回报告服务（巡检轮次落库用）。
 func (s *Server) Report() *report.Service { return s.report }
+
+// Transfer 返回转存服务（BR-2 常驻 worker 用）。
+func (s *Server) Transfer() *transfer.Service { return s.transfer }
 
 // Run 启动 HTTP 服务并优雅关闭。
 func (s *Server) Run(ctx context.Context, addr string) error {

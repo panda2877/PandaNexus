@@ -435,6 +435,18 @@ type transferTaskView struct {
 	ShareURL      string
 	TargetDir     string
 	FailureReason string
+	Attempts      int
+	ElapsedMS     int64
+	Subtasks      []transferSubtaskView
+}
+
+type transferSubtaskView struct {
+	FilePath      string
+	Size          int64
+	State         string
+	UploadedParts int
+	TotalParts    int
+	Reason        string
 }
 
 func (s *Server) handleTransfersPage(w http.ResponseWriter, r *http.Request) {
@@ -442,10 +454,20 @@ func (s *Server) handleTransfersPage(w http.ResponseWriter, r *http.Request) {
 	if s.st != nil {
 		if tasks, err := s.st.ListTransferTasks(r.Context(), 100); err == nil {
 			for _, t := range tasks {
-				v.Tasks = append(v.Tasks, transferTaskView{
+				tv := transferTaskView{
 					ID: t.ID, Kind: t.Kind, State: t.State, ShareURL: t.ShareURL,
 					TargetDir: t.TargetDir, FailureReason: t.FailureReason,
-				})
+					Attempts: t.Attempts, ElapsedMS: t.ElapsedMS,
+				}
+				if subs, serr := s.st.ListTransferSubtasks(r.Context(), t.ID); serr == nil {
+					for _, sub := range subs {
+						tv.Subtasks = append(tv.Subtasks, transferSubtaskView{
+							FilePath: sub.FilePath, Size: sub.Size, State: sub.State,
+							UploadedParts: sub.UploadedParts, TotalParts: sub.TotalParts, Reason: sub.Reason,
+						})
+					}
+				}
+				v.Tasks = append(v.Tasks, tv)
 			}
 		}
 	}
@@ -687,7 +709,12 @@ func (s *Server) prepareWeb() {
 		s.qrPending = map[string]pendingQR{}
 	}
 	if s.transfer == nil {
-		s.transfer = transfer.NewService(s.st, nil, nil, nil, nil, transfer.DefaultConfig())
+		var p115Adapter transfer.P115
+		if s.p115 != nil {
+			p115Adapter = transfer.NewP115Adapter(s.p115, s.cred)
+		}
+		quark := transfer.NewQuarkStub(s.cred)
+		s.transfer = transfer.NewService(s.st, p115Adapter, quark, transfer.NewHTTPDownloader(http.DefaultClient), s.cred, transfer.FromConfig(s.cfg.Transfer))
 	}
 	if s.agg == nil {
 		// BR-1：从配置的来源清单构建可插拔来源表（BuildSources 合并前为契约桩）。
