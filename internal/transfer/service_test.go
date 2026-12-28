@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -43,9 +44,13 @@ func (p *fakeP115) SaveShare(_ context.Context, shareURL, targetDir string) erro
 	p.saved = append(p.saved, shareURL+"→"+targetDir)
 	return nil
 }
-func (p *fakeP115) UploadPart(_ context.Context, targetPath string, part, _ int, data []byte) error {
+func (p *fakeP115) UploadFile(_ context.Context, targetPath string, _ int64, r io.Reader) error {
 	if p.uploadErr != nil {
 		return p.uploadErr
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
 	}
 	if p.files == nil {
 		p.files = map[string][]byte{}
@@ -377,40 +382,45 @@ func TestRateLimitCooldownPersistsAndEscalates(t *testing.T) {
 	}
 }
 
-func TestCrossPanResumeAfterPartFailure(t *testing.T) {
+func TestCrossPanRetryAfterDownloadFailure(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 	cred := newTestCred(t, st)
 	p := &fakeP115{}
 	q := &fakeQuark{files: []ShareFile{{Path: "电影/片.mkv", Size: 10}}}
-	svc := newTestService(st, cred, p, q, sliceDownloader([]byte("0123456789")), nil)
-
+	base := sliceDownloader([]byte("0123456789"))
+	failOnce := true
+	flakyDL := func(c context.Context, u string, h map[string]string, off, length int64) ([]byte, error) {
+		if failOnce && off >= 4 {
+			failOnce = false
+			return nil, errors.New("download part failed")
+		}
+		return base(c, u, h, off, length)
+	}
+	svc := newTestService(st, cred, p, q, flakyDL, nil)
 	tk, _, _ := svc.Submit(ctx, "https://pan.quark.cn/s/q1", "/待整理", "crosspan")
-	// 用自定义适配器模拟第 2 片失败（第 1 片已成功并落库）。
-	flaky := &flakyP115{P115: p, failPart: 2}
-	svc = newTestService(st, cred, flaky, q, sliceDownloader([]byte("0123456789")), nil)
 	_, _ = svc.RunOnce(ctx)
 	subs, _ := st.ListTransferSubtasks(ctx, tk.ID)
 	if len(subs) != 1 || subs[0].State != "failed" || subs[0].UploadedParts != 1 {
-		t.Fatalf("第 2 片失败应保留进度 1/3: %+v", subs)
+		t.Fatalf("第 2 片下载失败应保留进度 1/3: %+v", subs)
 	}
 	if len(q.deleted) != 0 {
 		t.Fatalf("失败批次不应清理中转目录: %v", q.deleted)
 	}
-	// 恢复后重试：从第 2 片续传（不重传第 1 片），完成后清理。
-	flaky.failPart = 0
+	if len(p.files) != 0 {
+		t.Fatalf("下载失败不应上传任何内容: %v", p.files)
+	}
+	// 恢复后重试：整文件重传（115 极简路径不支持按片续传）。
 	if err := svc.Retry(ctx, tk.ID); err != nil {
 		t.Fatal(err)
 	}
-	// 重新读取子任务状态，仅第 2、3 片应被上传。
-	before := p.uploads
 	_, _ = svc.RunOnce(ctx)
 	subs2, _ := st.ListTransferSubtasks(ctx, tk.ID)
 	if len(subs2) != 1 || subs2[0].State != "done" {
-		t.Fatalf("续传后应 done: %+v", subs2)
+		t.Fatalf("重试后应 done: %+v", subs2)
 	}
-	if got := p.uploads - before; got != 2 {
-		t.Fatalf("续传应只传剩余 2 片, 实际 %d", got)
+	if got := p.uploads; got != 1 {
+		t.Fatalf("重试应整文件上传 1 次, 实际 %d", got)
 	}
 	if len(p.files["/待整理/电影/片.mkv"]) != 10 {
 		t.Fatalf("目标文件内容不完整: %d", len(p.files["/待整理/电影/片.mkv"]))
@@ -418,19 +428,6 @@ func TestCrossPanResumeAfterPartFailure(t *testing.T) {
 	if len(q.deleted) != 1 {
 		t.Fatalf("批次完成应清理中转目录: %v", q.deleted)
 	}
-}
-
-// flakyP115 在指定分片号上返回错误，用于验证断点续传。
-type flakyP115 struct {
-	P115
-	failPart int
-}
-
-func (f *flakyP115) UploadPart(ctx context.Context, targetPath string, part, totalParts int, data []byte) error {
-	if f.failPart > 0 && part == f.failPart {
-		return errors.New("part upload failed")
-	}
-	return f.P115.UploadPart(ctx, targetPath, part, totalParts, data)
 }
 
 // TestCrossPanForwardsDownloadHeaders 确认夸克直链所需的 Cookie/UA 会透传给下载器

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 )
@@ -198,7 +199,8 @@ type P115 interface {
 	// ShareFiles 取分享详情（文件清单，BR-2 §3）；未实测时返回 FailNotImplemented（降级跳过查重）。
 	ShareFiles(ctx context.Context, shareURL string) ([]ShareFile, error)
 	SaveShare(ctx context.Context, shareURL, targetDir string) error
-	UploadPart(ctx context.Context, targetPath string, part, totalParts int, data []byte) error
+	// UploadFile 把完整文件内容上传到 targetPath（115 为整文件单请求，≤5GiB，不支持按片续传）。
+	UploadFile(ctx context.Context, targetPath string, size int64, r io.Reader) error
 	VerifyUpload(ctx context.Context, targetPath string, size int64) (bool, error)
 	Delete(ctx context.Context, path string) error
 }

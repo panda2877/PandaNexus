@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/url"
 	"path"
@@ -648,7 +649,10 @@ func joinTarget(targetDir, rel string) string {
 	return path.Join(targetDir, rel)
 }
 
-// transferFile 把一个夸克文件按分片下载并上传 115（BR-2 §4，断点续传）。
+// transferFile 把一个夸克文件先按片下载、同时整文件上传到 115（BR-2 §4）。
+//
+// 115 的极简上传路径（sampleinitupload + OSS 单请求，≤5GiB）要求一次提交完整内容，
+// 所以这里用管道把下载分片和上传串起来（不整文件入内存）；下载片数落库作为进度。
 func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, targetDir string) error {
 	targetPath := joinTarget(targetDir, sub.FilePath)
 	link, err := s.quark.DownloadURL(ctx, sub.FilePath)
@@ -660,10 +664,13 @@ func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, 
 	}
 
 	size := sub.Size
-	totalParts := sub.TotalParts
-	if size > 0 && (totalParts <= 0 || size == 0) {
-		totalParts = int((size + int64(s.cfg.PartSize) - 1) / int64(s.cfg.PartSize))
+	if size <= 0 {
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("文件大小未知，无法走 115 整文件上传: %s", sub.FilePath)}
 	}
+	if size > maxSimpleUploadSize {
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("文件 %d 字节超过 115 单请求上传上限 5GiB: %s", size, sub.FilePath)}
+	}
+	totalParts := int((size + int64(s.cfg.PartSize) - 1) / int64(s.cfg.PartSize))
 	if totalParts <= 0 {
 		totalParts = 1
 	}
@@ -671,60 +678,69 @@ func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, 
 		sub.TotalParts = totalParts
 	}
 
-	for part := sub.UploadedParts; part < totalParts; {
-		lo := int64(part) * int64(s.cfg.PartSize)
-		length := int64(s.cfg.PartSize)
-		if size > 0 && lo+length > size {
-			length = size - lo
-		}
-		data, derr := s.dl(ctx, link.URL, link.Headers, lo, length)
-		if derr != nil {
-			return WithAccount(derr, "quark")
-		}
-		if len(data) == 0 {
-			if size == 0 {
-				// 大小未知：读空即已到文件尾，分片数以已传为准。
-				totalParts = part
-				sub.TotalParts = totalParts
-				break
+	pr, pw := io.Pipe()
+	dlErr := make(chan error, 1)
+	go func() {
+		var derr error
+		defer func() {
+			if derr != nil {
+				pw.CloseWithError(derr)
+			} else {
+				pw.Close()
 			}
-			return fmt.Errorf("download: 分片 %d 返回空数据", part+1)
+			dlErr <- derr
+		}()
+		for part := 0; part < totalParts; part++ {
+			lo := int64(part) * int64(s.cfg.PartSize)
+			length := int64(s.cfg.PartSize)
+			if lo+length > size {
+				length = size - lo
+			}
+			data, e := s.dl(ctx, link.URL, link.Headers, lo, length)
+			if e != nil {
+				derr = WithAccount(e, "quark")
+				return
+			}
+			if len(data) == 0 {
+				derr = fmt.Errorf("download: 分片 %d 返回空数据", part+1)
+				return
+			}
+			// 下载进度落库（BR-2 §4）：失败重试时可用于判断已下载量。
+			sub.UploadedParts = part + 1
+			if _, e := s.st.UpsertTransferSubtask(ctx, *sub); e != nil {
+				derr = e
+				return
+			}
+			if _, e := pw.Write(data); e != nil {
+				derr = e
+				return
+			}
 		}
-		// 大小未知：短读即最后一片，据此确定总片数。
-		if size == 0 && int64(len(data)) < length {
-			size = lo + int64(len(data))
-			totalParts = part + 1
-			sub.Size = size
-			sub.TotalParts = totalParts
-		}
-		partNo, parts := part+1, totalParts
-		if err := s.doWrite(ctx, func() error {
-			return s.p115.UploadPart(ctx, targetPath, partNo, parts, data)
-		}); err != nil {
-			return WithAccount(err, "p115")
-		}
-		// 断点续传：每完成一片即落库（BR-2 §4）。
-		sub.UploadedParts = part + 1
-		if _, err := s.st.UpsertTransferSubtask(ctx, *sub); err != nil {
-			return err
-		}
-		part++
+	}()
+
+	uerr := s.doWrite(ctx, func() error {
+		return s.p115.UploadFile(ctx, targetPath, size, pr)
+	})
+	// 无论成败都关闭管道让下载协程退出，并等待其结束。
+	_ = pr.CloseWithError(errors.New("上传已结束"))
+	derr := <-dlErr
+	if uerr != nil {
+		return WithAccount(uerr, "p115")
+	}
+	if derr != nil {
+		return derr
 	}
 
-	verifySize := size
-	if verifySize <= 0 {
-		verifySize = sub.Size
-	}
 	var ok bool
 	if err := s.doRead(ctx, func() error {
 		var e error
-		ok, e = s.p115.VerifyUpload(ctx, targetPath, verifySize)
+		ok, e = s.p115.VerifyUpload(ctx, targetPath, size)
 		return e
 	}); err != nil {
 		return WithAccount(err, "p115")
 	}
 	if !ok {
-		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("verify: 大小/完整性校验不通过 (%s, 期望 %d 字节)", targetPath, verifySize)}
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("verify: 大小/完整性校验不通过 (%s, 期望 %d 字节)", targetPath, size)}
 	}
 	sub.State = "done"
 	sub.Reason = ""

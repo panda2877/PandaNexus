@@ -25,7 +25,7 @@
 | M-1 | ~~PanSou 启用来源基线~~ **已取消（2026-12-28）**：PanSou 停更、已搜不到资源；改为活跃开源仓库公开源清单 + 可达性实测（见 `docs/tech/br-01-resource-discovery.md`「来源实测」） | BR-1 |
 | M-2 | 115 Cookie 接口清单（转存、分片上传、目录列表） | BR-2 |
 | M-2 ✅ | 已实测（2026-12-27）：列目录 `GET webapi.115.com/files?aid=1&cid=…&show_dir=1&limit=1150`（条目含 `fid`/`cid`/`n`/`s`/`pc`）；取直链 `POST proapi.115.com/app/chrome/downurl?t=` + m115 加密 `{"pickcode":…}`，响应解密得 `url/client/oss_id/file_name/file_size`；另测 web（`webapi.115.com/files/download?pickcode=…`，≤200MB，f=3）与 android（`proapi.115.com/android/2.0/ufile/download`）。代码：`internal/netdisk/p115_files.go`，CLI：`pandanexus probe p115`。**未测**：转存（share receive）、分片上传 |
-| M-2 部分 ✅ | 已落地（2026-12-28）：`internal/transfer/p115_adapter.go` 真实实现了 `List`（逐级解析 cid）与 `VerifyUpload`；`ShareFiles`/`SaveShare`/`UploadPart`/`Delete` 仍返回 `not_implemented`，待实测回填 |
+| M-2 部分 ✅ | 已落地（2026-12-28）：`internal/transfer/p115_adapter.go` 真实实现了 `List`（逐级解析 cid）、`VerifyUpload`、`ShareFiles`（`share/snap`）、`SaveShare`（`share/receive`）、`Delete`（`rb/delete`）、`UploadFile`（极简上传 ≤5GiB）；115 实现见 `internal/netdisk/p115_share.go` / `p115_upload.go`。**待测**：`SaveShare` 真分享链、跨盘全链路、限速数值 |
 | M-3 | 夸克 Cookie 接口清单（转存、下载直链有效期） | BR-2 |
 | M-4 | 限速数值（全局间隔、并发、退避上限、分片大小 4–8MB） | BR-2 / T-2.5 |
 | M-5 | 现有二级分类规则配置导出 | BR-3 | 待连盒子读取；导出后直接转成 `organize_rule` JSON 导入 |
@@ -71,7 +71,7 @@
 - **已完成（部署）**：中枢 HTTP 服务 `pandanexus serve`（`/healthz`、`/api/v1/health`、`/api/v1/config` 脱敏、SSR 首页）+ 配置加载 `internal/config`；已部署到 `xibei16g`（systemd，`/opt/pandanexus`，仅绑 127.0.0.1:8080），步骤见 `deploy/README.md`
 - **已完成（本地）**：P3 整理与刮削桩（命名/分类规则/NFO 模板/未识别/挂起恢复，`pandanexus demo p3` 跑通）
 - **已完成（全功能离线验证）**：`pandanexus verify` 子命令（BR-1–BR-12 端到端、外部依赖用假适配器）→ xibei16g 上 **88 项断言全 PASS**，见 [tech/verify-offline.md](tech/verify-offline.md)。顺带修了搜索聚合器未调用 `Normalize`、`onboard.Build` WAN 地址两处缺陷。
-- **已完成（2026-12-28，BR-2 转存执行层）**：`internal/transfer` 契约与执行层落地——幂等键/链接规范化、查重（名+大小）→ `skipped`、全局单写 worker + 只读并发上限 + 任务级指数退避、429/403 停该账号并标 `rate_limited`/`auth_invalid`、跨盘分片下载/上传/校验/断点续传/清理中转目录、HTTP Range 下载器、`serve` 常驻 worker、`transfer.*` 配置、转存页（类型/尝试/耗时/子任务进度）与夸克 Cookie 绑定入口；单测 7 项，`verify` 88 项全 PASS。**待实测**：115 分享转存/分片上传/删除（M-2 剩）、夸克转存/直链/删除（M-3）、限速数值（M-4/V-4/V-6）——详见 [tech/br-02-transfer-copy.md](tech/br-02-transfer-copy.md)「落地状态」
+- **已完成（2026-12-28，BR-2 转存执行层）**：`internal/transfer` 契约与执行层落地——幂等键/链接规范化、查重（名+大小）→ `skipped`、全局单写 worker + 只读并发上限 + 任务级指数退避、429/403 停该账号并标 `rate_limited`/`auth_invalid`、跨盘分片下载/上传/校验/断点续传/清理中转目录、HTTP Range 下载器、`serve` 常驻 worker、`transfer.*` 配置、转存页（类型/尝试/耗时/子任务进度）与夸克 Cookie 绑定入口；单测 7 项，`verify` 88 项全 PASS。**待实测**：115 分享转存真链、跨盘全链路、限速数值（M-4/V-4/V-6）——详见 [tech/br-02-transfer-copy.md](tech/br-02-transfer-copy.md)「落地状态」
 - **已完成（2026-12-28，BR-1 任务 2 收尾：上游来源变更提示）**：`serve` 常驻每日同步（`internal/server/upstream.go` `UpstreamLoop` + `cmd/pandanexus/serve.go`，启动即跑一次不阻塞、失败不崩、ctx 取消优雅退出）；配置 `upstream.enabled/interval_hours/feeds`（默认 24h，默认订阅 `wu529778790/panhub.shenzjd.com` 与 `Prowlarr/Indexers` 的 `commits.atom`）；API `GET /api/v1/upstream/notices`、`POST /api/v1/upstream/sync`；`/sources` 页新增「上游来源变更提示」区块 + 立即同步表单；单测覆盖幂等落库/API/SSR/调度。详见 `docs/tech/br-01-resource-discovery.md`「上游来源变更提示」
 - **当前路径**：看用户安排——要么继续用真凭据/连内网把 M 与 V 项实测回填（M-2/M-3/M-4/M-6/M-8/V-1/V-4/V-6），要么先做界面/入口层（BR-6 / BR-10 的 HTTP 路由与登录页）
 - **已完成（2026-12-28）**：BR-1 需求细化定稿（`docs/requirements/br-01-resource-discovery.md`）；落地实现合入（三路并行：检索核心/存储+115 云离线/HTTP API+SSR 页面+接线，merge `5c485ec` / `cc154f7` / `7b8d8c3`），`go build/vet/test ./...` 全过，`pandanexus verify` 88 项 PASS；代码位置与边界见 `docs/tech/br-01-resource-discovery.md` 的「实现落地」

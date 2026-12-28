@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -105,7 +106,11 @@ func (p *vP115) SaveShare(_ context.Context, shareURL, targetDir string) error {
 	p.saved = append(p.saved, shareURL+"→"+targetDir)
 	return nil
 }
-func (p *vP115) UploadPart(_ context.Context, targetPath string, part, _ int, data []byte) error {
+func (p *vP115) UploadFile(_ context.Context, targetPath string, _ int64, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.files == nil {
@@ -113,7 +118,7 @@ func (p *vP115) UploadPart(_ context.Context, targetPath string, part, _ int, da
 		p.parts = map[string]int{}
 	}
 	p.files[targetPath] = append(p.files[targetPath], data...)
-	p.parts[targetPath] = part
+	p.parts[targetPath]++
 	return nil
 }
 func (p *vP115) VerifyUpload(_ context.Context, targetPath string, size int64) (bool, error) {

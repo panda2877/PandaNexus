@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 
@@ -207,9 +208,34 @@ func (a *P115Adapter) SaveShare(ctx context.Context, shareURL, targetDir string)
 	return nil
 }
 
-// UploadPart 分片上传（M-3 待实测）。
-func (a *P115Adapter) UploadPart(ctx context.Context, targetPath string, part, totalParts int, data []byte) error {
-	return NotImplemented("115 分片上传接口（UploadPart）")
+// maxSimpleUploadSize 是 115 极简上传路径（sampleinitupload）的硬上限：5 GiB。
+const maxSimpleUploadSize = int64(5) << 30
+
+// UploadFile 上传完整文件到 targetPath（M-2 实测路径：sampleinitupload + OSS 单请求，≤5GiB）。
+func (a *P115Adapter) UploadFile(ctx context.Context, targetPath string, size int64, r io.Reader) error {
+	cookie, err := a.cookie(ctx)
+	if err != nil {
+		return err
+	}
+	clean := strings.Trim(path.Clean("/"+strings.TrimSpace(targetPath)), "/")
+	if clean == "" || clean == "." {
+		return &Failure{Kind: FailUnknown, Account: "p115", Err: errors.New("netdisk: 上传路径非法")}
+	}
+	if size <= 0 {
+		return &Failure{Kind: FailUnknown, Account: "p115", Err: errors.New("netdisk: 上传大小未知")}
+	}
+	if size > maxSimpleUploadSize {
+		return &Failure{Kind: FailUnknown, Account: "p115", Err: fmt.Errorf("netdisk: 文件 %d 字节超过 115 单请求上传上限 5GiB", size)}
+	}
+	dir, base := path.Dir("/"+clean), path.Base(clean)
+	cid, err := a.resolveCID(ctx, cookie, dir)
+	if err != nil {
+		return p115Err(err)
+	}
+	if _, err := a.cli.UploadFile(ctx, cookie, cid, base, r, size); err != nil {
+		return p115Err(err)
+	}
+	return nil
 }
 
 // VerifyUpload 校验目标文件存在且大小一致（BR-2 §4 校验闭环）。
