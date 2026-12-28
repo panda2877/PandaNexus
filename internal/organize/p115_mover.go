@@ -6,20 +6,53 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
+// 115 风控相关哨兵错误（errors.Is 可用）。
+var (
+	ErrP115Cooling     = errors.New("p115: 账号风控冷却中，跳过本轮")
+	ErrP115RateLimited = errors.New("p115: 触发风控")
+)
+
+// P115RateLimitError 是命中 115 风控特征的错误（HTTP 状态码 / 响应体业务码或文案）。
+type P115RateLimitError struct {
+	Op     string
+	Status int
+	Body   string
+}
+
+func (e *P115RateLimitError) Error() string {
+	if e.Status != 0 {
+		return fmt.Sprintf("p115: %s触发风控 HTTP %d body=%q", e.Op, e.Status, e.Body)
+	}
+	return fmt.Sprintf("p115: %s触发风控 body=%q", e.Op, e.Body)
+}
+
+func (e *P115RateLimitError) Unwrap() error { return ErrP115RateLimited }
+
 // P115MoverConfig 是 115 移动适配器配置（BR-3 真实 Mover 实现）。
 type P115MoverConfig struct {
-	Cookie  string                                    // 115 web cookie（形如 "UID=...; CID=...; SEID=..."）
-	Cookies func(ctx context.Context) (string, error) // 可选动态取 cookie，优先于 Cookie
-	BaseURL string                                    // 默认 "https://webapi.115.com"
-	Client  *http.Client
+	Cookie      string                                    // 115 web cookie（形如 "UID=...; CID=...; SEID=..."）
+	Cookies     func(ctx context.Context) (string, error) // 可选动态取 cookie，优先于 Cookie
+	BaseURL     string                                    // 默认 "https://webapi.115.com"
+	Client      *http.Client
+	MinReadGap  time.Duration                                    // 只读请求最小间隔，默认 1s（≤1 req/s）
+	MinWriteGap time.Duration                                    // 写操作最小间隔，默认 3s（相邻写 ≥3s）
+	Jitter      float64                                          // 间隔抖动比例 0..0.5，默认 0.5
+	Now         func() time.Time                                 // 默认 time.Now（测试注入）
+	Sleep       func(ctx context.Context, d time.Duration) error // 默认 ctx-aware sleep（测试注入）
+	InboxDir    string                                           // 待整理目录名（相对 115 根），默认 "待整理"
+	InboxCID    string                                           // 待整理目录 cid（非空且 != "0" 时直接按 cid 解析）
+	Blocked     func(ctx context.Context) bool                   // 账号冷却中 → 不发请求，直接返回 ErrP115Cooling
+	OnRateLimit func(ctx context.Context, err error)             // 命中风控特征时回调（由上层写 account_cooldown）
 }
 
 // P115Mover 通过 115 webapi 实现 organize.Mover（同盘移动 + 逐级建目录）。
@@ -28,6 +61,20 @@ type P115Mover struct {
 	cookies func(ctx context.Context) (string, error)
 	baseURL string
 	client  *http.Client
+
+	minReadGap  time.Duration
+	minWriteGap time.Duration
+	jitter      float64
+	now         func() time.Time
+	sleep       func(ctx context.Context, d time.Duration) error
+	inboxDir    string
+	inboxCID    string
+	blocked     func(ctx context.Context) bool
+	onRateLimit func(ctx context.Context, err error)
+
+	throttleMu sync.Mutex
+	lastRead   time.Time
+	lastWrite  time.Time
 }
 
 const (
@@ -51,12 +98,123 @@ func NewP115Mover(cfg P115MoverConfig) *P115Mover {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &P115Mover{
-		cookie:  strings.TrimSpace(cfg.Cookie),
-		cookies: cfg.Cookies,
-		baseURL: base,
-		client:  client,
+	minRead := cfg.MinReadGap
+	if minRead <= 0 {
+		minRead = time.Second
 	}
+	minWrite := cfg.MinWriteGap
+	if minWrite <= 0 {
+		minWrite = 3 * time.Second
+	}
+	jitter := cfg.Jitter
+	if jitter <= 0 {
+		jitter = 0.5
+	}
+	if jitter > 0.5 {
+		jitter = 0.5
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	sleep := cfg.Sleep
+	if sleep == nil {
+		sleep = sleepWithContext
+	}
+	inboxDir := strings.TrimSpace(cfg.InboxDir)
+	if inboxDir == "" {
+		inboxDir = "待整理"
+	}
+	if clean, err := cleanP115Path(inboxDir); err == nil {
+		inboxDir = clean
+	}
+	return &P115Mover{
+		cookie:      strings.TrimSpace(cfg.Cookie),
+		cookies:     cfg.Cookies,
+		baseURL:     base,
+		client:      client,
+		minReadGap:  minRead,
+		minWriteGap: minWrite,
+		jitter:      jitter,
+		now:         now,
+		sleep:       sleep,
+		inboxDir:    inboxDir,
+		inboxCID:    strings.TrimSpace(cfg.InboxCID),
+		blocked:     cfg.Blocked,
+		onRateLimit: cfg.OnRateLimit,
+	}
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// wait 在发请求前按读/写类别等待最小间隔 + 抖动（首请求不等待）。
+// 持锁串行化同一 mover 的所有请求，避免并发写触发风控。
+func (m *P115Mover) wait(ctx context.Context, write bool) error {
+	gap := m.minReadGap
+	if write {
+		gap = m.minWriteGap
+	}
+	if gap <= 0 {
+		return nil
+	}
+	m.throttleMu.Lock()
+	defer m.throttleMu.Unlock()
+	last := &m.lastRead
+	if write {
+		last = &m.lastWrite
+	}
+	if !last.IsZero() {
+		want := time.Duration(float64(gap) * (1 + m.jitter*rand.Float64()))
+		wait := want - m.now().Sub(*last)
+		if wait > 0 {
+			if err := m.sleep(ctx, wait); err != nil {
+				return err
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	*last = m.now()
+	return nil
+}
+
+func (m *P115Mover) checkBlocked(ctx context.Context) error {
+	if m.blocked != nil && m.blocked(ctx) {
+		return ErrP115Cooling
+	}
+	return nil
+}
+
+func (m *P115Mover) notifyRateLimit(ctx context.Context, err error) {
+	if m.onRateLimit != nil {
+		m.onRateLimit(ctx, err)
+	}
+}
+
+func isP115RateLimit(status int, body string) bool {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusMethodNotAllowed, http.StatusTeapot:
+		return true
+	}
+	for _, needle := range []string{"590075", "770004", "911", "频繁", "稍后再试", "风控"} {
+		if strings.Contains(body, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // flexString 兼容 JSON 字符串或数字（115 字段有时是数字、有时是字符串）。
@@ -90,6 +248,9 @@ type p115ListEntry struct {
 // Move 把 115 根目录 (aid=1) 下的 src slash 路径移动到 dst。
 // 幂等：目标路径已存在则 skipped=true, nil 且不发 move。
 func (m *P115Mover) Move(ctx context.Context, src, dst string) (bool, error) {
+	if err := m.checkBlocked(ctx); err != nil {
+		return false, err
+	}
 	srcClean, err := cleanP115Path(src)
 	if err != nil {
 		return false, fmt.Errorf("p115: 源路径无效: %w", err)
@@ -121,11 +282,17 @@ func (m *P115Mover) Move(ctx context.Context, src, dst string) (bool, error) {
 		}
 	}
 
-	// 3) 解析源路径
+	// 3) 解析源路径（待整理目录已配置 cid 时直接按 cid，避免从根逐级 findDir）
 	srcDir, srcName := splitP115Path(srcClean)
-	srcParentCID, found, err := m.findDir(ctx, cookie, srcDir)
-	if err != nil {
-		return false, err
+	var srcParentCID string
+	var found bool
+	if m.inboxCID != "" && m.inboxCID != "0" && srcDir == m.inboxDir {
+		srcParentCID, found = m.inboxCID, true
+	} else {
+		srcParentCID, found, err = m.findDir(ctx, cookie, srcDir)
+		if err != nil {
+			return false, err
+		}
 	}
 	if !found {
 		return false, fmt.Errorf("p115: 源路径不存在: %s", srcClean)
@@ -282,7 +449,19 @@ func (m *P115Mover) findDir(ctx context.Context, cookie, dir string) (cid string
 	return cid, true, nil
 }
 
+// listByCID 是无 cookie 参数的内部列目录入口（先 resolveCookie 再节流再发请求），供 P115Lister 复用。
+func (m *P115Mover) listByCID(ctx context.Context, cid string) ([]p115ListEntry, error) {
+	cookie, err := m.resolveCookie(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return m.listDir(ctx, cookie, cid)
+}
+
 func (m *P115Mover) listDir(ctx context.Context, cookie, cid string) ([]p115ListEntry, error) {
+	if err := m.wait(ctx, false); err != nil {
+		return nil, err
+	}
 	if cid == "" {
 		cid = "0"
 	}
@@ -308,6 +487,11 @@ func (m *P115Mover) listDir(ctx context.Context, cookie, cid string) ([]p115List
 		return nil, fmt.Errorf("p115: 读取列目录响应失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
+		if isP115RateLimit(resp.StatusCode, string(body)) {
+			rl := &P115RateLimitError{Op: "列目录", Status: resp.StatusCode, Body: truncateText(string(body), 200)}
+			m.notifyRateLimit(ctx, rl)
+			return nil, rl
+		}
 		return nil, fmt.Errorf("p115: 列目录 HTTP %d body=%q", resp.StatusCode, truncateText(string(body), 200))
 	}
 	var env struct {
@@ -328,6 +512,11 @@ func (m *P115Mover) listDir(ctx context.Context, cookie, cid string) ([]p115List
 		return nil, fmt.Errorf("p115: 列目录响应解析失败: %w body=%q", err, truncateText(string(body), 200))
 	}
 	if !env.State {
+		if isP115RateLimit(0, string(body)) {
+			rl := &P115RateLimitError{Op: "列目录", Body: truncateText(string(body), 200)}
+			m.notifyRateLimit(ctx, rl)
+			return nil, rl
+		}
 		return nil, p115APIError("列目录", env.Error, env.Errno, env.Code, body)
 	}
 	out := make([]p115ListEntry, 0, len(env.Data))
@@ -354,6 +543,9 @@ func (m *P115Mover) listDir(ctx context.Context, cookie, cid string) ([]p115List
 }
 
 func (m *P115Mover) addDir(ctx context.Context, cookie string, form url.Values) error {
+	if err := m.wait(ctx, true); err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/files/add", strings.NewReader(form.Encode()))
 	if err != nil {
 		return fmt.Errorf("p115: 构造建目录请求失败: %w", err)
@@ -370,6 +562,11 @@ func (m *P115Mover) addDir(ctx context.Context, cookie string, form url.Values) 
 		return fmt.Errorf("p115: 读取建目录响应失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
+		if isP115RateLimit(resp.StatusCode, string(body)) {
+			rl := &P115RateLimitError{Op: "建目录", Status: resp.StatusCode, Body: truncateText(string(body), 200)}
+			m.notifyRateLimit(ctx, rl)
+			return rl
+		}
 		return fmt.Errorf("p115: 建目录 HTTP %d body=%q", resp.StatusCode, truncateText(string(body), 200))
 	}
 	env, err := parseP115Envelope(body)
@@ -377,12 +574,20 @@ func (m *P115Mover) addDir(ctx context.Context, cookie string, form url.Values) 
 		return fmt.Errorf("p115: 建目录响应解析失败: %w body=%q", err, truncateText(string(body), 200))
 	}
 	if !env.State {
+		if isP115RateLimit(0, string(body)) {
+			rl := &P115RateLimitError{Op: "建目录", Body: truncateText(string(body), 200)}
+			m.notifyRateLimit(ctx, rl)
+			return rl
+		}
 		return env.err("建目录")
 	}
 	return nil
 }
 
 func (m *P115Mover) move(ctx context.Context, cookie string, form url.Values) error {
+	if err := m.wait(ctx, true); err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/files/move", strings.NewReader(form.Encode()))
 	if err != nil {
 		return fmt.Errorf("p115: 构造移动请求失败: %w", err)
@@ -399,6 +604,11 @@ func (m *P115Mover) move(ctx context.Context, cookie string, form url.Values) er
 		return fmt.Errorf("p115: 读取移动响应失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
+		if isP115RateLimit(resp.StatusCode, string(body)) {
+			rl := &P115RateLimitError{Op: "移动", Status: resp.StatusCode, Body: truncateText(string(body), 200)}
+			m.notifyRateLimit(ctx, rl)
+			return rl
+		}
 		return fmt.Errorf("p115: 移动 HTTP %d body=%q", resp.StatusCode, truncateText(string(body), 200))
 	}
 	env, err := parseP115Envelope(body)
@@ -406,6 +616,11 @@ func (m *P115Mover) move(ctx context.Context, cookie string, form url.Values) er
 		return fmt.Errorf("p115: 移动响应解析失败: %w body=%q", err, truncateText(string(body), 200))
 	}
 	if !env.State {
+		if isP115RateLimit(0, string(body)) {
+			rl := &P115RateLimitError{Op: "移动", Body: truncateText(string(body), 200)}
+			m.notifyRateLimit(ctx, rl)
+			return rl
+		}
 		return env.err("移动")
 	}
 	return nil

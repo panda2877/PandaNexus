@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fake115Node struct {
@@ -210,8 +211,10 @@ func TestP115MoverMoveFileWithSidecarsAndMkdir(t *testing.T) {
 	defer srv.Close()
 
 	m := NewP115Mover(P115MoverConfig{
-		Cookie:  "UID=u; CID=c; SEID=s",
-		BaseURL: srv.URL,
+		Cookie:      "UID=u; CID=c; SEID=s",
+		BaseURL:     srv.URL,
+		MinReadGap:  time.Millisecond,
+		MinWriteGap: time.Millisecond,
 	})
 	skipped, err := m.Move(context.Background(),
 		"待整理/星际穿越.2014.1080p.mkv",
@@ -294,7 +297,7 @@ func TestP115MoverSkippedWhenTargetExists(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 	defer srv.Close()
-	m := NewP115Mover(P115MoverConfig{Cookie: "UID=u; CID=c; SEID=s", BaseURL: srv.URL})
+	m := NewP115Mover(P115MoverConfig{Cookie: "UID=u; CID=c; SEID=s", BaseURL: srv.URL, MinReadGap: time.Millisecond, MinWriteGap: time.Millisecond})
 
 	skipped, err := m.Move(context.Background(), "待整理/a.mkv", "电影/A (2020)/A (2020) - 1080p.mkv")
 	if err != nil {
@@ -335,7 +338,9 @@ func TestP115MoverDirectoryAndDynamicCookie(t *testing.T) {
 			cookieCalls++
 			return "UID=u; CID=c; SEID=s", nil
 		},
-		BaseURL: srv.URL,
+		BaseURL:     srv.URL,
+		MinReadGap:  time.Millisecond,
+		MinWriteGap: time.Millisecond,
 	})
 	skipped, err := m.Move(context.Background(), "待整理/某剧", "剧集/某剧")
 	if err != nil || skipped {
@@ -365,7 +370,7 @@ func TestP115MoverStateFalseError(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 	defer srv.Close()
-	m := NewP115Mover(P115MoverConfig{Cookie: "UID=u; CID=c; SEID=s", BaseURL: srv.URL})
+	m := NewP115Mover(P115MoverConfig{Cookie: "UID=u; CID=c; SEID=s", BaseURL: srv.URL, MinReadGap: time.Millisecond, MinWriteGap: time.Millisecond})
 
 	_, err := m.Move(context.Background(), "待整理/a.mkv", "电影/a.mkv")
 	if err == nil {

@@ -63,6 +63,8 @@ netdisk:
   p115_organize_cid: "0"      # 115「待整理目录」cid（目录 ID）：云离线 wp_path_id 与 BR-3 待整理目录的单一事实源；"0" = 115 默认离线目录，真实环境需填待整理目录的 cid
 
 organize:
+  # 115 请求沿用 transfer.min_read_gap_ms / transfer.min_write_gap_ms 节流（读 1s / 写 3s + 抖动），
+  # 并与 BR-2 共享 account_cooldown 风控冷却阶梯（60s/5m/15m/30m）。
   enabled: true               # BR-3 整理模块开关（含常驻扫描）
   threshold: 0.5              # 片名+年份匹配阈值（低于此进未识别）
   rules_file: ""              # 二级分类规则文件（JSON），空则用内置口径

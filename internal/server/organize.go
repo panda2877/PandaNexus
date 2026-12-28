@@ -4,11 +4,14 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"strings"
+	"time"
 
 	"pandanexus/internal/config"
 	"pandanexus/internal/organize"
+	"pandanexus/internal/transfer"
 )
 
 // prepareOrganize 构造整理服务（路由注册前调用，紧跟 prepareWeb 之后）。
@@ -26,6 +29,45 @@ func (s *Server) prepareOrganize() {
 		Lang:         s.cfg.TMDB.Lang,
 		FallbackLang: s.cfg.TMDB.FallbackLang,
 	})
+	// 115 风控冷却检查（与 BR-2 共享 account_cooldown 持久化阶梯 60s/5m/15m/30m）。
+	inCooldown := func(ctx context.Context) bool {
+		if s.st == nil {
+			return false
+		}
+		_, until, err := s.st.GetAccountCooldown(ctx, "p115")
+		return err == nil && !until.IsZero() && time.Now().Before(until)
+	}
+	// 命中 115 风控特征：升级账号冷却档位，并标记凭据 rate_limited。
+	onRateLimit := func(ctx context.Context, rlErr error) {
+		if s.st != nil {
+			lvl, _, _ := s.st.GetAccountCooldown(ctx, "p115")
+			next := lvl + 1
+			if next > len(transfer.RateLimitCooldown) {
+				next = len(transfer.RateLimitCooldown)
+			}
+			until := time.Now().Add(transfer.CooldownFor(next))
+			_ = s.st.SetAccountCooldown(ctx, "p115", next, until)
+			if s.cred != nil {
+				_ = s.cred.SetStatus(ctx, "p115", "rate_limited")
+			}
+			log.Printf("organize: 115 触发风控（%v），升级冷却第 %d 档至 %s", rlErr, next, until.Format(time.RFC3339))
+		}
+	}
+	readGap := time.Duration(s.cfg.Transfer.MinReadGapMS) * time.Millisecond
+	if readGap <= 0 {
+		readGap = time.Second
+	}
+	writeGap := time.Duration(s.cfg.Transfer.MinWriteGapMS) * time.Millisecond
+	if writeGap <= 0 {
+		writeGap = 3 * time.Second
+	}
+	oc := s.cfg.Organize
+	inboxDir := strings.TrimSpace(oc.InboxDir)
+	if inboxDir == "" {
+		inboxDir = "待整理"
+	}
+	inboxCID := strings.TrimSpace(s.cfg.Netdisk.P115OrganizeCID)
+
 	// 真实环境走 115 同盘 move；cookie 缺省从凭据库读取，未绑定则报错（不能落到 LocalMover 写本地盘）。
 	mover := organize.NewP115Mover(organize.P115MoverConfig{
 		Cookies: func(ctx context.Context) (string, error) {
@@ -38,13 +80,19 @@ func (s *Server) prepareOrganize() {
 			}
 			return ck, nil
 		},
+		MinReadGap:  readGap,
+		MinWriteGap: writeGap,
+		InboxDir:    inboxDir,
+		InboxCID:    inboxCID,
+		Blocked:     inCooldown,
+		OnRateLimit: onRateLimit,
 	})
 
-	oc := s.cfg.Organize
 	cfg := organize.Config{
 		Root:      s.cfg.Media.Root,
-		InboxDir:  oc.InboxDir,
+		InboxDir:  inboxDir,
 		Threshold: oc.Threshold,
+		Blocked:   inCooldown,
 	}
 	if oc.Weights != (config.OrganizeWeights{}) {
 		cfg.Weights = organize.Weights{
@@ -61,6 +109,16 @@ func (s *Server) prepareOrganize() {
 		}
 	}
 	s.organize = organize.NewService(s.st, searcher, mover, cfg)
+
+	// 已绑定 115 凭据时用真实 115 目录列举；否则保持默认 LocalLister（本地开发/演示兜底）。
+	if s.cred != nil {
+		ckCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ck, err := s.cred.GetCookie(ckCtx, "p115")
+		cancel()
+		if err == nil && strings.TrimSpace(ck) != "" {
+			s.organize.SetLister(organize.NewP115Lister(mover, inboxDir, inboxCID))
+		}
+	}
 }
 
 // Organize 返回整理服务（常驻扫描与接口复用）。

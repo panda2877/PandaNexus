@@ -25,6 +25,7 @@ import (
 	"pandanexus/internal/onboard"
 	"pandanexus/internal/report"
 	"pandanexus/internal/search"
+	"pandanexus/internal/store"
 	"pandanexus/internal/transfer"
 )
 
@@ -715,7 +716,14 @@ func (s *Server) prepareWeb() {
 			p115Adapter = transfer.NewP115Adapter(s.p115, s.cred)
 		}
 		quark := transfer.NewQuarkAdapter(s.cred, s.cfg.Transfer.QuarkTempDir)
-		s.transfer = transfer.NewService(s.st, p115Adapter, quark, transfer.NewHTTPDownloader(http.DefaultClient), s.cred, transfer.FromConfig(s.cfg.Transfer, s.cfg.Netdisk))
+		tcfg := transfer.FromConfig(s.cfg.Transfer, s.cfg.Netdisk)
+		// BR-3 主触发：转存完成事件 → 整理扫描（prepareWeb 时 s.organize 可能尚未构造，调用时再取）。
+		tcfg.OnCompleted = func(ctx context.Context, t store.TransferTask) {
+			if o := s.Organize(); o != nil {
+				o.TriggerScan()
+			}
+		}
+		s.transfer = transfer.NewService(s.st, p115Adapter, quark, transfer.NewHTTPDownloader(http.DefaultClient), s.cred, tcfg)
 	}
 	if s.agg == nil {
 		// BR-1：从配置的来源清单构建可插拔来源表（BuildSources 合并前为契约桩）。

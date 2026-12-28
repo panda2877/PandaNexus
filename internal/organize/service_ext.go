@@ -116,9 +116,15 @@ func (s *Service) listInbox(ctx context.Context) ([]InboxEntry, error) {
 // SetLister 覆盖待整理目录列举器（真实 115 目录适配 / 测试用）。
 func (s *Service) SetLister(l Lister) { s.lister = l }
 
+// ErrOrganizeBlocked 表示 115 账号处于风控冷却期，本轮整理扫描被短路（不调 lister/searcher）。
+var ErrOrganizeBlocked = errors.New("整理扫描：115 账号风控冷却中，稍后重试")
+
 // Scan 扫描待整理目录并逐个整理（BR-3 §1 / 定时兜底入口）。
 // 每个条目按 p115_path 关联 media_item（不存在则新建），再走 Organize 全流程。
 func (s *Service) Scan(ctx context.Context) ([]Result, error) {
+	if s.cfg.Blocked != nil && s.cfg.Blocked(ctx) {
+		return nil, ErrOrganizeBlocked
+	}
 	entries, err := s.listInbox(ctx)
 	if err != nil {
 		return nil, err
@@ -153,6 +159,7 @@ func (s *Service) Scan(ctx context.Context) ([]Result, error) {
 }
 
 // ScanLoop 周期扫描待整理目录（默认 10 分钟，BR-3 §1 兜底触发）。
+// 主触发为 BR-2 转存完成事件经 TriggerScan 唤醒；每轮都做冷却短路（Blocked 时不扫）。
 func (s *Service) ScanLoop(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 10 * time.Minute
@@ -165,6 +172,8 @@ func (s *Service) ScanLoop(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			_, _ = s.Scan(ctx)
+		case <-s.trigger:
 			_, _ = s.Scan(ctx)
 		}
 	}
