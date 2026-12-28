@@ -25,7 +25,7 @@
 
 | 类型 | 候选来源 | 抓取形态 |
 |---|---|---|
-| 网盘搜盘站点 | PanHub 公开插件站点（melost / quark4k / dyyjv，已接适配器并默认启用） | 抓第三方站点检索接口（JSON/HTML） |
+| 网盘搜盘站点 | PanHub 公开插件站点（melost / quark4k / dyyjv / ouge / wanou 已接适配器并默认启用；pansearch 已接适配器但因不可达默认停用） | 抓第三方站点检索接口（JSON/HTML） |
 | TG 频道（可选） | 用户自配频道 | 通过 TG 搜索站按频道抓取 |
 | 番剧 BT 站 | 蜜柑（mikanime.tv）、AnimeGarden（api.animes.garden）、AniBT（/rss/magnets.xml，慢）已接适配器并默认启用；dmhy/acgrip/nyaa 超时，默认停用 | RSS / API |
 
@@ -109,7 +109,7 @@
 
 - [x] 原 M-1 基线来源清单（**2026-12-28 取消**）
 - [x] 首发来源可达性实测（2026-12-28，本机直连无代理）：见下「来源实测」
-- [x] 网盘搜盘站点适配器（melost / quark4k / dyyjv）与 AnimeGarden 适配器已补（2026-12-28 合入）
+- [x] 网盘搜盘站点适配器（melost / quark4k / dyyjv / pansearch / ouge / wanou）与 AnimeGarden 适配器已补（2026-12-28 合入）
 - [x] AniBT 真实端点已核对：`https://anibt.net/rss/magnets.xml?q=<关键词>`（RSS 2.0 + anibt 命名空间），适配器已对齐
 - [ ] 上游变更提示要不要接通知（等 BR-7 告警渠道）—— 不阻塞 BR-1 实现
 
@@ -123,7 +123,8 @@
 | dmhy / acgrip / nyaa / bangumi.moe | 直连超时 | 保留清单、默认停用 |
 | AniBT anibt.net | `/rss/magnets.xml?q=...` 200，9 条有效（4.8–16.8s，偶发慢流） | **启用**（默认 URL 改 `/rss/magnets.xml`，keywordParam=`q`） |
 | PanHub: melost / quark4k / dyyjv | 200；melost 30 条/0.4s、quark4k 1 条/0.8s、dyyjv 2 条/6.7s（偶发慢） | **启用**（`panhub`/`melost`/`quark4k`/`dyyjv` 适配器） |
-| PanHub: pansearch / nxog.eu.org | 超时 / 连接失败 | 不作为候选 |
+| PanHub: pansearch（pansearch.me，2026-12-28 补测） | `www.pansearch.me` DNS 解析失败（Could not resolve host），`pansearch.me` 直连 10s 超时；无法返回结构化条目 | **保留清单、默认停用**（`panhub` site=pansearch 适配器已实现；站点恢复后可直接启用） |
+| PanHub: ouge / wanou（woog.nxog.eu.org，2026-12-28 补测） | 200（约 3.0s）；`/api.php/provide/vod?ac=detail&wd=<kw>` 返回 `code=1,total=4`，`vod_down_from`/`vod_down_url` 成对可解析（夸克/百度等） | **启用**（两者为同一上游，`panhub` site=ouge/wanou 共用解析，聚合去重） |
 | 上游仓库：PanHub、Prowlarr/Indexers | 200（GitHub 可达） | 作为上游订阅目标 |
 
 ## 风险
@@ -142,7 +143,7 @@
 | 部分 | 位置 |
 |---|---|
 | 链接解析（115/夸克/百度/其他网盘/磁力/种子/提取码） | `internal/search/links.go`、`internal/search/contract.go`（`ParsePastedLink`） |
-| 来源适配器（dmhy/mikan/acgrip/nyaa/anibt/animegarden/panhub/melost/quark4k/dyyjv/rss/tg-channel/site 等） | `internal/search/sources.go`、`sources_rss.go`、`sources_html.go`、`sources_animegarden.go`、`sources_panhub.go`、`contract.go`（`BuildSources`） |
+| 来源适配器（dmhy/mikan/acgrip/nyaa/anibt/animegarden/panhub/melost/quark4k/dyyjv/pansearch/ouge/wanou/rss/tg-channel/site 等） | `internal/search/sources.go`、`sources_rss.go`、`sources_html.go`、`sources_animegarden.go`、`sources_panhub.go`、`contract.go`（`BuildSources`） |
 | 健康状态机（失败/降级/失效/恢复/空结果计数/退避/手动检查/启停） | `internal/search/health.go`、`search.go`、`store/ext.go`（`RecordSourceCall`、`ListSourceStates`） |
 | 检索聚合与已在库 | `internal/search/search.go`（`SearchQuery`；资源级 `HasLandedURL` + 片名级 `CountLibraryItemsByTitle`） |
 | 入库历史存储与查询 | `internal/store/landing.go`（`landing_record` 表） |
@@ -150,7 +151,7 @@
 | 离线提交与幂等 | `internal/transfer/offline.go`（`SubmitOffline` / `RefreshOffline`） |
 | HTTP API | `internal/server/search_api.go`：`POST /api/v1/search`、`GET /api/v1/search/history`、重跑、`POST /api/v1/paste`、`GET /api/v1/sources`、启停/检查、`GET /api/v1/landing-history` |
 | SSR 页面 | `internal/server/search_web.go`：`/search`、`/sources`、`/history` |
-| 配置与接线 | `internal/config/config.go`（`Search.Sources` 默认清单：mikan/animegarden/anibt/melost/quark4k/dyyjv 启用；dmhy/acgrip/nyaa 保留停用；`search.timeout_sec` 默认 20s；`upstream.*` 见下）、`internal/server/search_api.go`（`SearchSpecs`/`SyncSources`）、`cmd/pandanexus/serve.go` |
+| 配置与接线 | `internal/config/config.go`（`Search.Sources` 默认清单：mikan/animegarden/anibt/melost/quark4k/dyyjv/ouge/wanou 启用；dmhy/acgrip/nyaa/pansearch 保留停用；`search.timeout_sec` 默认 20s；`upstream.*` 见下）、`internal/server/search_api.go`（`SearchSpecs`/`SyncSources`）、`cmd/pandanexus/serve.go` |
 | 上游来源变更提示（定时同步） | `internal/server/upstream.go`（`POST /api/v1/upstream/sync`、`GET /api/v1/upstream/notices`、`POST /sources/upstream/sync`、`UpstreamLoop`）、`cmd/pandanexus/serve.go`（常驻每日同步）、`internal/server/search_web.go`（`/sources` 页「上游来源变更提示」区块） |
 
 ### 上游来源变更提示（BR-1 §8，2026-12-28 补齐）
