@@ -6,22 +6,26 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/rand"
+	"log"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
 
+	"pandanexus/internal/ratelimit"
 	"pandanexus/internal/store"
 )
 
-// Config 是转存服务的可调参数（BR-2 §6：数值待 V-4/V-6 实测确定）。
+// Config 是转存服务的可调参数（BR-2 §6：数值待 M-4 / V-4 / V-6 实测确定）。
 type Config struct {
 	Backoff          []time.Duration // 失败退避序列，默认 1/2/4/8 分钟
 	MaxAttempts      int             // 最大尝试次数，默认 4
-	MinWriteInterval time.Duration   // 写操作最小间隔（带随机抖动），默认 200ms
+	MinWriteInterval time.Duration   // 写操作最小间隔（单并发 + 随机抖动），默认 200ms
+	ReadConcurrency  int             // 只读并发上限（列目录等），默认 2
 	PartSize         int             // 分片大小，默认 4MB（建议 4–8MB）
 	QuarkTempDir     string          // 夸克中转目录，默认 /pandanexus-transfer
+	PollInterval     time.Duration   // 常驻 worker 轮询间隔，默认 30s
 	Now              func() time.Time
 }
 
@@ -31,8 +35,10 @@ func DefaultConfig() Config {
 		Backoff:          []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute},
 		MaxAttempts:      4,
 		MinWriteInterval: 200 * time.Millisecond,
+		ReadConcurrency:  2,
 		PartSize:         4 << 20,
 		QuarkTempDir:     "/pandanexus-transfer",
+		PollInterval:     30 * time.Second,
 		Now:              time.Now,
 	}
 }
@@ -45,11 +51,17 @@ func (c *Config) applyDefaults() {
 	if c.MaxAttempts <= 0 {
 		c.MaxAttempts = d.MaxAttempts
 	}
+	if c.ReadConcurrency <= 0 {
+		c.ReadConcurrency = d.ReadConcurrency
+	}
 	if c.PartSize <= 0 {
 		c.PartSize = d.PartSize
 	}
 	if c.QuarkTempDir == "" {
 		c.QuarkTempDir = d.QuarkTempDir
+	}
+	if c.PollInterval <= 0 {
+		c.PollInterval = d.PollInterval
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -65,32 +77,73 @@ type Service struct {
 	cred  *CredStore
 	cfg   Config
 
-	writeMu sync.Mutex  // 全局单并发写 worker（BR-2 §6）
-	readSem chan struct{} // 只读并发上限 2
+	taskMu  sync.Mutex         // 全局单 worker：同一时刻只处理一个任务（BR-2 §6）
+	write   *ratelimit.Limiter // 网盘写操作：单并发 + 间隔抖动 + 失败退避
+	readSem chan struct{}      // 只读并发上限（BR-2 §6）
 }
 
 // NewService 构造服务。
 func NewService(st *store.Store, p115 P115, quark Quark, dl Downloader, cred *CredStore, cfg Config) *Service {
 	cfg.applyDefaults()
+	// 长时间退避由任务级 next_retry（Backoff）承担；这里只做单并发 + 请求间隔，
+	// 避免失败后在 worker 线程里 sleep 几分钟阻塞其他任务。
+	gapBase := cfg.MinWriteInterval
+	if gapBase < time.Millisecond {
+		gapBase = time.Millisecond
+	}
 	return &Service{
 		st: st, p115: p115, quark: quark, dl: dl, cred: cred, cfg: cfg,
-		readSem: make(chan struct{}, 2),
+		write: ratelimit.New(ratelimit.Config{
+			MinGap:      cfg.MinWriteInterval,
+			Jitter:      0.5,
+			BackoffBase: gapBase,
+			BackoffMax:  gapBase * 4,
+		}),
+		readSem: make(chan struct{}, cfg.ReadConcurrency),
 	}
 }
 
-// NormalizeShareURL 规范化分享链接（幂等键用）：去空白、host 小写、去尾部斜杠。
+// NormalizeShareURL 规范化分享链接（幂等键用）：
+//   - 去空白，host 小写并去前导 "www."，去 fragment 与尾斜杠；
+//   - 从「?password= / ?pwd= / ?passcode=」与「提取码: xxxx」文本里抽出提取码，归一到 `norm|pwd=xxxx`。
 func NormalizeShareURL(raw string) string {
 	raw = strings.TrimSpace(raw)
+	var pwd string
+	if idx := strings.LastIndex(raw, "提取码"); idx >= 0 {
+		rest := strings.TrimLeft(raw[idx+len("提取码"):], ":： \t")
+		fields := strings.Fields(rest)
+		if len(fields) > 0 {
+			pwd = strings.Trim(fields[0], "，,。;；()（）")
+		}
+		raw = strings.TrimSpace(raw[:idx])
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return strings.TrimRight(raw, "/")
+		base := strings.TrimRight(raw, "/")
+		if pwd != "" {
+			return base + "|pwd=" + pwd
+		}
+		return base
 	}
-	u.Host = strings.ToLower(u.Host)
+	u.Host = strings.TrimPrefix(strings.ToLower(u.Host), "www.")
 	u.Fragment = ""
-	return strings.TrimRight(u.String(), "/")
+	u.Path = strings.TrimRight(u.Path, "/")
+	q := u.Query()
+	for _, k := range []string{"password", "pwd", "passcode", "extractcode"} {
+		if v := strings.TrimSpace(q.Get(k)); v != "" && pwd == "" {
+			pwd = v
+		}
+		q.Del(k)
+	}
+	u.RawQuery = q.Encode()
+	base := strings.TrimRight(u.String(), "/")
+	if pwd != "" {
+		return base + "|pwd=" + pwd
+	}
+	return base
 }
 
-// IdemKey 生成幂等键：sha256(share_url_norm + target_dir)（BR-2 §5）。
+// IdemKey 生成幂等键：sha256(share_url_norm + "|" + target_dir)（BR-2 §5）。
 func IdemKey(shareURL, targetDir string) string {
 	h := sha256.Sum256([]byte(NormalizeShareURL(shareURL) + "|" + strings.TrimRight(targetDir, "/")))
 	return hex.EncodeToString(h[:])
@@ -107,6 +160,9 @@ func (s *Service) Submit(ctx context.Context, shareURL, targetDir, kind string) 
 	if kind == "" {
 		kind = "share"
 	}
+	if kind != "share" && kind != "crosspan" {
+		return store.TransferTask{}, false, fmt.Errorf("transfer: 未知任务类型 %q", kind)
+	}
 	return s.st.CreateTransferTaskIfAbsent(ctx, store.TransferTask{
 		IdemKey:   IdemKey(shareURL, targetDir),
 		Kind:      kind,
@@ -114,6 +170,34 @@ func (s *Service) Submit(ctx context.Context, shareURL, targetDir, kind string) 
 		ShareURL:  shareURL,
 		TargetDir: targetDir,
 	})
+}
+
+// Loop 是常驻 worker（BR-2 §7：状态全部落库，进程重启后从库恢复）。
+// serve 启动时 go svc.Loop(ctx)；凭证状态为 auth_invalid / rate_limited 的账号其任务会被跳过。
+func (s *Service) Loop(ctx context.Context) {
+	iv := s.cfg.PollInterval
+	t := time.NewTicker(iv)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		if n, err := s.RunOnce(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("transfer: 本轮执行出错: %v", err)
+		} else if n > 0 {
+			log.Printf("transfer: 本轮处理 %d 个任务", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // RunOnce 处理所有待执行任务（全局单写，串行）。
@@ -136,6 +220,10 @@ func (s *Service) RunOnce(ctx context.Context) (int, error) {
 		if t.Attempts >= s.cfg.MaxAttempts {
 			continue
 		}
+		// BR-2 §1 / §6：账号凭据失效或被风控时，立即停该账号所有任务（不消耗重试次数）。
+		if s.accountBlocked(ctx, t.Kind) {
+			continue
+		}
 		if err := s.processOne(ctx, t); err != nil {
 			// 单个任务的失败不阻断其他任务（BR-2.8）
 			continue
@@ -143,6 +231,31 @@ func (s *Service) RunOnce(ctx context.Context) (int, error) {
 		processed++
 	}
 	return processed, nil
+}
+
+// accountsFor 返回该任务类型涉及的账号。
+func accountsFor(kind string) []string {
+	if kind == "crosspan" {
+		return []string{"quark", "p115"}
+	}
+	return []string{"p115"}
+}
+
+// accountBlocked 检查任务涉及的账号是否处于 auth_invalid / rate_limited（BR-2 §1 / §6）。
+func (s *Service) accountBlocked(ctx context.Context, kind string) bool {
+	if s.cred == nil {
+		return false
+	}
+	for _, name := range accountsFor(kind) {
+		st, err := s.cred.Status(ctx, name)
+		if err != nil {
+			continue // 未绑定 → 交给适配器报 auth_invalid
+		}
+		if st == "auth_invalid" || st == "rate_limited" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) retryDue(t store.TransferTask) bool {
@@ -161,13 +274,10 @@ func (s *Service) retryDue(t store.TransferTask) bool {
 }
 
 func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
 
 	start := s.cfg.Now()
-	if err := s.sleepJitter(ctx); err != nil {
-		return err
-	}
 
 	t.Attempts++
 	t.State = store.TransferResolving
@@ -182,27 +292,41 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 	}
 
 	if runErr == nil {
-		t.State = store.TransferVerifying
-		_ = s.st.UpdateTransferTask(ctx, t)
-		t.State = store.TransferDone
+		// skipped 由业务流程直接落定（目标已存在，BR-2 §3 / §5）。
+		if t.State != store.TransferSkipped {
+			t.State = store.TransferVerifying
+			_ = s.st.UpdateTransferTask(ctx, t)
+			t.State = store.TransferDone
+			t.FailureReason = ""
+		}
 	} else {
 		f := ClassifyError(0, "", runErr)
+		account := f.Account
+		if account == "" {
+			account = accountsFor(t.Kind)[0]
+			if t.Kind != "crosspan" {
+				account = "p115"
+			}
+		}
 		t.RawError = runErr.Error()
 		switch f.Kind {
 		case FailAuthInvalid:
 			t.State = store.TransferAuthInvalid
 			t.FailureReason = "需重新授权"
-			s.markCredential(ctx, "p115", storeCredAuthInvalid)
+			s.markCredential(ctx, account, storeCredAuthInvalid)
 		case FailRateLimit:
 			t.State = store.TransferRateLimited
 			t.FailureReason = "触发风控，已停该账号任务"
-			s.markCredential(ctx, "p115", "rate_limited")
+			s.markCredential(ctx, account, "rate_limited")
 		case FailNotFound:
 			t.State = store.TransferFailed
 			t.FailureReason = "资源不存在或已删除"
 		case FailConflict:
-			t.State = store.TransferDone
+			t.State = store.TransferSkipped
 			t.FailureReason = "目标已存在，跳过"
+		case FailNotImplemented:
+			t.State = store.TransferFailed
+			t.FailureReason = "适配器接口待实测"
 		default:
 			t.State = store.TransferFailed
 			t.FailureReason = "转存失败，可重试"
@@ -220,21 +344,59 @@ func (s *Service) markCredential(ctx context.Context, name, status string) {
 	}
 }
 
-// sleepJitter 写操作之间的随机抖动间隔（BR-2 §6）。
-func (s *Service) sleepJitter(ctx context.Context) error {
-	if s.cfg.MinWriteInterval <= 0 {
-		return nil
-	}
-	half := s.cfg.MinWriteInterval / 2
-	d := s.cfg.MinWriteInterval - half + time.Duration(rand.Int63n(int64(half)+1))
-	timer := time.NewTimer(d)
-	defer timer.Stop()
+// doWrite 执行一次网盘写操作：全局单并发 + 间隔抖动 + 失败退避（BR-2 §6）。
+func (s *Service) doWrite(ctx context.Context, fn func() error) error {
+	return s.write.Do(ctx, fn)
+}
+
+// doRead 执行一次网盘只读操作：并发上限 ReadConcurrency（默认 2，BR-2 §6）。
+func (s *Service) doRead(ctx context.Context, fn func() error) error {
 	select {
+	case s.readSem <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
+	defer func() { <-s.readSem }()
+	return fn()
+}
+
+func (s *Service) readList(ctx context.Context, dir string) ([]ShareFile, error) {
+	var out []ShareFile
+	err := s.doRead(ctx, func() error {
+		var e error
+		out, e = s.p115.List(ctx, dir)
+		return e
+	})
+	return out, err
+}
+
+func (s *Service) readShareFiles(ctx context.Context, shareURL string) ([]ShareFile, error) {
+	var out []ShareFile
+	err := s.doRead(ctx, func() error {
+		var e error
+		out, e = s.p115.ShareFiles(ctx, shareURL)
+		return e
+	})
+	return out, err
+}
+
+// entryKey 是查重键：名称 + 大小（大小未知时只比名称）。
+func entryKey(name string, size int64) string {
+	if size <= 0 {
+		return name
+	}
+	return fmt.Sprintf("%s|%d", name, size)
+}
+
+func existingIndex(entries []ShareFile) map[string]bool {
+	m := make(map[string]bool, len(entries)*2)
+	for _, e := range entries {
+		m[entryKey(e.Path, e.Size)] = true
+		if e.Size > 0 {
+			m[e.Path] = true
+		}
+	}
+	return m
 }
 
 // runShare 处理「分享转存到 115 待整理目录」（BR-2 §3）。
@@ -242,37 +404,50 @@ func (s *Service) runShare(ctx context.Context, t *store.TransferTask) error {
 	if s.p115 == nil {
 		return &Failure{Kind: FailUnknown, Err: errors.New("115 适配器未配置")}
 	}
-	// 查目标目录是否已有同名项（查重）→ 有则标 skipped（BR-2 §3 / §5）。
-	if existing, err := s.p115.List(ctx, t.TargetDir); err == nil && len(existing) > 0 {
-		saved := false
-		for _, name := range existing {
-			if strings.Contains(name, shareMarker(t.ShareURL)) {
-				saved = true
+	// 1. 取分享详情（文件清单）。接口待实测（M-2）时降级：跳过查重直接转存。
+	files, err := s.readShareFiles(ctx, t.ShareURL)
+	if err != nil {
+		if f := ClassifyError(0, "", err); f.Kind != FailNotImplemented {
+			return WithAccount(err, "p115")
+		}
+		files = nil
+	}
+	// 2. 查 115 目标「待整理目录」是否已有同名项（名称+大小）→ 全部已存在则标 skipped。
+	existing, lerr := s.readList(ctx, t.TargetDir)
+	if lerr != nil {
+		if f := ClassifyError(0, "", lerr); f.Kind != FailNotImplemented {
+			return WithAccount(lerr, "p115")
+		}
+		existing = nil
+	}
+	if len(files) > 0 && len(existing) > 0 {
+		idx := existingIndex(existing)
+		all := true
+		for _, f := range files {
+			if !idx[entryKey(path.Base(f.Path), f.Size)] {
+				all = false
 				break
 			}
 		}
-		if saved {
+		if all {
+			t.State = store.TransferSkipped
+			t.FailureReason = "目标已存在，跳过"
 			return nil
 		}
 	}
+	// 3. 调 115 转存接口（写操作，受全局限速）。
 	t.State = store.TransferTransferring
 	_ = s.st.UpdateTransferTask(ctx, *t)
-	if err := s.p115.SaveShare(ctx, t.ShareURL, t.TargetDir); err != nil {
-		return err
+	if err := s.doWrite(ctx, func() error { return s.p115.SaveShare(ctx, t.ShareURL, t.TargetDir) }); err != nil {
+		return WithAccount(err, "p115")
 	}
-	// 校验目标目录可读（verify）。
-	if _, err := s.p115.List(ctx, t.TargetDir); err != nil {
-		return err
+	// 4. 校验目标目录可读（verify）。
+	if _, err := s.readList(ctx, t.TargetDir); err != nil {
+		if f := ClassifyError(0, "", err); f.Kind != FailNotImplemented {
+			return WithAccount(err, "p115")
+		}
 	}
 	return nil
-}
-
-func shareMarker(raw string) string {
-	n := NormalizeShareURL(raw)
-	if len(n) > 12 {
-		n = n[len(n)-12:]
-	}
-	return n
 }
 
 // runCrossPan 处理夸克→115 跨盘复制（BR-2 §4）。
@@ -281,21 +456,33 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 		return &Failure{Kind: FailUnknown, Err: errors.New("跨盘复制适配器未配置")}
 	}
 	tempDir := s.cfg.QuarkTempDir
-	files, err := s.quark.SaveShare(ctx, t.ShareURL, tempDir)
-	if err != nil {
-		return err
+	var files []ShareFile
+	if err := s.doWrite(ctx, func() error {
+		var e error
+		files, e = s.quark.SaveShare(ctx, t.ShareURL, tempDir)
+		return e
+	}); err != nil {
+		return WithAccount(err, "quark")
 	}
 	t.State = store.TransferTransferring
 	_ = s.st.UpdateTransferTask(ctx, *t)
 
+	// 115 目标目录已有项（查重：名称 + 大小，BR-2 §5）。
+	existing := map[string]bool{}
+	if entries, lerr := s.readList(ctx, t.TargetDir); lerr == nil {
+		existing = existingIndex(entries)
+	} else if f := ClassifyError(0, "", lerr); f.Kind != FailNotImplemented {
+		return WithAccount(lerr, "p115")
+	}
+
 	// 建立子任务（幂等：已有子任务则复用其进度）。
-	existing, err := s.st.ListTransferSubtasks(ctx, t.ID)
+	prev, err := s.st.ListTransferSubtasks(ctx, t.ID)
 	if err != nil {
 		return err
 	}
 	byPath := map[string]store.TransferSubtask{}
-	for _, st := range existing {
-		byPath[st.FilePath] = st
+	for _, sub := range prev {
+		byPath[sub.FilePath] = sub
 	}
 	var subs []store.TransferSubtask
 	for _, f := range files {
@@ -325,7 +512,16 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 		if sub.State == "done" || sub.State == "skipped" {
 			continue
 		}
-		if err := s.transferFile(ctx, sub); err != nil {
+		// 跨盘查重：115 目标路径 + 大小已存在则跳过（BR-2 §5）。
+		if existing[entryKey(path.Base(sub.FilePath), sub.Size)] {
+			sub.State = "skipped"
+			sub.Reason = "目标已存在，跳过"
+			if _, err := s.st.UpsertTransferSubtask(ctx, *sub); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.transferFile(ctx, sub, t.TargetDir); err != nil {
 			sub.State = "failed"
 			sub.Reason = err.Error()
 			failed++
@@ -340,7 +536,7 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 
 	// 批次结束清理夸克临时副本（清理失败留记录，不算批次失败）。
 	if failed == 0 {
-		if derr := s.quark.Delete(ctx, tempDir); derr != nil {
+		if derr := s.doWrite(ctx, func() error { return s.quark.Delete(ctx, tempDir) }); derr != nil {
 			t.RawError = "清理夸克中转目录失败: " + derr.Error()
 		}
 		return nil
@@ -351,50 +547,92 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 	return &Failure{Kind: FailUnknown, Err: firstErr}
 }
 
-func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask) error {
+// joinTarget 把 115 目标目录与相对路径拼成上传目标路径。
+func joinTarget(targetDir, rel string) string {
+	rel = strings.TrimLeft(rel, "/")
+	if !strings.HasPrefix(targetDir, "/") {
+		targetDir = "/" + targetDir
+	}
+	return path.Join(targetDir, rel)
+}
+
+// transferFile 把一个夸克文件按分片下载并上传 115（BR-2 §4，断点续传）。
+func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, targetDir string) error {
+	targetPath := joinTarget(targetDir, sub.FilePath)
 	link, err := s.quark.DownloadURL(ctx, sub.FilePath)
 	if err != nil {
-		return err
+		return WithAccount(err, "quark")
 	}
-	data, err := s.dl(ctx, link)
-	if err != nil {
-		return err
+	if s.dl == nil {
+		return &Failure{Kind: FailUnknown, Err: errors.New("下载器未配置")}
 	}
-	if sub.Size == 0 {
-		sub.Size = int64(len(data))
-		sub.TotalParts = int((sub.Size + int64(s.cfg.PartSize) - 1) / int64(s.cfg.PartSize))
-	}
+
+	size := sub.Size
 	totalParts := sub.TotalParts
+	if size > 0 && (totalParts <= 0 || size == 0) {
+		totalParts = int((size + int64(s.cfg.PartSize) - 1) / int64(s.cfg.PartSize))
+	}
 	if totalParts <= 0 {
 		totalParts = 1
 	}
-	targetPath := strings.TrimRight(s.cfg.QuarkTempDir, "/") + "/" + sub.FilePath
-	_ = targetPath
+	if sub.TotalParts != totalParts {
+		sub.TotalParts = totalParts
+	}
 
-	for part := sub.UploadedParts; part < totalParts; part++ {
-		lo := part * s.cfg.PartSize
-		hi := lo + s.cfg.PartSize
-		if hi > len(data) {
-			hi = len(data)
+	for part := sub.UploadedParts; part < totalParts; {
+		lo := int64(part) * int64(s.cfg.PartSize)
+		length := int64(s.cfg.PartSize)
+		if size > 0 && lo+length > size {
+			length = size - lo
 		}
-		if lo > len(data) {
-			lo = len(data)
+		data, derr := s.dl(ctx, link, lo, length)
+		if derr != nil {
+			return WithAccount(derr, "quark")
 		}
-		if err := s.p115.UploadPart(ctx, sub.FilePath, part+1, totalParts, data[lo:hi]); err != nil {
-			return err
+		if len(data) == 0 {
+			if size == 0 {
+				// 大小未知：读空即已到文件尾，分片数以已传为准。
+				totalParts = part
+				sub.TotalParts = totalParts
+				break
+			}
+			return fmt.Errorf("download: 分片 %d 返回空数据", part+1)
+		}
+		// 大小未知：短读即最后一片，据此确定总片数。
+		if size == 0 && int64(len(data)) < length {
+			size = lo + int64(len(data))
+			totalParts = part + 1
+			sub.Size = size
+			sub.TotalParts = totalParts
+		}
+		partNo, parts := part+1, totalParts
+		if err := s.doWrite(ctx, func() error {
+			return s.p115.UploadPart(ctx, targetPath, partNo, parts, data)
+		}); err != nil {
+			return WithAccount(err, "p115")
 		}
 		// 断点续传：每完成一片即落库（BR-2 §4）。
 		sub.UploadedParts = part + 1
 		if _, err := s.st.UpsertTransferSubtask(ctx, *sub); err != nil {
 			return err
 		}
+		part++
 	}
-	ok, err := s.p115.VerifyUpload(ctx, sub.FilePath, int64(len(data)))
-	if err != nil {
-		return err
+
+	verifySize := size
+	if verifySize <= 0 {
+		verifySize = sub.Size
+	}
+	var ok bool
+	if err := s.doRead(ctx, func() error {
+		var e error
+		ok, e = s.p115.VerifyUpload(ctx, targetPath, verifySize)
+		return e
+	}); err != nil {
+		return WithAccount(err, "p115")
 	}
 	if !ok {
-		return fmt.Errorf("verify: 大小/完整性校验不通过")
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("verify: 大小/完整性校验不通过 (%s, 期望 %d 字节)", targetPath, verifySize)}
 	}
 	sub.State = "done"
 	sub.Reason = ""
@@ -412,4 +650,12 @@ func (s *Service) Retry(ctx context.Context, taskID int64) error {
 	t.FailureReason = ""
 	t.RawError = ""
 	return s.st.UpdateTransferTask(ctx, t)
+}
+
+// UnblockAccount 在用户重新授权/确认恢复后，把凭据状态复位为 ok（BR-2 §1 / §6 人工恢复）。
+func (s *Service) UnblockAccount(ctx context.Context, account string) error {
+	if s.cred == nil {
+		return nil
+	}
+	return s.cred.SetStatus(ctx, account, "ok")
 }

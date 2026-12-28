@@ -12,19 +12,21 @@ import (
 
 // 失败类别（BR-2 §1 / §6）。
 const (
-	FailAuthInvalid = "auth_invalid"  // 未登录/验证码 → 需人工重新授权，不自动重试
-	FailRateLimit   = "rate_limited"  // 风控 → 立即停该账号任务，不重试
-	FailNotFound    = "not_found"     // 资源不存在/已删除
-	FailConflict    = "conflict"      // 目标已存在
-	FailUnknown     = "unknown"
+	FailAuthInvalid    = "auth_invalid"    // 未登录/验证码 → 需人工重新授权，不自动重试
+	FailRateLimit      = "rate_limited"    // 风控 → 立即停该账号任务，不重试
+	FailNotFound       = "not_found"       // 资源不存在/已删除
+	FailConflict       = "conflict"        // 目标已存在
+	FailNotImplemented = "not_implemented" // 适配器接口待实测（M-2 / M-3）
+	FailUnknown        = "unknown"
 )
 
 // Failure 是适配器返回的错误分类结果（原始状态码/文本落库存档，便于归因）。
 type Failure struct {
-	Kind   string
-	Status int
-	Body   string
-	Err    error
+	Kind    string
+	Account string // 失败归属账号（p115 / quark）；空则按任务类型取默认
+	Status  int
+	Body    string
+	Err     error
 }
 
 func (f *Failure) Error() string {
@@ -63,21 +65,41 @@ func ClassifyError(status int, body string, err error) *Failure {
 	return &Failure{Kind: kind, Status: status, Body: body, Err: err}
 }
 
-// ShareFile 是分享链接内的一个文件。
+// WithAccount 给失败标注归属账号（跨盘复制里区分夸克侧 / 115 侧），
+// 使风控/鉴权失效能精确停对应账号的任务（BR-2 §6）。
+func WithAccount(err error, account string) error {
+	if err == nil {
+		return nil
+	}
+	f := ClassifyError(0, "", err)
+	nf := *f
+	if nf.Account == "" {
+		nf.Account = account
+	}
+	return &nf
+}
+
+// NotImplemented 构造「适配器接口待实测」错误（M-2 / M-3）。
+func NotImplemented(what string) *Failure {
+	return &Failure{Kind: FailNotImplemented, Err: fmt.Errorf("%s 未实现（待实测回填）", what)}
+}
+
+// ShareFile 是分享链接内的一个文件 / 目录列表中的一项。
 type ShareFile struct {
-	Path string // 相对路径
+	Path string // 相对路径（目录列表里是名称）
 	Size int64
 }
 
-// P115 是 115 客户端适配器契约（BR-2 §2）。端点与鉴权形态待 M-2 实测回填。
+// P115 是 115 客户端适配器契约（BR-2 §2 / §3 / §4）。
 type P115 interface {
-	List(ctx context.Context, dir string) ([]string, error)
+	// List 按目录路径列出条目（BR-2 §3 查重、§4 跨盘查重、verify 校验）。
+	List(ctx context.Context, dir string) ([]ShareFile, error)
+	// ShareFiles 取分享详情（文件清单，BR-2 §3）；未实测时返回 FailNotImplemented（降级跳过查重）。
+	ShareFiles(ctx context.Context, shareURL string) ([]ShareFile, error)
 	SaveShare(ctx context.Context, shareURL, targetDir string) error
 	UploadPart(ctx context.Context, targetPath string, part, totalParts int, data []byte) error
 	VerifyUpload(ctx context.Context, targetPath string, size int64) (bool, error)
 	Delete(ctx context.Context, path string) error
-	PlayURL(ctx context.Context, fileID string) (string, time.Time, error)
-	Quota(ctx context.Context) (total, used int64, err error)
 }
 
 // Quark 是夸克客户端适配器契约（BR-2 §2，夸克只做中转）。
@@ -85,8 +107,20 @@ type Quark interface {
 	SaveShare(ctx context.Context, shareURL, dir string) ([]ShareFile, error)
 	DownloadURL(ctx context.Context, path string) (string, error)
 	Delete(ctx context.Context, path string) error
+}
+
+// Downloader 按字节范围拉取直链内容（BR-2 §4：分片下载 → 分片上传，不整文件入内存）。
+//
+// off 为起始偏移，length 为本次最多取多少字节（<=0 表示取到文件尾）。
+// 返回实际取到的字节；短于 length 表示已到文件尾。
+type Downloader func(ctx context.Context, rawURL string, off, length int64) ([]byte, error)
+
+// Quota 是容量查询的可选能力（BR-9）；适配器未实现时返回 FailNotImplemented。
+type Quota interface {
 	Quota(ctx context.Context) (total, used int64, err error)
 }
 
-// Downloader 把直链内容按字节范围拉取（测试与 e2e 可注入）。
-type Downloader func(ctx context.Context, url string) ([]byte, error)
+// PlayURL 是取播放直链的可选能力（BR-5 已由 linkprovider 承担，仅保留给容量/巡检复用）。
+type PlayURL interface {
+	PlayURL(ctx context.Context, fileID string) (string, time.Time, error)
+}

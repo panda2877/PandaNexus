@@ -1,0 +1,352 @@
+package transfer
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"pandanexus/internal/store"
+)
+
+type fakeP115 struct {
+	entries   map[string][]ShareFile
+	share     []ShareFile
+	listErr   error
+	shareErr  error
+	saveErr   error
+	uploadErr error
+	saved     []string
+	uploads   int
+	files     map[string][]byte
+	del       []string
+}
+
+func (p *fakeP115) List(_ context.Context, dir string) ([]ShareFile, error) {
+	if p.listErr != nil {
+		return nil, p.listErr
+	}
+	return p.entries[dir], nil
+}
+func (p *fakeP115) ShareFiles(_ context.Context, _ string) ([]ShareFile, error) {
+	if p.shareErr != nil {
+		return nil, p.shareErr
+	}
+	return p.share, nil
+}
+func (p *fakeP115) SaveShare(_ context.Context, shareURL, targetDir string) error {
+	if p.saveErr != nil {
+		return p.saveErr
+	}
+	p.saved = append(p.saved, shareURL+"→"+targetDir)
+	return nil
+}
+func (p *fakeP115) UploadPart(_ context.Context, targetPath string, part, _ int, data []byte) error {
+	if p.uploadErr != nil {
+		return p.uploadErr
+	}
+	if p.files == nil {
+		p.files = map[string][]byte{}
+	}
+	p.files[targetPath] = append(p.files[targetPath], data...)
+	p.uploads++
+	return nil
+}
+func (p *fakeP115) VerifyUpload(_ context.Context, targetPath string, size int64) (bool, error) {
+	if p.files == nil {
+		return false, nil
+	}
+	if size <= 0 {
+		_, ok := p.files[targetPath]
+		return ok, nil
+	}
+	return int64(len(p.files[targetPath])) == size, nil
+}
+func (p *fakeP115) Delete(_ context.Context, path string) error {
+	p.del = append(p.del, path)
+	return nil
+}
+
+type fakeQuark struct {
+	files    []ShareFile
+	saveErr  error
+	deleted  []string
+	download string
+}
+
+func (q *fakeQuark) SaveShare(_ context.Context, _, _ string) ([]ShareFile, error) {
+	if q.saveErr != nil {
+		return nil, q.saveErr
+	}
+	return q.files, nil
+}
+func (q *fakeQuark) DownloadURL(_ context.Context, p string) (string, error) {
+	return "https://quark.invalid/" + p, nil
+}
+func (q *fakeQuark) Delete(_ context.Context, dir string) error {
+	q.deleted = append(q.deleted, dir)
+	return nil
+}
+
+func newTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return st
+}
+
+func newTestCred(t *testing.T, st *store.Store) *CredStore {
+	t.Helper()
+	kr, err := LoadOrCreateKeyring(filepath.Join(t.TempDir(), "keyring"))
+	if err != nil {
+		t.Fatalf("keyring: %v", err)
+	}
+	cred := NewCredStore(kr, st)
+	if err := cred.SetCookie(context.Background(), "p115", "UID=u_test; CID=c"); err != nil {
+		t.Fatalf("set cookie: %v", err)
+	}
+	return cred
+}
+
+func newTestService(st *store.Store, cred *CredStore, p P115, q Quark, dl Downloader, tweak func(*Config)) *Service {
+	cfg := DefaultConfig()
+	cfg.MinWriteInterval = 0
+	cfg.PartSize = 4
+	if tweak != nil {
+		tweak(&cfg)
+	}
+	return NewService(st, p, q, dl, cred, cfg)
+}
+
+func sliceDownloader(data []byte) Downloader {
+	return func(_ context.Context, _ string, off, length int64) ([]byte, error) {
+		if off >= int64(len(data)) {
+			return nil, nil
+		}
+		end := off + length
+		if length <= 0 || end > int64(len(data)) {
+			end = int64(len(data))
+		}
+		return data[off:end], nil
+	}
+}
+
+func TestNormalizeShareURLAndIdemKey(t *testing.T) {
+	a := NormalizeShareURL("https://WWW.115.com/s/sw123?password=ab12&foo=1#frag")
+	b := NormalizeShareURL("https://115.com/s/sw123/?foo=1 提取码: ab12")
+	if a != b {
+		t.Fatalf("normalize 不一致: %q vs %q", a, b)
+	}
+	if a != "https://115.com/s/sw123?foo=1|pwd=ab12" {
+		t.Fatalf("归一结果 unexpected: %q", a)
+	}
+	if IdemKey("https://115.com/s/sw123?password=ab12", "/待整理/") != IdemKey("https://115.com/s/sw123?password=ab12", "/待整理") {
+		t.Fatalf("目标目录尾斜杠应归一")
+	}
+	if IdemKey("https://115.com/s/sw123?password=ab12", "/待整理") != IdemKey("https://115.com/s/sw123?password=ab12", "/待整理") {
+		t.Fatalf("幂等键不稳定")
+	}
+}
+
+func TestSubmitValidationAndIdempotency(t *testing.T) {
+	st := newTestStore(t)
+	p := &fakeP115{}
+	svc := newTestService(st, nil, p, nil, nil, nil)
+	ctx := context.Background()
+	if _, _, err := svc.Submit(ctx, "", "/d", ""); err == nil {
+		t.Fatal("空链接应报错")
+	}
+	if _, _, err := svc.Submit(ctx, "https://115.com/s/x", "", ""); err == nil {
+		t.Fatal("空目标目录应报错")
+	}
+	if _, _, err := svc.Submit(ctx, "https://115.com/s/x", "/d", "weird"); err == nil {
+		t.Fatal("未知类型应报错")
+	}
+	t1, created, err := svc.Submit(ctx, "https://115.com/s/x?password=ab12", "/d", "")
+	if err != nil || !created {
+		t.Fatalf("首次提交应创建: err=%v created=%v", err, created)
+	}
+	t2, created2, err := svc.Submit(ctx, "https://115.com/s/x 提取码: ab12", "/d/", "")
+	if err != nil || created2 || t2.ID != t1.ID {
+		t.Fatalf("重复提交应幂等返回既有任务: err=%v created=%v id=%d/%d", err, created2, t2.ID, t1.ID)
+	}
+}
+
+func TestShareDedupSkipsExisting(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{
+		share:   []ShareFile{{Path: "a.mkv", Size: 10}},
+		entries: map[string][]ShareFile{"/待整理": {{Path: "a.mkv", Size: 10}}},
+	}
+	svc := newTestService(st, cred, p, nil, nil, nil)
+	tk, _, _ := svc.Submit(ctx, "https://115.com/s/dup", "/待整理", "")
+	if _, err := svc.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.GetTransferTask(ctx, tk.ID)
+	if got.State != store.TransferSkipped {
+		t.Fatalf("目标已存在应 skipped, got %s (%s)", got.State, got.FailureReason)
+	}
+	if len(p.saved) != 0 {
+		t.Fatalf("已存在不应再调转存: %v", p.saved)
+	}
+}
+
+func TestShareNotImplementedDegradesToTransferAttempt(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	// ShareFiles / List 未实测 → 降级跳过查重，直接 SaveShare。
+	p := &fakeP115{shareErr: NotImplemented("share detail"), listErr: NotImplemented("list"), saveErr: NotImplemented("save")}
+	svc := newTestService(st, cred, p, nil, nil, nil)
+	tk, _, _ := svc.Submit(ctx, "https://115.com/s/ni", "/待整理", "")
+	if _, err := svc.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.GetTransferTask(ctx, tk.ID)
+	if got.State != store.TransferFailed || got.FailureReason != "适配器接口待实测" {
+		t.Fatalf("未实测接口应落 failed/适配器接口待实测, got %s/%s", got.State, got.FailureReason)
+	}
+	if got.Attempts != 1 {
+		t.Fatalf("attempts=%d", got.Attempts)
+	}
+}
+
+func TestRateLimitStopsAccountAndAuthInvalidRequiresRebind(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{saveErr: ClassifyError(429, "访问频繁，已触发风控", nil)}
+	svc := newTestService(st, cred, p, nil, nil, nil)
+
+	t1, _, _ := svc.Submit(ctx, "https://115.com/s/rl", "/d", "")
+	_, _ = svc.RunOnce(ctx)
+	g1, _ := st.GetTransferTask(ctx, t1.ID)
+	if g1.State != store.TransferRateLimited {
+		t.Fatalf("429 应落 rate_limited, got %s", g1.State)
+	}
+	if status, _ := cred.Status(ctx, "p115"); status != "rate_limited" {
+		t.Fatalf("凭据状态应标 rate_limited, got %s", status)
+	}
+	// 风控期间同账号新任务不应执行（不消耗 attempts）。
+	t2, _, _ := svc.Submit(ctx, "https://115.com/s/rl2", "/d", "")
+	_, _ = svc.RunOnce(ctx)
+	g2, _ := st.GetTransferTask(ctx, t2.ID)
+	if g2.State != store.TransferPending || g2.Attempts != 0 {
+		t.Fatalf("风控期间应停在 pending/attempts=0, got %s/%d", g2.State, g2.Attempts)
+	}
+	// 人工恢复后可以继续跑。
+	if err := svc.UnblockAccount(ctx, "p115"); err != nil {
+		t.Fatal(err)
+	}
+	p.saveErr = ClassifyError(403, "未登录", nil)
+	_, _ = svc.RunOnce(ctx)
+	g2b, _ := st.GetTransferTask(ctx, t2.ID)
+	if g2b.State != store.TransferAuthInvalid {
+		t.Fatalf("403 应落 auth_invalid, got %s", g2b.State)
+	}
+	if status, _ := cred.Status(ctx, "p115"); status != "auth_invalid" {
+		t.Fatalf("凭据状态应标 auth_invalid, got %s", status)
+	}
+}
+
+func TestFailureBackoffThenRetry(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{saveErr: errors.New("boom")}
+	svc := newTestService(st, cred, p, nil, nil, func(c *Config) {
+		c.Backoff = []time.Duration{300 * time.Millisecond}
+	})
+	tk, _, _ := svc.Submit(ctx, "https://115.com/s/backoff", "/d", "")
+	_, _ = svc.RunOnce(ctx)
+	g1, _ := st.GetTransferTask(ctx, tk.ID)
+	if g1.State != store.TransferFailed || g1.Attempts != 1 {
+		t.Fatalf("首次失败: state=%s attempts=%d", g1.State, g1.Attempts)
+	}
+	// 退避窗口内不重试。
+	if n, _ := svc.RunOnce(ctx); n != 0 {
+		t.Fatalf("退避窗口内不应重试, processed=%d", n)
+	}
+	// 超过退避后重试一次（仍失败 → attempts=2）。
+	time.Sleep(350 * time.Millisecond)
+	_, _ = svc.RunOnce(ctx)
+	g2, _ := st.GetTransferTask(ctx, tk.ID)
+	if g2.Attempts != 2 {
+		t.Fatalf("退避后应重试, attempts=%d", g2.Attempts)
+	}
+	// 手动重试清空计数。
+	if err := svc.Retry(ctx, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	g3, _ := st.GetTransferTask(ctx, tk.ID)
+	if g3.State != store.TransferPending || g3.Attempts != 0 || g3.FailureReason != "" {
+		t.Fatalf("手动重试应复位: %+v", g3)
+	}
+}
+
+func TestCrossPanResumeAfterPartFailure(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{}
+	q := &fakeQuark{files: []ShareFile{{Path: "电影/片.mkv", Size: 10}}}
+	svc := newTestService(st, cred, p, q, sliceDownloader([]byte("0123456789")), nil)
+
+	tk, _, _ := svc.Submit(ctx, "https://pan.quark.cn/s/q1", "/待整理", "crosspan")
+	// 用自定义适配器模拟第 2 片失败（第 1 片已成功并落库）。
+	flaky := &flakyP115{P115: p, failPart: 2}
+	svc = newTestService(st, cred, flaky, q, sliceDownloader([]byte("0123456789")), nil)
+	_, _ = svc.RunOnce(ctx)
+	subs, _ := st.ListTransferSubtasks(ctx, tk.ID)
+	if len(subs) != 1 || subs[0].State != "failed" || subs[0].UploadedParts != 1 {
+		t.Fatalf("第 2 片失败应保留进度 1/3: %+v", subs)
+	}
+	if len(q.deleted) != 0 {
+		t.Fatalf("失败批次不应清理中转目录: %v", q.deleted)
+	}
+	// 恢复后重试：从第 2 片续传（不重传第 1 片），完成后清理。
+	flaky.failPart = 0
+	if err := svc.Retry(ctx, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	// 重新读取子任务状态，仅第 2、3 片应被上传。
+	before := p.uploads
+	_, _ = svc.RunOnce(ctx)
+	subs2, _ := st.ListTransferSubtasks(ctx, tk.ID)
+	if len(subs2) != 1 || subs2[0].State != "done" {
+		t.Fatalf("续传后应 done: %+v", subs2)
+	}
+	if got := p.uploads - before; got != 2 {
+		t.Fatalf("续传应只传剩余 2 片, 实际 %d", got)
+	}
+	if len(p.files["/待整理/电影/片.mkv"]) != 10 {
+		t.Fatalf("目标文件内容不完整: %d", len(p.files["/待整理/电影/片.mkv"]))
+	}
+	if len(q.deleted) != 1 {
+		t.Fatalf("批次完成应清理中转目录: %v", q.deleted)
+	}
+}
+
+// flakyP115 在指定分片号上返回错误，用于验证断点续传。
+type flakyP115 struct {
+	P115
+	failPart int
+}
+
+func (f *flakyP115) UploadPart(ctx context.Context, targetPath string, part, totalParts int, data []byte) error {
+	if f.failPart > 0 && part == f.failPart {
+		return errors.New("part upload failed")
+	}
+	return f.P115.UploadPart(ctx, targetPath, part, totalParts, data)
+}

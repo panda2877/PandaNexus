@@ -73,20 +73,28 @@ func (s vSource) Fetch(_ context.Context, _ string) ([]search.Item, error) {
 // ---------- BR-2 假适配器 ----------
 
 type vP115 struct {
-	mu        sync.Mutex
-	saved     []string
-	files     map[string][]byte
-	parts     map[string]int
-	failNext  error
-	quotaTot  int64
-	quotaUsed int64
+	mu         sync.Mutex
+	saved      []string
+	files      map[string][]byte
+	parts      map[string]int
+	failNext   error
+	quotaTot   int64
+	quotaUsed  int64
+	listFiles  []transfer.ShareFile
+	shareFiles []transfer.ShareFile
 }
 
-func (p *vP115) List(_ context.Context, _ string) ([]string, error) {
+func (p *vP115) List(_ context.Context, _ string) ([]transfer.ShareFile, error) {
 	if p.failNext != nil {
 		return nil, p.failNext
 	}
-	return nil, nil
+	return p.listFiles, nil
+}
+func (p *vP115) ShareFiles(_ context.Context, _ string) ([]transfer.ShareFile, error) {
+	if p.failNext != nil {
+		return nil, p.failNext
+	}
+	return p.shareFiles, nil
 }
 func (p *vP115) SaveShare(_ context.Context, shareURL, targetDir string) error {
 	if p.failNext != nil {
@@ -325,8 +333,16 @@ func verifyBR2(ctx context.Context, st *store.Store, v *verifier) {
 	cfg := transfer.DefaultConfig()
 	cfg.MinWriteInterval = 0
 	cfg.PartSize = 4
-	svc := transfer.NewService(st, p115, quark, func(_ context.Context, _ string) ([]byte, error) {
-		return []byte("0123456789"), nil
+	svc := transfer.NewService(st, p115, quark, func(_ context.Context, _ string, off, length int64) ([]byte, error) {
+		data := []byte("0123456789")
+		if off >= int64(len(data)) {
+			return nil, nil
+		}
+		end := off + length
+		if length <= 0 || end > int64(len(data)) {
+			end = int64(len(data))
+		}
+		return data[off:end], nil
 	}, cred, cfg)
 
 	task, created, serr := svc.Submit(ctx, "https://115.com/s/share1", "/待整理", "")
@@ -367,6 +383,7 @@ func verifyBR2RateLimit(ctx context.Context, st *store.Store, v *verifier, cred 
 	v.check("BR-2", "风控后标记凭据状态", cstat == "rate_limited", "cred="+cstat)
 
 	// 401/403 → auth_invalid
+	_ = cred.SetStatus(ctx, "p115", "ok")
 	p115b := &vP115{failNext: transfer.ClassifyError(403, "未登录", nil)}
 	svc2 := transfer.NewService(st, p115b, &vQuark{}, nil, cred, cfg)
 	t2, _, _ := svc2.Submit(ctx, "https://115.com/s/expired", "/待整理", "")
