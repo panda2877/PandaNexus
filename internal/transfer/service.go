@@ -404,9 +404,13 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 		}
 	}
 	t.ElapsedMS = s.cfg.Now().Sub(start).Milliseconds()
-	err := s.st.UpdateTransferTask(ctx, t)
+	// 终态落库必须成功：即使执行 ctx 已被取消（超时/停机），也用独立 ctx 写入，
+	// 避免任务永远卡在 resolving/transferring。
+	pctx, pcancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer pcancel()
+	err := s.st.UpdateTransferTask(pctx, t)
 	if err == nil && (t.State == store.TransferDone || t.State == store.TransferSkipped) {
-		s.notifyCompleted(ctx, t)
+		s.notifyCompleted(pctx, t)
 	}
 	return err
 }

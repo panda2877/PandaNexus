@@ -25,7 +25,7 @@ func runTransfer(args []string) error {
 	dir := fs.String("dir", "/待整理", "115 目标目录")
 	kind := fs.String("kind", "crosspan", "任务类型 share|crosspan")
 	doRun := fs.Bool("run", true, "提交后立即执行一次 worker")
-	timeout := fs.Duration("timeout", 10*time.Minute, "超时")
+	timeout := fs.Duration("timeout", 30*time.Minute, "超时")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
