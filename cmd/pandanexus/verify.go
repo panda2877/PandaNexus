@@ -331,7 +331,8 @@ func verifyBR2(ctx context.Context, st *store.Store, v *verifier) {
 	p115 := &vP115{}
 	quark := &vQuark{}
 	cfg := transfer.DefaultConfig()
-	cfg.MinWriteInterval = 0
+	cfg.MinWriteInterval = time.Millisecond
+	cfg.MinReadGap = time.Millisecond
 	cfg.PartSize = 4
 	svc := transfer.NewService(st, p115, quark, func(_ context.Context, _ string, _ map[string]string, off, length int64) ([]byte, error) {
 		data := []byte("0123456789")
@@ -396,7 +397,8 @@ func verifyBR2RateLimit(ctx context.Context, st *store.Store, v *verifier, cred 
 	_, _ = transfer.LoadOrCreateKeyring(filepath.Join(tmp, "keyring"))
 	p115 := &vP115{failNext: transfer.ClassifyError(429, "访问频繁，已触发风控", nil)}
 	cfg := transfer.DefaultConfig()
-	cfg.MinWriteInterval = 0
+	cfg.MinWriteInterval = time.Millisecond
+	cfg.MinReadGap = time.Millisecond
 	svc := transfer.NewService(st, p115, &vQuark{}, nil, cred, cfg)
 	t, _, _ := svc.Submit(ctx, "https://115.com/s/limited", "/待整理", "")
 	_, _ = svc.RunOnce(ctx)
@@ -405,8 +407,8 @@ func verifyBR2RateLimit(ctx context.Context, st *store.Store, v *verifier, cred 
 	cstat, _ := cred.Status(ctx, "p115")
 	v.check("BR-2", "风控后标记凭据状态", cstat == "rate_limited", "cred="+cstat)
 
-	// 401/403 → auth_invalid
-	_ = cred.SetStatus(ctx, "p115", "ok")
+	// 401/403 → auth_invalid（人工解封：清零风控冷却并置 ok）
+	_ = svc.UnblockAccount(ctx, "p115")
 	p115b := &vP115{failNext: transfer.ClassifyError(403, "未登录", nil)}
 	svc2 := transfer.NewService(st, p115b, &vQuark{}, nil, cred, cfg)
 	t2, _, _ := svc2.Submit(ctx, "https://115.com/s/expired", "/待整理", "")
