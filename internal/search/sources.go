@@ -76,9 +76,13 @@ func buildSources(specs []SourceSpec, client *http.Client) []Source {
 				preferTorrent: true,
 			})
 		case "anibt":
+			// 实测 2026-12-28：旧默认 https://anibt.net/rss 与 /api/torznab 均 404；
+			// 真实端点来自 Prowlarr v11 定义（definitions/v11/anibt.yml）并经直连验证：
+			// https://anibt.net/rss/magnets.xml（RSS 2.0 + anibt 命名空间扩展，关键词参数 q）。
 			src = newRSSSource(meta, client, spec, rssKindConfig{
-				defaultURL:   "https://anibt.net/rss",
-				keywordParam: "keyword",
+				defaultURL:    "https://anibt.net/rss/magnets.xml",
+				keywordParam:  "q",
+				preferTorrent: true,
 			})
 		case "rss":
 			src = newRSSSource(meta, client, spec, rssKindConfig{keywordParam: "q"})
