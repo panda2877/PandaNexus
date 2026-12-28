@@ -69,3 +69,21 @@ func TestCooldownFor(t *testing.T) {
 		}
 	}
 }
+
+// TestQuarkAdapterAbs 确认绝对中转路径不会被重复拼接（清理 /pandanexus-transfer 时曾拼成
+// /pandanexus-transfer/pandanexus-transfer 导致清理失败）。
+func TestQuarkAdapterAbs(t *testing.T) {
+	a := &QuarkAdapter{TempDir: "/pandanexus-transfer"}
+	cases := map[string]string{
+		"/pandanexus-transfer":          "/pandanexus-transfer",
+		"/pandanexus-transfer/x/y.gram": "/pandanexus-transfer/x/y.gram",
+		"":                              "/pandanexus-transfer",
+		"x/y.gram":                      "/pandanexus-transfer/x/y.gram",
+		"/other/path":                   "/pandanexus-transfer/other/path",
+	}
+	for in, want := range cases {
+		if got := a.abs(in); got != want {
+			t.Fatalf("abs(%q)=%q want %q", in, got, want)
+		}
+	}
+}

@@ -171,6 +171,11 @@ func (a *QuarkAdapter) abs(rel string) string {
 	if rel == "" {
 		return base
 	}
+	// 已经带 base 前缀的绝对路径（如清理中转目录时传 /pandanexus-transfer）不重复拼接。
+	full := "/" + rel
+	if full == base || strings.HasPrefix(full, base+"/") {
+		return full
+	}
 	return path.Join(base, rel)
 }
 

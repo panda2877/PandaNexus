@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"pandanexus/internal/config"
@@ -32,10 +34,11 @@ func runProbeP115(args []string) error {
 	uaFlag := fs.String("ua", "", "覆盖取链 UA（验证 UA 绑定方向）")
 	writeShare := fs.String("write-share", "", "写接口实测：先把该分享转存到探针目录（随后校验并清理）")
 	writeUpload := fs.Int64("write-upload", 0, "写接口实测：上传指定字节数的随机测试文件（如 4194304），随后校验并清理")
+	rmPath := fs.String("rm", "", "删除 115 指定绝对路径（文件或目录，进回收站）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if !*doList && *pick == "" && *writeShare == "" && *writeUpload <= 0 {
+	if !*doList && *pick == "" && *writeShare == "" && *writeUpload <= 0 && *rmPath == "" {
 		return errors.New("probe p115: 至少给 --ls / --pickcode / --write-share / --write-upload 之一")
 	}
 
@@ -115,11 +118,64 @@ func runProbeP115(args []string) error {
 			fmt.Println(string(out))
 		}
 	}
+	if *rmPath != "" {
+		if err := rmP115Path(ctx, p, cookie, *rmPath); err != nil {
+			return err
+		}
+	}
 	if *writeShare != "" || *writeUpload > 0 {
 		if err := runProbeP115Write(ctx, p, cookie, *writeShare, *writeUpload); err != nil {
 			return err
 		}
 	}
 	_ = os.Stdout
+	return nil
+}
+
+// rmP115Path 删除 115 网盘上的指定绝对路径（文件或目录），逐级解析路径后调 rb/delete。
+func rmP115Path(ctx context.Context, p *netdisk.P115, cookie, absPath string) error {
+	clean := strings.Trim(path.Clean("/"+strings.TrimSpace(absPath)), "/")
+	if clean == "" || clean == "." {
+		return errors.New("rm: 拒绝删除 115 根目录")
+	}
+	dir, base := path.Dir("/"+clean), path.Base(clean)
+	cid := "0"
+	if dir != "/" && dir != "." {
+		for _, name := range strings.Split(strings.Trim(dir, "/"), "/") {
+			entries, err := p.ListDir(ctx, cookie, cid)
+			if err != nil {
+				return fmt.Errorf("rm: 列目录解析 %s 失败: %w", dir, err)
+			}
+			found := ""
+			for _, e := range entries {
+				if e.Name == name && e.IsDir {
+					found = e.ID
+					break
+				}
+			}
+			if found == "" {
+				return fmt.Errorf("rm: 目录不存在: %s", dir)
+			}
+			cid = found
+		}
+	}
+	entries, err := p.ListDir(ctx, cookie, cid)
+	if err != nil {
+		return fmt.Errorf("rm: 列目录失败: %w", err)
+	}
+	var ids []string
+	for _, e := range entries {
+		if e.Name == base {
+			ids = append(ids, e.ID)
+		}
+	}
+	if len(ids) == 0 {
+		fmt.Printf("rm: %s 不存在（无需删除）\n", absPath)
+		return nil
+	}
+	if err := p.DeleteFiles(ctx, cookie, cid, ids); err != nil {
+		return fmt.Errorf("rm: 删除失败: %w", err)
+	}
+	fmt.Printf("rm: 已删除 %s（%d 项）\n", absPath, len(ids))
 	return nil
 }
