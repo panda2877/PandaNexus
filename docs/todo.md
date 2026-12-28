@@ -112,6 +112,7 @@
 - ✅ B-3.2 docker 装 Emby 4.10.3 接 media root，扫出条目；接 `/emby` 反代，配 `emby.base_url`（**实测修正**：Emby 对 http `.strm` 是代理不是 302，且其 HttpClient 不带 UA → 由中枢 `/emby` 入口层拦截 static 拉流发 302 到 `/play/<pickcode>`，带转码参数的交回 Emby）
 - ✅ B-3.3 客户端（SenPlayer）实看起播：入口 `http://103.39.66.167:60725/emby` → Emby 账号 `panda` → 「扬名立万 (2021)」播放成功；DB 证据 `player_ua=SenPlayer/6.4.3`、`player_ua_hits` 8→18、`last_check_at=2026-12-28T07:29:56Z`（播放期间仍有请求）
 - ✅ B-3.4 已确认：播放载荷不经过中枢（中枢只发 302；停中枢后已回写的直链 `.strm` 仍可 206）
+- ✅ B-3.5 回写直链分支真机验证（2026-12-28，重置 `multi_ua=0/player_ua=''/hits=0` 后用户用 SenPlayer 再播一次）：第二次请求 hits=2 → `mode=direct`、`.strm` 改写为 115 CDN 直链、`expires_at=2026-12-31T12:43:37Z`（≈3.2 天）、`multi_ua=0`；之后 `/play/<pickcode>`（UA `SenPlayer/6.4.3`）直返已存直链 302，**不再调 115**（`hits` 保持 2 不增长）
 - 验收：客户端起播成功、拖动可 seek、服务器侧无大流量
 - 遗留：接入地址目前是硬编码公网 `http://103.39.66.167:60725/emby`；局域网客户端若走内网 IP，302 仍会指向公网（后续可改为按请求 Host 派生 `play_base_url`）
 
