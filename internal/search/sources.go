@@ -12,7 +12,8 @@ import (
 )
 
 // 来源适配器工厂（BR-1.2 可插拔来源）。
-// 已知 kind：dmhy / mikan / acgrip / nyaa / anibt / rss / tg-channel / site / bt4g / magnet。
+// 已知 kind：dmhy / mikan / acgrip / nyaa / anibt / rss / tg-channel / site / bt4g / magnet /
+// panhub / melost / quark4k / dyyjv。
 // 未知 kind 记录日志后忽略，不让整个来源列表构建失败。
 
 func defaultHTTPClient() *http.Client {
@@ -45,7 +46,8 @@ func buildSources(specs []SourceSpec, client *http.Client) []Source {
 			Tags:     spec.Tags,
 			Enabled:  spec.Enabled,
 		}
-		if kind == "tg-channel" || kind == "animegarden" {
+		switch kind {
+		case "tg-channel", "animegarden", "panhub", "melost", "quark4k", "dyyjv":
 			meta.Kind = kind
 		}
 
@@ -96,6 +98,8 @@ func buildSources(specs []SourceSpec, client *http.Client) []Source {
 			src = newHTMLSource(meta, client, spec, "https://bt4gprx.com/search")
 		case "magnet":
 			src = newHTMLSource(meta, client, spec, "https://bt4gprx.com/search")
+		case "panhub", "melost", "quark4k", "dyyjv":
+			src = newPanHubSource(meta, client, spec, kind)
 		default:
 			log.Printf("search: 未知来源 kind %q（来源 %s），已忽略", spec.Kind, spec.Name)
 			continue
