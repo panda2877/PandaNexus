@@ -34,18 +34,25 @@ type embyPickEntry struct {
 // 命中：/Videos/{id}/stream、/Videos/{id}/stream.{ext}、/Videos/{id}/original、
 //
 //	/Items/{id}/Download、/Audio/{id}/stream。
+//
+// embyStreamItemID 从 Emby 请求路径解析「直接播放拉流」对应的 item id。
+// 命中：/Videos/{id}/stream、/Videos/{id}/stream.{ext}、/Videos/{id}/original、
+//
+//	/Videos/{id}/original.{ext}、/Items/{id}/Download、/Audio/{id}/stream。
+//
+// 路径大小写不定（SenPlayer 实测发 /videos/7/original.mkv）。
 func embyStreamItemID(path string) (string, bool) {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) < 3 {
 		return "", false
 	}
-	switch parts[0] {
-	case "Videos", "Audio":
-		leaf := parts[2]
-		if strings.HasPrefix(leaf, "stream") || leaf == "original" {
+	switch strings.ToLower(parts[0]) {
+	case "videos", "audio":
+		leaf := strings.ToLower(parts[2])
+		if strings.HasPrefix(leaf, "stream") || strings.HasPrefix(leaf, "original") {
 			return parts[1], true
 		}
-	case "Items":
+	case "items":
 		if strings.EqualFold(parts[2], "Download") {
 			return parts[1], true
 		}
