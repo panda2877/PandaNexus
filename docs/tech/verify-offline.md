@@ -6,7 +6,7 @@
 | 命令 | `pandanexus verify [--db FILE] [--root DIR]` |
 | 代码 | `cmd/pandanexus/verify.go` |
 | 运行环境 | xibei16g（Debian 13，`/opt/pandanexus/bin/pandanexus`，`0.0.1-dev`） |
-| 结果 | **86 项断言全部通过（PASS=86 FAIL=0）**，本地与服务器一致 |
+| 结果 | **88 项断言全部通过（PASS=88 FAIL=0）**，本地与服务器一致 |
 
 ## 1. 这个命令做什么
 
@@ -29,7 +29,7 @@ pandanexus verify --db /tmp/v.db --root /tmp/v-media
 | BR | 验证点（每项都是 [PASS]/[FAIL] 一行） |
 |---|---|
 | BR-1 资源发现 | 三来源分组返回（可用 / 失败 / 停用）；标题画质与网盘类型归一化；失败标 failed、停用标 skipped；已在库标记 in_library；来源状态 degraded → 连续 3 次 failed 并设退避；同关键词二次检索命中缓存；GitHub atom 上游变更解析为提示（added/removed）；提示幂等写入；非法分享链接被拒 |
-| BR-2 转存与跨盘 | 密钥文件生成；Cookie AES 加密落库并可还原、库中无明文；提交转存任务；重复提交幂等；分享转存执行到 done；跨盘分片上传 + 校验 done；批次完成后清理夸克中转目录；429 风控落 rate_limited 且标记凭据状态；403 落 auth_invalid |
+| BR-2 转存与跨盘 | 密钥文件生成；Cookie AES 加密落库并可还原、库中无明文；提交转存任务；重复提交幂等；分享转存执行到 done；跨盘分片上传 + 校验 done；批次完成后清理夸克中转目录；目标已存在同名项标 skipped 不重复转存；未实测接口落 failed 且写「适配器接口待实测」；429 风控落 rate_limited 且标记凭据状态；403 落 auth_invalid |
 | BR-3 整理与分类 | 电影按规则命名归类（`电影/欧美/星际穿越 (2014)/… - 1080p.mkv`）；剧集按季/集（`Season 01/… S01E03`）；未识别进未识别目录并落库 unmatched_item=1；文件实际移动到目标位；同源重复整理幂等 skipped；分类规则对照能识别未声明目录 |
 | BR-4 元数据刮削 | 刮削写本地 NFO 与海报/背景图；NFO 含标题年份；zh-CN 缺字段回退 en-US；字段级锁定优先；出网不可达挂起且只告警一次、不写任何文件；恢复后队列自动续跑 |
 | BR-5 入库与续期 | 入库写 `.strm` 并落 strm_link；入库任务幂等键不重复建行；续期窗口内 URL 不变 → unchanged；URL 变化 → 原子覆盖并记 renewed_at；403 → 降级且保留 `.strm`；状态机禁止跨级跳转 |

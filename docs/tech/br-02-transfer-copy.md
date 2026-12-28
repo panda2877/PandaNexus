@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定（接口清单与限速数值待实测） |
+| 状态 | 🟨 契约与执行层已落地（离线验证通过），适配器真实端点（M-2/M-3）与限速数值（V-4/V-6）待实测回填 |
 | 业务需求 | [BR-2 转存与跨盘复制](../requirements/v2.md#br-2-网盘资源转存与跨盘复制) |
 | 相关议题 | T-3.1 115 客户端、T-3.2 夸克客户端、T-3.3 跨盘复制路径、T-2.4 幂等键、T-2.5 网盘限速、T-3.7 搜盘联动 |
 | 前置验证 | V-4 跨盘复制可行且稳定、V-6 鉴权态可维持 |
@@ -128,3 +128,33 @@ pending → resolving → transferring → verifying → done
 - 115 风控无错误码且不可逆（靠限速 + 立即停）
 - 跨盘大文件慢且易中断（靠断点续传 + 幂等）
 - Cookie 过期（靠 auth_invalid 状态 + 提示重新授权）
+
+## 落地状态（2026-12-28）
+
+| 项 | 状态 | 位置 |
+|---|---|---|
+| 适配器契约（P115/Quark/Downloader + 失败分类 Failure） | ✅ | `internal/transfer/adapters.go` |
+| 凭据加密保管（AES-GCM + 本机密钥，`credential` 表） | ✅ | `internal/transfer/credential.go` |
+| 幂等键 `sha256(share_url_norm + "|" + target_dir)`、链接规范化（去 www/尾斜杠/fragment、提取码归一） | ✅ | `internal/transfer/service.go: NormalizeShareURL / IdemKey / Submit` |
+| 任务状态机（pending/resolving/transferring/verifying/done/skipped/failed/auth_invalid/rate_limited） | ✅（新增 `skipped`） | `internal/store/ext.go`、`internal/transfer/service.go: processOne` |
+| 全局单写 worker（任务级锁 + 单并发写限流 + 只读并发上限 + 任务级指数退避） | ✅ | `internal/transfer/service.go: Loop/RunOnce/doWrite/doRead/retryDue` |
+| 风控/鉴权失效行为（429/403 → 停该账号 + 标记 `rate_limited`/`auth_invalid` 不自动重试；人工 `Retry`/`UnblockAccount` 恢复） | ✅ | `internal/transfer/service.go` |
+| 分享转存流程（取清单 → 目标目录查重（名称+大小，全已存在 → skipped）→ 转存 → 列目录校验） | ✅ | `internal/transfer/service.go: runShare` |
+| 跨盘复制（夸克转存 → 子任务 → 分片下载 → 分片上传 115 → 校验大小 → 清理中转目录；断点续传按 `uploaded_parts` 落库） | ✅ | `internal/transfer/service.go: runCrossPan/transferFile` |
+| HTTP 分片下载器（Range 分片、不支持 Range 视为失败） | ✅ | `internal/transfer/download.go` |
+| 115 适配器：`List`（路径逐级解析 cid）、`VerifyUpload`（目录列表比对大小） | ✅ 真实实现 | `internal/transfer/p115_adapter.go` |
+| 115 适配器：`ShareFiles` / `SaveShare` / `UploadPart` / `Delete` | ⏳ 返回 `not_implemented`（待 M-2 实测回填） | 同上 |
+| 夸克适配器：转存 / 直链 / 删除 | ⏳ 桩实现（待 M-3 实测回填） | `internal/transfer/quark_stub.go` |
+| 配置项 `transfer.*`（退避/重试/写间隔/只读并发/分片/中转目录/轮询） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
+| serve 常驻 worker 接线 | ✅ | `cmd/pandanexus/serve.go`、`internal/server/web.go: prepareWeb` |
+| 页面：转存任务（类型选择、尝试次数、耗时、子任务进度/原因） | ✅ | `internal/server/web.go` |
+| 页面：夸克 Cookie 绑定/解绑/状态 | ✅ | `internal/server/netdisk.go`（`POST /netdisk/quark/cookie`、`/netdisk/quark/unbind`） |
+| 单测（幂等键归一、查重 skipped、未实测降级、风控/鉴权停账号、退避重试、断点续传） | ✅ 7 项 | `internal/transfer/service_test.go` |
+| 离线能力验证（`pandanexus verify` BR-2 相关，88 项全 PASS） | ✅ | `cmd/pandanexus/verify.go` |
+
+### 仍未完成（阻塞在实测/用户侧）
+
+- **M-2 剩余**：115 分享详情 / 转存（share receive）接口、分片上传端点、删除接口 → 回填 `p115_adapter.go` 的 4 个方法。
+- **M-3**：夸克转存 / 下载直链（含有效期）/ 删除接口 → 回填 `quark_stub.go`。
+- **M-4 / V-4 / V-6**：限速与风控边界数值（写间隔、退避序列、分片大小、只读并发）→ 回填 `config.Transfer` 默认值与 `docs/todo.md`。
+- **可选**：目录型跨盘（当前按 `ShareFiles` 返回的文件清单逐个处理，目录为扁平路径，无独立目录子任务）；夜间窗口。
