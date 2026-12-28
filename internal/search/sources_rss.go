@@ -108,6 +108,15 @@ type rssItem struct {
 	PubDate     string       `xml:"pubDate"`
 	InfoHash    string       `xml:"infoHash"`
 	Size        string       `xml:"size"`
+	// AniBT 扩展字段（encoding/xml 按 local name 匹配，命名空间无关）：
+	FileSize string     `xml:"fileSize"` // <anibt:fileSize>，单位字节
+	Torrent  rssTorrent `xml:"torrent"`  // <torrent xmlns="https://anibt.moe/xmlns/0.1/"> 嵌套种子元数据
+}
+
+// rssTorrent 承载部分索引站（AniBT）嵌套的种子元数据（真实 infohash / 字节大小）。
+type rssTorrent struct {
+	InfoHash      string `xml:"infohash"`
+	ContentLength string `xml:"contentLength"`
 }
 
 type atomLink struct {
@@ -162,8 +171,8 @@ func parseFeedEntries(source, baseURL string, body []byte, noMagnetFromHash, pre
 				enclosureType: it.Enclosure.Type,
 				enclosureLen:  it.Enclosure.Length,
 				pubDate:       strings.TrimSpace(it.PubDate),
-				infoHash:      it.InfoHash,
-				size:          strings.TrimSpace(it.Size),
+				infoHash:      firstNonEmpty(strings.TrimSpace(it.InfoHash), strings.TrimSpace(it.Torrent.InfoHash)),
+				size:          firstNonEmpty(strings.TrimSpace(it.Size), bytesFieldToSize(it.FileSize), bytesFieldToSize(it.Torrent.ContentLength)),
 				text:          joinNonEmpty(" ", it.Description, it.Encoded),
 			})
 		}
@@ -306,6 +315,15 @@ func rawEntryToItem(source, baseURL string, raw rawFeedEntry, noMagnetFromHash, 
 		}
 	}
 	return it
+}
+
+// bytesFieldToSize 把字节数字段（如 AniBT 的 anibt:fileSize / contentLength）转为可读大小。
+func bytesFieldToSize(raw string) string {
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n <= 0 {
+		return ""
+	}
+	return formatBytes(n)
 }
 
 func parseSizeFromText(text string) string {
