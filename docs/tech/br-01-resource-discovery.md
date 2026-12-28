@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定（基线来源清单待取） |
+| 状态 | 🟩 已定；实现已合入（2026-12-28，离线验证通过；基线来源清单待取、真实网络与 115 离线接口待联调） |
 | 业务需求 | [BR-1 资源发现](../requirements/v2.md#br-1-资源发现) |
 | 相关议题 | T-3.7 搜盘来源接入、T-2.5 网盘限速、T-2.6 前端形态 |
 | 前置验证 | V-5 搜盘来源可长期依赖 |
@@ -113,3 +113,39 @@ PanSou 的「源」实际是两类，新系统把两类都收成统一的**来�
 - 第三方站点改版即失效（上游 2026-10-08 一次移除 4 个失效插件即为例证）；靠来源可插拔 + 健康度标记兜住
 - 高频抓取可能被目标站点封禁；靠缓存、每源并发 1、指数退避
 - TG 频道多需代理出网（见 T-3.x）
+
+
+## 实现落地（2026-12-28）
+
+> 业务口径见 [br-01-resource-discovery.md](../requirements/br-01-resource-discovery.md)，本节只记落地位置与已知边界。
+
+### 代码位置
+
+| 部分 | 位置 |
+|---|---|
+| 链接解析（115/夸克/百度/其他网盘/磁力/种子/提取码） | `internal/search/links.go`、`internal/search/contract.go`（`ParsePastedLink`） |
+| 来源适配器（dmhy/mikan/acgrip/nyaa/anibt/rss/tg-channel/site 等） | `internal/search/sources.go`、`sources_rss.go`、`sources_html.go`、`contract.go`（`BuildSources`） |
+| 健康状态机（失败/降级/失效/恢复/空结果计数/退避/手动检查/启停） | `internal/search/health.go`、`search.go`、`store/ext.go`（`RecordSourceCall`、`ListSourceStates`） |
+| 检索聚合与已在库 | `internal/search/search.go`（`SearchQuery`；资源级 `HasLandedURL` + 片名级 `CountLibraryItemsByTitle`） |
+| 入库历史存储与查询 | `internal/store/landing.go`（`landing_record` 表） |
+| 115 云离线接口 | `internal/netdisk/p115_offline.go`（`OfflineAddURL` / `OfflineAddTorrent` / `OfflineList`） |
+| 离线提交与幂等 | `internal/transfer/offline.go`（`SubmitOffline` / `RefreshOffline`） |
+| HTTP API | `internal/server/search_api.go`：`POST /api/v1/search`、`GET /api/v1/search/history`、重跑、`POST /api/v1/paste`、`GET /api/v1/sources`、启停/检查、`GET /api/v1/landing-history` |
+| SSR 页面 | `internal/server/search_web.go`：`/search`、`/sources`、`/history` |
+| 配置与接线 | `internal/config/config.go`（`Search.Sources` 默认清单 dmhy/mikan/acgrip/nyaa/anibt）、`internal/server/search_api.go`（`SearchSpecs`/`SyncSources`）、`cmd/pandanexus/serve.go` |
+
+### 实现边界 / 与方案的差异
+
+- 单源超时改为 `context.WithTimeout` 主动取消并记为失败（`status=timeout`）；不再保留旧的“慢源后台继续写缓存”异步语义
+- 115 远端任务 ID 暂存于 `transfer_task.raw_error` 的 `115_task_id=<id>` 前缀（未加独立列）
+- 115 离线接口按已知 webapi 路径实现并用 httptest 验证；真实账号未联调
+- 检索历史 `type/year` 已落库（`search_request` 列 + 老库懒迁移），重跑按历史恢复
+- 来源“支持渠道”由 kind/tags 推导，未做独立配置字段
+- 已落地的集成修正：`SetSourceEnabled` 允许启停库中已登记来源；停用来源健康展示优先显示 `disabled`
+- 验收：`go build ./...`、`go vet ./...`、`go test ./...` 全通过；`pandanexus verify` 88 项 PASS
+
+### 仍需内网/真实环境验证
+
+- M-1 基线来源清单（`ENABLED_CHANNELS` / `ENABLED_PLUGINS`）与真实来源可达性（dmhy/mikan/acgrip/nyaa/anibt）
+- 115 云离线真实提交（`offline/add_task_urls` / `add_task_torrent` / `get_list` 路径与返回结构）
+- `.torrent` 直链能否直接提交 115 云离线（不能则走 `OfflineAddTorrent` 下载种子文件后上传）

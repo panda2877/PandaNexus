@@ -48,6 +48,11 @@ func runServe(args []string) error {
 	if err := srv.SeedExposures(ctx); err != nil {
 		log.Printf("serve: 写入暴露面清单失败: %v", err)
 	}
+	// BR-1：启动时把配置来源清单同步进 source 表（Upsert + 保留用户启停设置）。
+	if err := srv.SyncSources(ctx); err != nil {
+		log.Printf("serve: 同步检索来源失败: %v", err)
+	}
+	log.Printf("serve: 检索来源已配置 %d 个（search.sources）", len(cfg.Search.Sources))
 	// BR-5 步骤 5（B-5.1）：低频巡检（到期续期 + 样本抽检 + 探针落库/报告页），BR-R1 节流。
 	if cfg.Patrol.Enabled {
 		if lib := srv.Library(); lib != nil {

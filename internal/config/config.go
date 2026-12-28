@@ -26,6 +26,35 @@ type Config struct {
 	Organize Organize `yaml:"organize" json:"organize"`
 	Patrol   Patrol   `yaml:"patrol" json:"patrol"`
 	Transfer Transfer `yaml:"transfer" json:"transfer"`
+	Search   Search   `yaml:"search" json:"search"`
+}
+
+// Search 是 BR-1 资源发现的来源清单配置（可插拔，支持多源）。
+type Search struct {
+	Sources []SearchSource `yaml:"sources" json:"sources"`
+}
+
+// SearchSource 是单个检索来源的配置项（BR-1.2 来源定义）。
+type SearchSource struct {
+	Name     string            `yaml:"name" json:"name"`         // 来源名（展示用，唯一）
+	Kind     string            `yaml:"kind" json:"kind"`         // 适配器类型：dmhy | mikan | acgrip | nyaa | anibt | rss | tg-channel | site
+	URL      string            `yaml:"url" json:"url"`           // 主地址 / RSS 地址
+	Enabled  bool              `yaml:"enabled" json:"enabled"`   // 是否启用（停用仍保留在清单中）
+	Tags     string            `yaml:"tags" json:"tags"`         // 标签（逗号分隔，可用于推导支持渠道）
+	Priority int               `yaml:"priority" json:"priority"` // 优先级（仅用于分组展示顺序）
+	Options  map[string]string `yaml:"options" json:"options"`   // 适配器私有选项
+}
+
+// DefaultSearchSources 返回默认的公开免登录 RSS/API 来源清单示例（BR-1 §9 未决问题 2：候选）。
+// 启用为 true 可通过配置逐项关闭；来源失效不会自动删除。
+func DefaultSearchSources() []SearchSource {
+	return []SearchSource{
+		{Name: "dmhy", Kind: "dmhy", URL: "https://share.dmhy.org/topics/rss/rss.xml", Enabled: true, Priority: 50, Tags: "anime,bt,magnet,torrent"},
+		{Name: "mikan", Kind: "mikan", URL: "https://mikanani.me/RSS/Classic", Enabled: true, Priority: 50, Tags: "anime,bt,torrent"},
+		{Name: "acgrip", Kind: "acgrip", URL: "https://acg.rip/.atom", Enabled: true, Priority: 40, Tags: "anime,bt,magnet,torrent"},
+		{Name: "nyaa", Kind: "nyaa", URL: "https://nyaa.si/?page=rss", Enabled: true, Priority: 40, Tags: "anime,bt,magnet,torrent"},
+		{Name: "anibt", Kind: "anibt", URL: "https://anibt.net/rss", Enabled: true, Priority: 30, Tags: "anime,bt,magnet,torrent"},
+	}
 }
 
 // Gateway 是入口层常驻播放网关（BR-R4 降级路径，独立于中枢的进程）。
@@ -121,6 +150,7 @@ func Default() Config {
 			BackoffSec: []int{60, 120, 240, 480}, MaxAttempts: 4, MinWriteGapMS: 200,
 			ReadConcurrency: 2, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
 		},
+		Search: Search{Sources: DefaultSearchSources()},
 	}
 }
 
@@ -183,6 +213,23 @@ func (c *Config) ApplyDefaults() {
 	if c.Patrol.BackoffMaxMS <= 0 {
 		c.Patrol.BackoffMaxMS = d.Patrol.BackoffMaxMS
 	}
+	if len(c.Search.Sources) == 0 {
+		c.Search.Sources = d.Search.Sources
+	}
+	// 去重并补齐缺省字段（同名的后一项不覆盖前一项）。
+	seen := map[string]bool{}
+	out := make([]SearchSource, 0, len(c.Search.Sources))
+	for _, src := range c.Search.Sources {
+		src.Name = strings.TrimSpace(src.Name)
+		src.Kind = strings.TrimSpace(src.Kind)
+		src.URL = strings.TrimSpace(src.URL)
+		if src.Name == "" || src.Kind == "" || seen[src.Name] {
+			continue
+		}
+		seen[src.Name] = true
+		out = append(out, src)
+	}
+	c.Search.Sources = out
 }
 
 // Validate 校验必要字段。

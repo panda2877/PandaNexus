@@ -70,6 +70,8 @@ const layoutHead = `<!doctype html>
     <a href="/" class="{{if eq .Nav "home"}}cur{{end}}">总览</a>
     <a href="/netdisk" class="{{if eq .Nav "netdisk"}}cur{{end}}">网盘</a>
     <a href="/search" class="{{if eq .Nav "search"}}cur{{end}}">搜盘</a>
+    <a href="/sources" class="{{if eq .Nav "sources"}}cur{{end}}">来源状态</a>
+    <a href="/history" class="{{if eq .Nav "history"}}cur{{end}}">历史</a>
     <a href="/transfers" class="{{if eq .Nav "transfers"}}cur{{end}}">转存</a>
     <a href="/health" class="{{if eq .Nav "health"}}cur{{end}}">健康</a>
     <a href="/onboard" class="{{if eq .Nav "onboard"}}cur{{end}}">客户端接入</a>
@@ -163,53 +165,12 @@ func init() {
 </div>
 <p class="sub">中枢：搜盘 → 转存 → 整理 → 刮削 → .strm 入库 → Emby 302 播放；播放流量不经过中枢。</p>`)
 
-	addPage("search", `<h1>搜盘</h1>
-<p class="sub">按来源分组显示结果，不排序；已入库的条目标记出来。也可直接粘贴分享链接转存。</p>
-<div class="card">
-<form method="get" action="/search">
-  <input type="text" name="q" value="{{.Q}}" placeholder="片名，如 星际穿越" style="width:60%">
-  <button>搜索</button>
-</form>
-</div>
-{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
-{{if .Searched}}
-  {{if .Sources}}
-  <div class="card">
-    <div class="sub">关键词「{{.Q}}」 · 来源 {{len .Sources}} 个 · 耗时 {{.ElapsedMS}}ms</div>
-    {{range .Sources}}
-      <h3 style="margin:14px 0 6px;font-size:15px">{{.Source}} <span class="sub">({{.Status}} · {{.ElapsedMS}}ms)</span>{{if .Err}} <span class="bad">{{.Err}}</span>{{end}}</h3>
-      {{if .Items}}
-      <table>
-        <tr><th>标题</th><th>网盘</th><th>画质</th><th>入库</th><th></th></tr>
-        {{range .Items}}
-        <tr>
-          <td>{{.Title}}</td><td>{{.PanType}}</td><td>{{.Quality}}</td>
-          <td>{{if .InLibrary}}<span class="ok">已在库</span>{{else}}—{{end}}</td>
-          <td>{{if .ShareURL}}<form class="inline" method="post" action="/transfers">{{with $.TargetDir}}<input type="hidden" name="target_dir" value="{{.}}">{{end}}<input type="hidden" name="share_url" value="{{.ShareURL}}"><button>转存</button></form>{{end}}</td>
-        </tr>
-        {{end}}
-      </table>
-      {{else}}<p class="sub">无结果</p>{{end}}
-    {{end}}
-  </div>
-  {{else}}
-  <p class="sub">尚未配置搜盘来源（BR-1 基线见 docs/todo.md M-1）。可先在下方粘贴分享链接直接转存。</p>
-  {{end}}
-{{end}}
-<div class="card">
-  <h3 style="margin:0 0 8px;font-size:15px">直接粘贴链接转存</h3>
-  <form method="post" action="/transfers">
-    <p>分享链接 <input type="text" name="share_url" placeholder="https://..." style="width:60%" required></p>
-    <p>目标目录 <input type="text" name="target_dir" value="{{.TargetDir}}" style="width:60%" required></p>
-    <button>提交转存任务</button>
-  </form>
-</div>`)
-
 	addPage("transfers", `<h1>转存任务</h1>
 <p class="sub">全局单写 worker，串行执行；重复提交同一链接与目录不会新建任务（幂等）。</p>
 <div class="card">
 <form method="post" action="/transfers">
   <p>分享链接 <input type="text" name="share_url" placeholder="https://..." style="width:60%" required></p>
+  <p>任务类型 <select name="kind"><option value="share">分享转存（→115）</option><option value="crosspan">跨盘复制（夸克→115）</option></select></p>
   <p>目标目录 <input type="text" name="target_dir" value="{{.TargetDir}}" style="width:60%" required></p>
   <button>提交</button>
 </form>
@@ -218,14 +179,23 @@ func init() {
 <div class="card">
 {{if .Tasks}}
 <table>
-  <tr><th>#</th><th>类型</th><th>状态</th><th>链接</th><th>目标目录</th><th>失败原因</th><th></th></tr>
+  <tr><th>#</th><th>类型</th><th>状态</th><th>链接</th><th>目标目录</th><th>尝试</th><th>耗时</th><th>失败原因</th><th></th></tr>
   {{range .Tasks}}
   <tr>
     <td>{{.ID}}</td><td>{{.Kind}}</td><td>{{.State}}</td>
     <td><code>{{.ShareURL}}</code></td><td>{{.TargetDir}}</td>
+    <td>{{.Attempts}}</td><td>{{.ElapsedMS}}ms</td>
     <td>{{if .FailureReason}}<span class="bad">{{.FailureReason}}</span>{{else}}—{{end}}</td>
     <td>{{if or (eq .State "failed") (eq .State "rate_limited") (eq .State "auth_invalid")}}<form class="inline" method="post" action="/transfers/retry"><input type="hidden" name="id" value="{{.ID}}"><button>重试</button></form>{{end}}</td>
   </tr>
+  {{if .Subtasks}}
+  <tr><td></td><td colspan="8">
+    <table style="margin:0">
+      <tr><th>文件</th><th>大小</th><th>进度</th><th>状态</th><th>原因</th></tr>
+      {{range .Subtasks}}<tr><td><code>{{.FilePath}}</code></td><td>{{.Size}}</td><td>{{.UploadedParts}}/{{.TotalParts}}</td><td>{{.State}}</td><td>{{if .Reason}}<span class="bad">{{.Reason}}</span>{{else}}—{{end}}</td></tr>{{end}}
+    </table>
+  </td></tr>
+  {{end}}
   {{end}}
 </table>
 {{else}}<p class="sub">暂无任务。</p>{{end}}
@@ -450,34 +420,6 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 		v.IndexTasks, _ = s.st.CountLibraryIndexTasks(r.Context())
 	}
 	render(w, "home", "home", "总览", v)
-}
-
-type searchView struct {
-	Q         string
-	TargetDir string
-	Searched  bool
-	ElapsedMS int64
-	Sources   []search.SourceOutcome
-	Err       string
-}
-
-func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	v := searchView{Q: q, TargetDir: r.URL.Query().Get("target_dir")}
-	if v.TargetDir == "" {
-		v.TargetDir = "/pandanexus-transfer"
-	}
-	if q != "" && s.agg != nil {
-		resp, err := s.agg.Search(r.Context(), q)
-		if err != nil {
-			v.Err = err.Error()
-		} else {
-			v.Searched = true
-			v.ElapsedMS = resp.ElapsedMS
-			v.Sources = resp.Sources
-		}
-	}
-	render(w, "search", "search", "搜盘", v)
 }
 
 type transfersView struct {
@@ -748,7 +690,10 @@ func (s *Server) prepareWeb() {
 		s.transfer = transfer.NewService(s.st, nil, nil, nil, nil, transfer.DefaultConfig())
 	}
 	if s.agg == nil {
-		s.agg = search.New(s.st, nil, search.Config{})
+		// BR-1：从配置的来源清单构建可插拔来源表（BuildSources 合并前为契约桩）。
+		specs := SearchSpecs(s.cfg)
+		sources := search.BuildSources(specs, nil)
+		s.agg = search.New(s.st, sources, search.Config{})
 	}
 	if s.onboard.RecommendedBaseURL == "" {
 		entry := strings.TrimRight(s.cfg.Server.BaseURL, "/")

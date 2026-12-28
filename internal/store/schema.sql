@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS source (
     enabled       INTEGER NOT NULL DEFAULT 1,
     status        TEXT    NOT NULL DEFAULT 'ok',  -- ok | degraded | failed
     fail_count    INTEGER NOT NULL DEFAULT 0,
+    empty_streak  INTEGER NOT NULL DEFAULT 0,
     last_ok_at    TEXT    NOT NULL DEFAULT '',
     last_error    TEXT    NOT NULL DEFAULT '',
     backoff_until TEXT    NOT NULL DEFAULT '',
@@ -167,10 +168,15 @@ CREATE TABLE IF NOT EXISTS search_request (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     keyword      TEXT    NOT NULL,
     keyword_norm TEXT    NOT NULL,
+    type         TEXT    NOT NULL DEFAULT '',
+    year         TEXT    NOT NULL DEFAULT '',
     started_at   TEXT    NOT NULL,
     elapsed_ms   INTEGER NOT NULL DEFAULT 0,
     hit_sources  INTEGER NOT NULL DEFAULT 0,
     source_count INTEGER NOT NULL DEFAULT 0,
+    total_results INTEGER NOT NULL DEFAULT 0,
+    invalid_count INTEGER NOT NULL DEFAULT 0,
+    cached       INTEGER NOT NULL DEFAULT 0,
     detail_json  TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_search_request_norm ON search_request(keyword_norm, started_at);
@@ -183,7 +189,12 @@ CREATE TABLE IF NOT EXISTS search_result (
     share_url    TEXT    NOT NULL,
     pan_type     TEXT    NOT NULL DEFAULT '',
     quality      TEXT    NOT NULL DEFAULT '',
+    extract_code TEXT    NOT NULL DEFAULT '',
+    info_hash    TEXT    NOT NULL DEFAULT '',
+    size         TEXT    NOT NULL DEFAULT '',
+    landing      TEXT    NOT NULL DEFAULT '',
     in_library   INTEGER NOT NULL DEFAULT 0,
+    in_library_level TEXT NOT NULL DEFAULT '',
     published_at TEXT    NOT NULL DEFAULT '',
     created_at   TEXT    NOT NULL
 );

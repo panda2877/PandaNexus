@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,22 +20,41 @@ import (
 	"pandanexus/internal/store"
 )
 
-// Item 是归一化后的资源条目（BR-1 §2）。
+// 来源健康态（BR-1 §4）。
+const (
+	SourceHealthOK       = "ok"
+	SourceHealthDegraded = "degraded"
+	SourceHealthFailed   = "failed"
+	SourceHealthDisabled = "disabled"
+
+	DefaultFailThreshold   = 3
+	DefaultEmptyStreakHint = 3
+)
+
+// Item 是归一化后的资源条目（BR-1 需求细化 §2.3）。
 type Item struct {
-	Title       string `json:"title"`
-	ShareURL    string `json:"share_url"`
-	PanType     string `json:"pan_type"` // 115 | quark | others
-	Quality     string `json:"quality"`  // 4K | 2160p | 1080p | 720p | 未知
-	IsQuark     bool   `json:"is_quark"`
-	Source      string `json:"source"`
-	PublishedAt string `json:"published_at,omitempty"`
-	InLibrary   bool   `json:"in_library"`
+	ItemID         string `json:"item_id,omitempty"`
+	Title          string `json:"title"`
+	ShareURL       string `json:"share_url"`
+	PanType        string `json:"pan_type"` // 115 | quark | baidu | other | magnet | torrent
+	Quality        string `json:"quality"`  // 4K | 2160p | 1080p | 720p | 未知
+	IsQuark        bool   `json:"is_quark"`
+	Source         string `json:"source"`
+	PublishedAt    string `json:"published_at,omitempty"`
+	Size           string `json:"size,omitempty"`
+	ExtractCode    string `json:"extract_code,omitempty"`
+	InfoHash       string `json:"infohash,omitempty"`
+	Landing        string `json:"landing,omitempty"` // transfer | offline | display
+	InLibrary      bool   `json:"in_library"`
+	InLibraryLevel string `json:"in_library_level,omitempty"` // resource | title
+	InLibraryNote  string `json:"in_library_note,omitempty"`
+	LibraryCount   int    `json:"library_count,omitempty"` // 片名级：媒体库同片名条目数
 }
 
 // SourceMeta 是来源的元数据（BR-1 §1）。
 type SourceMeta struct {
 	Name     string `json:"name"`
-	Kind     string `json:"kind"` // tg-channel | site
+	Kind     string `json:"kind"` // tg-channel | site | rss
 	Priority int    `json:"priority"`
 	Tags     string `json:"tags"`
 	Enabled  bool   `json:"enabled"`
@@ -89,26 +109,9 @@ func PanTypeFromURL(raw string) (panType string, isQuark bool) {
 	}
 }
 
-// Normalize 归一化条目：补 Source / PanType / IsQuark / Quality。
+// Normalize 归一化条目：补 Source / PanType / IsQuark / Quality，丢弃无效条目。
 func Normalize(source string, items []Item) []Item {
-	out := make([]Item, 0, len(items))
-	for _, it := range items {
-		it.Source = source
-		it.Title = strings.TrimSpace(it.Title)
-		it.ShareURL = strings.TrimSpace(it.ShareURL)
-		if it.ShareURL == "" {
-			continue
-		}
-		pt, quark := PanTypeFromURL(it.ShareURL)
-		if it.PanType == "" {
-			it.PanType = pt
-		}
-		it.IsQuark = quark
-		if it.Quality == "" {
-			it.Quality = QualityFromTitle(it.Title)
-		}
-		out = append(out, it)
-	}
+	out, _ := NormalizeWithStats(source, items)
 	return out
 }
 
@@ -147,9 +150,13 @@ type Config struct {
 	PerSourceTimeout time.Duration    // 单源独立超时，默认 4s
 	CacheTTL         time.Duration    // 同关键词缓存，默认 10min
 	FailThreshold    int              // 连续失败阈值，默认 3
+	EmptyStreakHint  int              // 空结果连续次数提示阈值，默认 3
 	Now              func() time.Time // 可注入时钟
-	InLibrary        func(Item) bool  // 已在库判定（可选）
-	OnNotice         func(string)     // 上游变更提示回调（可选）
+	InLibrary        func(Item) bool  // 已在库判定（可选，资源级简单回调；保留兼容）
+	// InLibraryDetail 已在库二级判定（可选）：level=resource|title，note 为提示文案。
+	// 设置后优先于 InLibrary。
+	InLibraryDetail func(Item) (level, note string, ok bool)
+	OnNotice        func(string) // 上游变更提示回调（可选）
 }
 
 func (c *Config) applyDefaults() {
@@ -160,7 +167,10 @@ func (c *Config) applyDefaults() {
 		c.CacheTTL = 10 * time.Minute
 	}
 	if c.FailThreshold <= 0 {
-		c.FailThreshold = 3
+		c.FailThreshold = DefaultFailThreshold
+	}
+	if c.EmptyStreakHint <= 0 {
+		c.EmptyStreakHint = DefaultEmptyStreakHint
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -169,44 +179,59 @@ func (c *Config) applyDefaults() {
 
 // SourceOutcome 是单来源在一次检索中的结果（BR-1 §4：按来源分组 + 状态）。
 type SourceOutcome struct {
-	Source    string `json:"source"`
-	Status    string `json:"status"` // ok | failed | timeout | backoff | skipped
-	ElapsedMS int64  `json:"elapsed_ms"`
-	Err       string `json:"error,omitempty"`
-	Items     []Item `json:"items"`
+	Source       string `json:"source"`
+	Status       string `json:"status"`           // ok | degraded | failed | timeout | backoff | skipped
+	Health       string `json:"health,omitempty"` // ok | degraded | failed | disabled（来源健康态）
+	FailCount    int    `json:"fail_count,omitempty"`
+	EmptyStreak  int    `json:"empty_streak,omitempty"`
+	Hint         string `json:"hint,omitempty"` // empty_streak：连续空结果提示
+	InvalidCount int    `json:"invalid_count,omitempty"`
+	ElapsedMS    int64  `json:"elapsed_ms"`
+	Err          string `json:"error,omitempty"`
+	Items        []Item `json:"items"`
 }
 
 // Response 是一次检索的结果。
 type Response struct {
-	RequestID int64           `json:"request_id"`
-	Keyword   string          `json:"keyword"`
-	ElapsedMS int64           `json:"elapsed_ms"`
-	Cached    bool            `json:"cached"`
-	Sources   []SourceOutcome `json:"sources"`
+	RequestID    int64           `json:"request_id"`
+	Keyword      string          `json:"keyword"`
+	Type         string          `json:"type,omitempty"`
+	Year         string          `json:"year,omitempty"`
+	ElapsedMS    int64           `json:"elapsed_ms"`
+	TotalValid   int             `json:"total_valid"`
+	InvalidCount int             `json:"invalid_count"`
+	Cached       bool            `json:"cached"`
+	Sources      []SourceOutcome `json:"sources"`
 }
 
 type cacheEntry struct {
 	items     []Item
+	invalid   int
 	expiresAt time.Time
 }
 
 type inflight struct {
-	done  chan struct{}
-	items []Item
-	err   error
+	done      chan struct{}
+	items     []Item
+	invalid   int
+	elapsedMS int64
+	err       error
 }
 
-// Aggregator 并发查询所有 enabled 来源，单源独立超时，慢源后台继续并写缓存。
+// Aggregator 并发查询所有 enabled 来源，单源独立超时（context 取消），每源并发上限 1。
 type Aggregator struct {
 	st      *store.Store
 	sources []Source
 	cfg     Config
 
-	mu       sync.Mutex
-	cache    map[string]cacheEntry
-	running  map[string]*inflight
-	sem      map[string]chan struct{} // 每源并发上限 1
-	fetchers map[string]Source
+	mu          sync.Mutex
+	cache       map[string]cacheEntry
+	running     map[string]*inflight
+	sem         map[string]chan struct{} // 每源并发上限 1
+	fetchers    map[string]Source
+	enabled     map[string]bool // 运行期启停（与 source 表同步）
+	failStreak  map[string]int
+	emptyStreak map[string]int
 }
 
 // New 构造聚合器并登记来源到 source 表（幂等）。
@@ -214,20 +239,36 @@ func New(st *store.Store, sources []Source, cfg Config) *Aggregator {
 	cfg.applyDefaults()
 	a := &Aggregator{
 		st: st, sources: sources, cfg: cfg,
-		cache:    map[string]cacheEntry{},
-		running:  map[string]*inflight{},
-		sem:      map[string]chan struct{}{},
-		fetchers: map[string]Source{},
+		cache:       map[string]cacheEntry{},
+		running:     map[string]*inflight{},
+		sem:         map[string]chan struct{}{},
+		fetchers:    map[string]Source{},
+		enabled:     map[string]bool{},
+		failStreak:  map[string]int{},
+		emptyStreak: map[string]int{},
 	}
 	for _, s := range sources {
 		m := s.Meta()
 		a.fetchers[m.Name] = s
 		a.sem[m.Name] = make(chan struct{}, 1)
+		a.enabled[m.Name] = m.Enabled
 		if st != nil {
 			_ = st.UpsertSource(context.Background(), store.Source{
 				Name: m.Name, Kind: m.Kind, Priority: m.Priority, Tags: m.Tags,
 				Enabled: m.Enabled, Status: "ok",
 			})
+		}
+	}
+	// 运行期启停以 source 表为准（保留后台已手动停用的状态）。
+	if st != nil {
+		if rows, err := st.ListSources(context.Background()); err == nil {
+			for _, row := range rows {
+				if _, ok := a.fetchers[row.Name]; ok {
+					a.enabled[row.Name] = row.Enabled
+					a.failStreak[row.Name] = row.FailCount
+					a.emptyStreak[row.Name] = row.EmptyStreak
+				}
+			}
 		}
 	}
 	return a
@@ -236,12 +277,45 @@ func New(st *store.Store, sources []Source, cfg Config) *Aggregator {
 // Sources 返回已登记来源（含状态，来自 source 表；无库时回退内存元数据）。
 func (a *Aggregator) Sources(ctx context.Context) ([]store.Source, error) {
 	if a.st != nil {
-		return a.st.ListSources(ctx)
+		rows, err := a.st.ListSources(ctx)
+		if err != nil {
+			return nil, err
+		}
+		a.mu.Lock()
+		enabledCopy := make(map[string]bool, len(a.enabled))
+		for k, v := range a.enabled {
+			enabledCopy[k] = v
+		}
+		a.mu.Unlock()
+		for i := range rows {
+			if v, ok := enabledCopy[rows[i].Name]; ok {
+				rows[i].Enabled = v
+			}
+			if !rows[i].Enabled {
+				rows[i].Status = SourceHealthDisabled
+			}
+		}
+		return rows, nil
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	out := make([]store.Source, 0, len(a.sources))
 	for _, s := range a.sources {
 		m := s.Meta()
-		out = append(out, store.Source{Name: m.Name, Kind: m.Kind, Priority: m.Priority, Tags: m.Tags, Enabled: m.Enabled, Status: "ok"})
+		en := m.Enabled
+		if v, ok := a.enabled[m.Name]; ok {
+			en = v
+		}
+		status := HealthFromFailCount(a.failStreak[m.Name], a.cfg.FailThreshold)
+		if !en {
+			status = SourceHealthDisabled
+		}
+		es := a.emptyStreak[m.Name]
+		src := store.Source{Name: m.Name, Kind: m.Kind, Priority: m.Priority, Tags: m.Tags, Enabled: en, Status: status, FailCount: a.failStreak[m.Name], EmptyStreak: es}
+		if es >= a.cfg.EmptyStreakHint && es > 0 {
+			src.Hint = "empty_streak"
+		}
+		out = append(out, src)
 	}
 	return out, nil
 }
@@ -253,23 +327,47 @@ func (a *Aggregator) Register(s Source) {
 	a.sources = append(a.sources, s)
 	a.fetchers[m.Name] = s
 	a.sem[m.Name] = make(chan struct{}, 1)
+	if _, ok := a.enabled[m.Name]; !ok {
+		a.enabled[m.Name] = m.Enabled
+	}
 	a.mu.Unlock()
 	if a.st != nil {
 		_ = a.st.UpsertSource(context.Background(), store.Source{Name: m.Name, Kind: m.Kind, Priority: m.Priority, Tags: m.Tags, Enabled: m.Enabled, Status: "ok"})
 	}
 }
 
-// Search 执行一次检索：并发查询、独立超时、按来源分组、记历史、标记已在库。
+// Query 是一次检索的输入（BR-1 需求细化 §2.1）。
+type Query struct {
+	Keyword string `json:"keyword"`
+	Type    string `json:"type,omitempty"` // "" | movie | tv | anime | variety | documentary | short
+	Year    string `json:"year,omitempty"`
+}
+
+// Search 执行一次检索（仅关键词；等价于 SearchQuery(Query{Keyword: keyword})）。
 func (a *Aggregator) Search(ctx context.Context, keyword string) (Response, error) {
+	return a.SearchQuery(ctx, Query{Keyword: keyword})
+}
+
+func (a *Aggregator) sourceEnabled(name string, fallback bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if v, ok := a.enabled[name]; ok {
+		return v
+	}
+	return fallback
+}
+
+// SearchQuery 执行一次带筛选条件的检索：并发查询、独立超时、按来源分组、记历史、标记已在库。
+// 每次调用都写入一条新的检索历史（不覆盖旧记录），重跑由调用方用原 Query 再次调用本方法。
+func (a *Aggregator) SearchQuery(ctx context.Context, q Query) (Response, error) {
+	keyword := q.Keyword
 	start := a.cfg.Now()
 	norm := NormalizeKeyword(keyword)
-	resp := Response{Keyword: keyword}
+	resp := Response{Keyword: keyword, Type: q.Type, Year: q.Year}
 
 	type pending struct {
-		src     Source
-		meta    SourceMeta
-		ch      chan *inflight
-		skipped string
+		meta SourceMeta
+		ch   chan *inflight
 	}
 	var jobs []pending
 
@@ -279,27 +377,42 @@ func (a *Aggregator) Search(ctx context.Context, keyword string) (Response, erro
 
 	for _, s := range sourcesCopy {
 		m := s.Meta()
-		if !m.Enabled {
-			resp.Sources = append(resp.Sources, SourceOutcome{Source: m.Name, Status: "skipped", Err: "已停用"})
+		if !a.sourceEnabled(m.Name, m.Enabled) {
+			out := SourceOutcome{Source: m.Name, Status: "skipped", Health: SourceHealthDisabled, Items: []Item{}}
+			a.fillSourceHealth(ctx, &out)
+			out.Status = "skipped"
+			out.Health = SourceHealthDisabled
+			a.fillEmptyStreak(m.Name, &out)
+			resp.Sources = append(resp.Sources, out)
 			continue
 		}
-		// 退避期内跳过（BR-1 §3）。
+		// 已判失效（failed）的源在退避期内跳过；degraded 仍会重试以便累计连续失败/恢复。
 		if st, err := a.sourceRow(ctx, m.Name); err == nil {
-			if st.BackoffUntil != "" {
+			if st.FailCount >= a.cfg.FailThreshold && st.BackoffUntil != "" {
 				if t, perr := time.Parse(time.RFC3339, st.BackoffUntil); perr == nil && t.After(a.cfg.Now()) {
-					resp.Sources = append(resp.Sources, SourceOutcome{Source: m.Name, Status: "backoff", Err: "退避中，稍后重试"})
+					out := SourceOutcome{Source: m.Name, Status: "backoff", Health: SourceHealthFailed, FailCount: st.FailCount, Err: "该来源已失效（退避中）", Items: []Item{}}
+					a.fillSourceHealth(ctx, &out)
+					if out.Health == "" {
+						out.Health = SourceHealthFailed
+					}
+					a.fillEmptyStreak(m.Name, &out)
+					resp.Sources = append(resp.Sources, out)
 					continue
 				}
 			}
 		}
-		// 缓存命中（BR-1 §3：同关键词缓存 10 分钟）。
+		// 缓存命中（BR-1 §3：同关键词缓存 10 分钟）；Type/Year 仅透传与记录，不影响抓取。
 		key := m.Name + "|" + norm
 		a.mu.Lock()
 		if ce, ok := a.cache[key]; ok && a.cfg.Now().Before(ce.expiresAt) {
-			items := append([]Item(nil), ce.items...)
+			items := append([]Item{}, ce.items...)
+			invalid := ce.invalid
 			a.mu.Unlock()
 			resp.Cached = true
-			resp.Sources = append(resp.Sources, SourceOutcome{Source: m.Name, Status: "ok", Items: items})
+			out := SourceOutcome{Source: m.Name, Status: "ok", Items: items, InvalidCount: invalid}
+			a.fillSourceHealth(ctx, &out)
+			a.fillEmptyStreak(m.Name, &out)
+			resp.Sources = append(resp.Sources, out)
 			continue
 		}
 		ch := make(chan *inflight, 1)
@@ -312,11 +425,10 @@ func (a *Aggregator) Search(ctx context.Context, keyword string) (Response, erro
 			ch <- run
 		}
 		a.mu.Unlock()
-		jobs = append(jobs, pending{src: s, meta: m, ch: ch})
+		jobs = append(jobs, pending{meta: m, ch: ch})
 	}
 
-	// 等待每个来源，最多 PerSourceTimeout（慢源后台继续，不阻塞响应）。
-	deadline := a.cfg.Now().Add(a.cfg.PerSourceTimeout)
+	// 等待每个来源；单源超时由 runFetch 的 context 控制（超时/取消记为失败）。
 	var wg sync.WaitGroup
 	outcomes := make([]SourceOutcome, len(jobs))
 	for i, j := range jobs {
@@ -324,21 +436,23 @@ func (a *Aggregator) Search(ctx context.Context, keyword string) (Response, erro
 		go func(i int, j pending) {
 			defer wg.Done()
 			run := <-j.ch
-			wait := time.Until(deadline)
-			if wait < 0 {
-				wait = 0
-			}
-			timer := time.NewTimer(wait)
-			defer timer.Stop()
 			select {
 			case <-run.done:
 				if run.err != nil {
-					outcomes[i] = SourceOutcome{Source: j.meta.Name, Status: "failed", Err: run.err.Error()}
+					status := "failed"
+					if errors.Is(run.err, context.DeadlineExceeded) {
+						status = "timeout"
+					}
+					outcomes[i] = SourceOutcome{Source: j.meta.Name, Status: status, Err: run.err.Error(), ElapsedMS: run.elapsedMS, Items: []Item{}}
 				} else {
-					outcomes[i] = SourceOutcome{Source: j.meta.Name, Status: "ok", Items: append([]Item(nil), run.items...)}
+					outcomes[i] = SourceOutcome{
+						Source: j.meta.Name, Status: "ok",
+						Items:        append([]Item(nil), run.items...),
+						InvalidCount: run.invalid, ElapsedMS: run.elapsedMS,
+					}
 				}
-			case <-timer.C:
-				outcomes[i] = SourceOutcome{Source: j.meta.Name, Status: "timeout", Err: "单源超时，后台继续"}
+			case <-ctx.Done():
+				outcomes[i] = SourceOutcome{Source: j.meta.Name, Status: "failed", Err: ctx.Err().Error(), Items: []Item{}}
 			}
 		}(i, j)
 	}
@@ -358,40 +472,62 @@ func (a *Aggregator) Search(ctx context.Context, keyword string) (Response, erro
 		return resp.Sources[i].Source < resp.Sources[j].Source
 	})
 
+	// 补齐每源 fail_count / health / empty_streak（存储为准）。
+	for i := range resp.Sources {
+		if resp.Sources[i].Status == "skipped" {
+			resp.Sources[i].Health = SourceHealthDisabled
+			resp.Sources[i].Items = []Item{}
+			a.fillEmptyStreak(resp.Sources[i].Source, &resp.Sources[i])
+			continue
+		}
+		a.fillSourceHealth(ctx, &resp.Sources[i])
+		a.fillEmptyStreak(resp.Sources[i].Source, &resp.Sources[i])
+	}
+
+	// 已在库标记（资源级 + 片名级；判定失败按未入库）。
+	a.markInLibrary(ctx, &resp, q.Year)
+
+	// 总计：有效结果数 + 丢弃的无效条目数。
+	totalValid, totalInvalid := 0, 0
+	for _, so := range resp.Sources {
+		totalValid += len(so.Items)
+		totalInvalid += so.InvalidCount
+	}
+	resp.TotalValid = totalValid
+	resp.InvalidCount = totalInvalid
+
 	elapsed := a.cfg.Now().Sub(start)
 	resp.ElapsedMS = elapsed.Milliseconds()
 
-	// 已在库标记（BR-1 §4 决策 4）。
-	if a.cfg.InLibrary != nil {
-		for si := range resp.Sources {
-			for ii := range resp.Sources[si].Items {
-				if a.cfg.InLibrary(resp.Sources[si].Items[ii]) {
-					resp.Sources[si].Items[ii] = withInLibrary(resp.Sources[si].Items[ii])
-				}
-			}
-		}
-	}
-
-	// 记录检索历史（BR-1.4）。
+	// 记录检索历史（BR-1.4）：每次调用写一条新记录，不覆盖旧记录。
 	if a.st != nil {
 		var rows []store.SearchResult
 		srcJSON := make([]map[string]any, 0, len(resp.Sources))
 		hit := 0
 		for _, so := range resp.Sources {
-			srcJSON = append(srcJSON, map[string]any{"source": so.Source, "status": so.Status, "count": len(so.Items), "elapsed_ms": so.ElapsedMS, "error": so.Err})
+			srcJSON = append(srcJSON, map[string]any{
+				"source": so.Source, "status": so.Status, "health": so.Health,
+				"fail_count": so.FailCount, "empty_streak": so.EmptyStreak, "hint": so.Hint,
+				"count": len(so.Items), "invalid_count": so.InvalidCount,
+				"elapsed_ms": so.ElapsedMS, "error": so.Err,
+			})
 			if so.Status == "ok" {
 				hit++
 			}
 			for _, it := range so.Items {
 				rows = append(rows, store.SearchResult{
 					Source: so.Source, Title: it.Title, ShareURL: it.ShareURL,
-					PanType: it.PanType, Quality: it.Quality, PublishedAt: it.PublishedAt,
+					PanType: it.PanType, Quality: it.Quality, ExtractCode: it.ExtractCode,
+					InfoHash: it.InfoHash, Size: it.Size, Landing: it.Landing,
+					InLibrary: it.InLibrary, InLibraryLevel: it.InLibraryLevel,
+					PublishedAt: it.PublishedAt,
 				})
 			}
 		}
 		detail, _ := json.Marshal(srcJSON)
 		id, err := a.st.InsertSearchRequest(ctx, store.SearchRequest{
-			Keyword: keyword, KeywordNorm: norm, StartedAt: start.UTC().Format(time.RFC3339),
+			Keyword: keyword, KeywordNorm: norm, Type: q.Type, Year: q.Year,
+			StartedAt: start.UTC().Format(time.RFC3339),
 			ElapsedMS: resp.ElapsedMS, HitSources: hit, SourceCount: len(resp.Sources), DetailJSON: string(detail),
 		}, rows)
 		if err != nil {
@@ -400,6 +536,84 @@ func (a *Aggregator) Search(ctx context.Context, keyword string) (Response, erro
 		resp.RequestID = id
 	}
 	return resp, nil
+}
+
+// markInLibrary 为结果打「已在库」标记：
+//   - 资源级：HasLandedURL(链接, infohash)，命中 → InLibrary=true, level=resource；
+//   - 片名级：CountLibraryItemsByTitle(title, year) → LibraryCount 与 level=title；
+//   - 两个判定失败都按未入库处理。
+func (a *Aggregator) markInLibrary(ctx context.Context, resp *Response, yearStr string) {
+	year := parseYear(yearStr)
+	titleCounts := map[string]int{}
+	for si := range resp.Sources {
+		for ii := range resp.Sources[si].Items {
+			it := &resp.Sources[si].Items[ii]
+			resourceHit := false
+			if a.st != nil {
+				if ok, err := a.st.HasLandedURL(ctx, it.ShareURL, it.InfoHash); err == nil && ok {
+					resourceHit = true
+				}
+			}
+			if resourceHit {
+				it.InLibrary = true
+				it.InLibraryLevel = "resource"
+			} else if a.cfg.InLibraryDetail != nil {
+				if level, note, ok := a.cfg.InLibraryDetail(*it); ok {
+					it.InLibrary = true
+					it.InLibraryLevel = level
+					it.InLibraryNote = note
+				}
+			} else if a.cfg.InLibrary != nil && a.cfg.InLibrary(*it) {
+				it.InLibrary = true
+				it.InLibraryLevel = "resource"
+			}
+
+			if a.st != nil && strings.TrimSpace(it.Title) != "" {
+				key := it.Title
+				count, seen := titleCounts[key]
+				if !seen {
+					c, err := a.st.CountLibraryItemsByTitle(ctx, key, year)
+					if err != nil {
+						c = 0
+					}
+					count = c
+					titleCounts[key] = count
+				}
+				if count > 0 {
+					it.LibraryCount = count
+					if !it.InLibrary {
+						it.InLibrary = true
+						it.InLibraryLevel = "title"
+						it.InLibraryNote = fmt.Sprintf("片名匹配：媒体库已有 %d 条", count)
+					}
+				}
+			}
+		}
+	}
+}
+
+func parseYear(s string) int {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	digits := make([]byte, 0, 4)
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			digits = append(digits, byte(r))
+			if len(digits) == 4 {
+				break
+			}
+		}
+	}
+	if len(digits) < 4 {
+		return 0
+	}
+	y, err := strconv.Atoi(string(digits))
+	if err != nil {
+		return 0
+	}
+	return y
 }
 
 // withInLibrary 返回带「已在库」标记的条目（BR-1 §4 决策 4）。
@@ -411,6 +625,26 @@ func withInLibrary(it Item) Item {
 // IsInLibrary 判定条目是否已被标记为「已在库」。
 func IsInLibrary(it Item) bool { return it.InLibrary }
 
+// recordCall 更新内存与存储中的来源健康/空结果计数（不自动停用、不自动删除）。
+func (a *Aggregator) recordCall(ctx context.Context, name string, ok bool, itemCount int, errText string) {
+	a.mu.Lock()
+	if ok {
+		a.failStreak[name] = 0
+		if itemCount == 0 {
+			a.emptyStreak[name]++
+		} else {
+			a.emptyStreak[name] = 0
+		}
+	} else {
+		a.failStreak[name]++
+		a.emptyStreak[name] = 0
+	}
+	a.mu.Unlock()
+	if a.st != nil {
+		_, _ = a.st.RecordSourceCall(ctx, name, ok, itemCount, errText, a.cfg.FailThreshold, a.cfg.EmptyStreakHint)
+	}
+}
+
 func (a *Aggregator) sourceRow(ctx context.Context, name string) (store.Source, error) {
 	if a.st == nil {
 		return store.Source{}, errors.New("no store")
@@ -418,37 +652,57 @@ func (a *Aggregator) sourceRow(ctx context.Context, name string) (store.Source, 
 	return a.st.GetSource(ctx, name)
 }
 
-// runFetch 在单源并发上限 1 下执行抓取；慢源后台继续，结果写缓存并记录来源状态（BR-1 §3/§5）。
+// runFetch 在单源并发上限 1 下执行抓取（单源独立超时 + context 取消），
+// 结果写缓存并记录来源状态（BR-1 §3/§4）。
 func (a *Aggregator) runFetch(key, name string, s Source, keyword string, run *inflight) {
+	a.mu.Lock()
 	sem := a.sem[name]
+	a.mu.Unlock()
+	if sem == nil {
+		sem = make(chan struct{}, 1)
+		a.mu.Lock()
+		if a.sem[name] == nil {
+			a.sem[name] = sem
+		}
+		a.mu.Unlock()
+	}
 	sem <- struct{}{}
 	defer func() { <-sem }()
 
-	items, err := s.Fetch(context.Background(), keyword)
-	if err == nil {
-		items = Normalize(name, items)
+	started := a.cfg.Now()
+	fetchCtx, cancel := context.WithTimeout(context.Background(), a.cfg.PerSourceTimeout)
+	defer cancel()
+
+	items, err := s.Fetch(fetchCtx, keyword)
+	if err == nil && fetchCtx.Err() != nil {
+		// 适配器吞掉了取消也要识别为超时失败。
+		err = fetchCtx.Err()
 	}
+	invalid := 0
+	if err == nil {
+		items, invalid = NormalizeWithStats(name, items)
+	} else {
+		items = nil
+	}
+	elapsedMS := a.cfg.Now().Sub(started).Milliseconds()
+	errText := ""
+	if err != nil {
+		errText = err.Error()
+	}
+
+	// 来源状态落库：失败 1 次起 degraded、达到阈值 failed，成功一次恢复 ok 并清零。
+	a.recordCall(context.Background(), name, err == nil, len(items), errText)
 
 	a.mu.Lock()
 	if err == nil {
-		a.cache[key] = cacheEntry{items: items, expiresAt: a.cfg.Now().Add(a.cfg.CacheTTL)}
+		a.cache[key] = cacheEntry{items: append([]Item(nil), items...), invalid: invalid, expiresAt: a.cfg.Now().Add(a.cfg.CacheTTL)}
 	}
 	run.items = items
+	run.invalid = invalid
+	run.elapsedMS = elapsedMS
 	run.err = err
 	delete(a.running, key)
 	a.mu.Unlock()
-
-	// 来源状态落库：成功一次恢复 ok，连续 N 次 failed（BR-1.5）。
-	if a.st != nil {
-		errText := ""
-		if err != nil {
-			errText = err.Error()
-		}
-		if _, rerr := a.st.RecordSourceResult(context.Background(), name, err == nil, errText, a.cfg.FailThreshold); rerr != nil {
-			// 记录状态失败不影响检索结果
-			_ = rerr
-		}
-	}
 	close(run.done)
 }
 

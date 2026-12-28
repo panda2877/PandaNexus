@@ -46,6 +46,10 @@ type Server struct {
 	// Emby 入口层直链拦截：emby item id → pickcode 的短缓存（BR-5 §1 方案 1+2 落地）。
 	embyMu   sync.Mutex
 	embyPick map[string]embyPickEntry
+
+	// BR-1 来源最近检查时间（内存态，按来源名）。
+	sourceMu      sync.Mutex
+	sourceChecked map[string]time.Time
 }
 
 // New 构造服务并注册路由。
@@ -74,6 +78,26 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("GET /api/v1/version", s.withAuth(s.handleAPIVersion))
 	s.mux.HandleFunc("GET /", s.withAuth(s.handleHomePage))
 	s.mux.HandleFunc("GET /search", s.withAuth(s.handleSearchPage))
+	s.mux.HandleFunc("POST /search/paste", s.withAuth(s.handleSearchPastePage))
+	s.mux.HandleFunc("POST /search/offline", s.withAuth(s.handleSearchOfflineSubmit))
+	s.mux.HandleFunc("POST /search/rerun", s.withAuth(s.handleSearchRerunPage))
+	s.mux.HandleFunc("GET /sources", s.withAuth(s.handleSourcesPage))
+	s.mux.HandleFunc("POST /sources/toggle", s.withAuth(s.handleSourcesTogglePage))
+	s.mux.HandleFunc("POST /sources/check", s.withAuth(s.handleSourcesCheckPage))
+	s.mux.HandleFunc("GET /history", s.withAuth(s.handleHistoryPage))
+
+	// BR-1 资源发现 REST API。
+	s.mux.HandleFunc("POST /api/v1/search", s.withAuth(s.handleAPISearch))
+	s.mux.HandleFunc("GET /api/v1/search/history", s.withAuth(s.handleAPISearchHistory))
+	s.mux.HandleFunc("POST /api/v1/search/history/{id}/rerun", s.withAuth(s.handleAPISearchRerun))
+	s.mux.HandleFunc("POST /api/v1/search/rerun", s.withAuth(s.handleAPISearchRerunBody))
+	s.mux.HandleFunc("POST /api/v1/paste", s.withAuth(s.handleAPIPaste))
+	s.mux.HandleFunc("GET /api/v1/sources", s.withAuth(s.handleAPISources))
+	s.mux.HandleFunc("POST /api/v1/sources/{name}/enable", s.withAuth(s.handleAPISourceEnable))
+	s.mux.HandleFunc("POST /api/v1/sources/{name}/disable", s.withAuth(s.handleAPISourceDisable))
+	s.mux.HandleFunc("POST /api/v1/sources/{name}/check", s.withAuth(s.handleAPISourceCheck))
+	s.mux.HandleFunc("GET /api/v1/landing-history", s.withAuth(s.handleAPILandingHistory))
+
 	s.mux.HandleFunc("GET /transfers", s.withAuth(s.handleTransfersPage))
 	s.mux.HandleFunc("POST /transfers", s.withAuth(s.handleTransferSubmit))
 	s.mux.HandleFunc("POST /transfers/retry", s.withAuth(s.handleTransferRetry))

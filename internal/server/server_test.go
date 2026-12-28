@@ -24,6 +24,7 @@ func newTestServer(t *testing.T) (*Server, *store.Store) {
 	t.Cleanup(func() { st.Close() })
 	cfg := config.Default()
 	cfg.Data.Dir = dir
+	cfg.Search.Sources = nil // 测试中来源由用例自行注入，避免默认配置来源写库干扰计数
 	cfg.Media.Root = dir + "/media"
 	cfg.Netdisk.P115Cookie = "SECRET"
 	cfg.TMDB.APIKey = "SECRET"

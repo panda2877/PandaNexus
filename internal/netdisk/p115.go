@@ -34,9 +34,9 @@ var ErrNotConfirmed = errors.New("netdisk: 二维码尚未确认")
 
 // P115 是 115 网盘客户端（扫码绑定 + Cookie 校验）。
 type P115 struct {
-	UA     string
-	HTTP   *http.Client
-	QRBase string // 默认 https://qrcodeapi.115.com
+	UA       string
+	HTTP     *http.Client
+	QRBase   string // 默认 https://qrcodeapi.115.com
 	PassBase string // 默认 https://passportapi.115.com
 }
 
@@ -203,8 +203,8 @@ func (p *P115) ExchangeQR(ctx context.Context, app, uid string) (Cookies, error)
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var env struct {
-		State any `json:"state"`
-		Code  int `json:"code"`
+		State any    `json:"state"`
+		Code  int    `json:"code"`
 		Msg   string `json:"message"`
 		Err   string `json:"error"`
 		Data  struct {

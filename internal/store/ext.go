@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -19,12 +21,47 @@ type Source struct {
 	Enabled      bool
 	Status       string
 	FailCount    int
+	EmptyStreak  int
+	Hint         string // 非持久化：空结果连续 >=3 时提示 "empty_streak"
 	LastOKAt     string
 	LastError    string
 	BackoffUntil string
 }
 
+// SourceState 是来源运行期健康快照（BR-1 §4）。
+type SourceState struct {
+	Name         string
+	Enabled      bool
+	Health       string
+	FailCount    int
+	EmptyStreak  int
+	Hint         string // 非持久化：空结果连续 >=3 时提示 "empty_streak"
+	LastOKAt     string
+	LastError    string
+	BackoffUntil string
+}
+
+var br1SchemaEnsured sync.Map
+var br1SchemaMu sync.Mutex
+
+// ensureBR1Schema 对已存在的老库懒增列（只增列，不删改旧数据）。
+func (s *Store) ensureBR1Schema(ctx context.Context) {
+	if _, ok := br1SchemaEnsured.Load(s); ok {
+		return
+	}
+	br1SchemaMu.Lock()
+	defer br1SchemaMu.Unlock()
+	if _, ok := br1SchemaEnsured.Load(s); ok {
+		return
+	}
+	if ok, err := s.hasColumn(ctx, "source", "empty_streak"); err == nil && !ok {
+		_, _ = s.db.ExecContext(ctx, "ALTER TABLE source ADD COLUMN empty_streak INTEGER NOT NULL DEFAULT 0")
+	}
+	br1SchemaEnsured.Store(s, true)
+}
+
 func (s *Store) UpsertSource(ctx context.Context, src Source) error {
+	s.ensureBR1Schema(ctx)
 	now := nowRFC()
 	enabled := 0
 	if src.Enabled {
@@ -45,6 +82,7 @@ ON CONFLICT(name) DO UPDATE SET
 // RecordSourceResult 记录一次来源调用结果，返回更新后的来源状态。
 // 业务规则（BR-1.5）：单次失败 degraded，连续 3 次 failed，成功一次恢复 ok。
 func (s *Store) RecordSourceResult(ctx context.Context, name string, ok bool, errText string, failThreshold int) (Source, error) {
+	s.ensureBR1Schema(ctx)
 	if failThreshold <= 0 {
 		failThreshold = 3
 	}
@@ -96,12 +134,14 @@ ON CONFLICT(name) DO UPDATE SET
 }
 
 func (s *Store) GetSource(ctx context.Context, name string) (Source, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT name, kind, priority, tags, enabled, status, fail_count, last_ok_at, last_error, backoff_until FROM source WHERE name = ?`, name)
+	s.ensureBR1Schema(ctx)
+	row := s.db.QueryRowContext(ctx, `SELECT name, kind, priority, tags, enabled, status, fail_count, empty_streak, last_ok_at, last_error, backoff_until FROM source WHERE name = ?`, name)
 	return scanSource(row)
 }
 
 func (s *Store) ListSources(ctx context.Context) ([]Source, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, kind, priority, tags, enabled, status, fail_count, last_ok_at, last_error, backoff_until FROM source ORDER BY priority DESC, name ASC`)
+	s.ensureBR1Schema(ctx)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, kind, priority, tags, enabled, status, fail_count, empty_streak, last_ok_at, last_error, backoff_until FROM source ORDER BY priority DESC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +158,7 @@ func (s *Store) ListSources(ctx context.Context) ([]Source, error) {
 }
 
 func (s *Store) SetSourceEnabled(ctx context.Context, name string, enabled bool) error {
+	s.ensureBR1Schema(ctx)
 	v := 0
 	if enabled {
 		v = 1
@@ -126,45 +167,215 @@ func (s *Store) SetSourceEnabled(ctx context.Context, name string, enabled bool)
 	return err
 }
 
+// ListSourceStates 列出所有来源的运行期健康快照。
+func (s *Store) ListSourceStates(ctx context.Context) ([]SourceState, error) {
+	s.ensureBR1Schema(ctx)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, enabled, status, fail_count, empty_streak, last_ok_at, last_error, backoff_until FROM source ORDER BY priority DESC, name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SourceState
+	for rows.Next() {
+		var st SourceState
+		var enabled int
+		if err := rows.Scan(&st.Name, &enabled, &st.Health, &st.FailCount, &st.EmptyStreak, &st.LastOKAt, &st.LastError, &st.BackoffUntil); err != nil {
+			return nil, err
+		}
+		st.Enabled = enabled != 0
+		if !st.Enabled {
+			st.Health = "disabled"
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// RecordSourceCall 记录一次来源调用（成功/失败 + 是否 0 条），更新健康与空结果连续计数。
+// 规则：失败 1 次起 degraded、达到 failThreshold 次 failed、成功一次恢复 ok 并清零；
+// 空结果连续计数不改健康状态；不自动停用、不自动删除。
+func (s *Store) RecordSourceCall(ctx context.Context, name string, ok bool, itemCount int, errText string, failThreshold int, emptyHintThreshold int) (SourceState, error) {
+	s.ensureBR1Schema(ctx)
+	if failThreshold <= 0 {
+		failThreshold = 3
+	}
+	if emptyHintThreshold <= 0 {
+		emptyHintThreshold = 3
+	}
+	now := time.Now().UTC()
+	src, err := s.GetSource(ctx, name)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			src = Source{Name: name, Kind: "site", Enabled: true, Status: "ok"}
+		} else {
+			return SourceState{}, err
+		}
+	}
+	if ok {
+		src.Status = "ok"
+		src.FailCount = 0
+		src.LastOKAt = now.Format(time.RFC3339)
+		src.LastError = ""
+		src.BackoffUntil = ""
+		if itemCount == 0 {
+			src.EmptyStreak++
+		} else {
+			src.EmptyStreak = 0
+		}
+	} else {
+		src.FailCount++
+		src.LastError = errText
+		src.EmptyStreak = 0
+		switch {
+		case src.FailCount >= failThreshold:
+			src.Status = "failed"
+		case src.FailCount >= 1:
+			src.Status = "degraded"
+		default:
+			src.Status = "ok"
+		}
+		backoff := time.Duration(1<<min(src.FailCount-1, 4)) * 30 * time.Second
+		if backoff > 15*time.Minute {
+			backoff = 15 * time.Minute
+		}
+		src.BackoffUntil = now.Add(backoff).Format(time.RFC3339)
+	}
+	enabled := 0
+	if src.Enabled {
+		enabled = 1
+	}
+	nowStr := now.Format(time.RFC3339)
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO source (name, kind, priority, tags, enabled, status, fail_count, empty_streak, last_ok_at, last_error, backoff_until, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(name) DO UPDATE SET
+  status=excluded.status, fail_count=excluded.fail_count, empty_streak=excluded.empty_streak,
+  last_ok_at=excluded.last_ok_at, last_error=excluded.last_error,
+  backoff_until=excluded.backoff_until, updated_at=excluded.updated_at`,
+		src.Name, src.Kind, src.Priority, src.Tags, enabled, src.Status, src.FailCount, src.EmptyStreak,
+		src.LastOKAt, src.LastError, src.BackoffUntil, nowStr, nowStr)
+	if err != nil {
+		return SourceState{}, err
+	}
+	st := SourceState{
+		Name: src.Name, Enabled: src.Enabled, Health: src.Status,
+		FailCount: src.FailCount, EmptyStreak: src.EmptyStreak,
+		LastOKAt: src.LastOKAt, LastError: src.LastError, BackoffUntil: src.BackoffUntil,
+	}
+	if !st.Enabled {
+		st.Health = "disabled"
+	}
+	return st, nil
+}
+
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanSource(r rowScanner) (Source, error) {
 	var s Source
 	var enabled int
-	err := r.Scan(&s.Name, &s.Kind, &s.Priority, &s.Tags, &enabled, &s.Status, &s.FailCount, &s.LastOKAt, &s.LastError, &s.BackoffUntil)
+	err := r.Scan(&s.Name, &s.Kind, &s.Priority, &s.Tags, &enabled, &s.Status, &s.FailCount, &s.EmptyStreak, &s.LastOKAt, &s.LastError, &s.BackoffUntil)
 	s.Enabled = enabled != 0
+	if s.EmptyStreak >= 3 && err == nil {
+		s.Hint = "empty_streak"
+	}
 	return s, err
 }
 
+// SourceStat 是检索历史里单个来源的状态明细（状态 / 条数 / 耗时 / 失败原因）。
+type SourceStat struct {
+	Source    string `json:"source"`
+	Status    string `json:"status"`
+	Count     int    `json:"count"`
+	ElapsedMS int64  `json:"elapsed_ms"`
+	Error     string `json:"error"`
+}
+
 type SearchRequest struct {
-	ID          int64
-	Keyword     string
-	KeywordNorm string
-	StartedAt   string
-	ElapsedMS   int64
-	HitSources  int
-	SourceCount int
-	DetailJSON  string
+	ID           int64
+	Keyword      string
+	KeywordNorm  string
+	Type         string
+	Year         string
+	StartedAt    string
+	ElapsedMS    int64
+	HitSources   int
+	SourceCount  int
+	TotalResults int
+	InvalidCount int
+	Cached       bool
+	DetailJSON   string
+	Sources      []SourceStat
 }
 
 type SearchResult struct {
-	ID          int64
-	RequestID   int64
-	Source      string
-	Title       string
-	ShareURL    string
-	PanType     string
-	Quality     string
-	InLibrary   bool
-	PublishedAt string
+	ID             int64
+	RequestID      int64
+	Source         string
+	Title          string
+	ShareURL       string
+	PanType        string
+	Quality        string
+	ExtractCode    string
+	InfoHash       string
+	Size           string
+	Landing        string
+	InLibrary      bool
+	InLibraryLevel string
+	PublishedAt    string
+}
+
+// ensureSearchSchema 为旧库补齐检索历史的新增列（幂等，向后兼容）。
+func (s *Store) ensureSearchSchema(ctx context.Context) error {
+	additions := []struct{ table, col, ddl string }{
+		{"search_request", "type", "ALTER TABLE search_request ADD COLUMN type TEXT NOT NULL DEFAULT ''"},
+		{"search_request", "year", "ALTER TABLE search_request ADD COLUMN year TEXT NOT NULL DEFAULT ''"},
+		{"search_request", "total_results", "ALTER TABLE search_request ADD COLUMN total_results INTEGER NOT NULL DEFAULT 0"},
+		{"search_request", "invalid_count", "ALTER TABLE search_request ADD COLUMN invalid_count INTEGER NOT NULL DEFAULT 0"},
+		{"search_request", "cached", "ALTER TABLE search_request ADD COLUMN cached INTEGER NOT NULL DEFAULT 0"},
+		{"search_result", "extract_code", "ALTER TABLE search_result ADD COLUMN extract_code TEXT NOT NULL DEFAULT ''"},
+		{"search_result", "info_hash", "ALTER TABLE search_result ADD COLUMN info_hash TEXT NOT NULL DEFAULT ''"},
+		{"search_result", "size", "ALTER TABLE search_result ADD COLUMN size TEXT NOT NULL DEFAULT ''"},
+		{"search_result", "landing", "ALTER TABLE search_result ADD COLUMN landing TEXT NOT NULL DEFAULT ''"},
+		{"search_result", "in_library_level", "ALTER TABLE search_result ADD COLUMN in_library_level TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, a := range additions {
+		has, err := s.hasColumn(ctx, a.table, a.col)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, a.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) InsertSearchRequest(ctx context.Context, r SearchRequest, results []SearchResult) (int64, error) {
+	if err := s.ensureSearchSchema(ctx); err != nil {
+		return 0, err
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	if r.StartedAt == "" {
+		r.StartedAt = now
+	}
+	detail := r.DetailJSON
+	if detail == "" && len(r.Sources) > 0 {
+		if b, err := json.Marshal(r.Sources); err == nil {
+			detail = string(b)
+		}
+	}
+	cached := 0
+	if r.Cached {
+		cached = 1
+	}
 	res, err := s.db.ExecContext(ctx, `
-INSERT INTO search_request (keyword, keyword_norm, started_at, elapsed_ms, hit_sources, source_count, detail_json)
-VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		r.Keyword, r.KeywordNorm, r.StartedAt, r.ElapsedMS, r.HitSources, r.SourceCount, r.DetailJSON)
+INSERT INTO search_request (keyword, keyword_norm, type, year, started_at, elapsed_ms, hit_sources, source_count, total_results, invalid_count, cached, detail_json)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Keyword, r.KeywordNorm, r.Type, r.Year, r.StartedAt, r.ElapsedMS, r.HitSources, r.SourceCount,
+		r.TotalResults, r.InvalidCount, cached, detail)
 	if err != nil {
 		return 0, err
 	}
@@ -175,9 +386,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			inLib = 1
 		}
 		if _, err := s.db.ExecContext(ctx, `
-INSERT INTO search_result (request_id, source, title, share_url, pan_type, quality, in_library, published_at, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, it.Source, it.Title, it.ShareURL, it.PanType, it.Quality, inLib, it.PublishedAt, now); err != nil {
+INSERT INTO search_result (request_id, source, title, share_url, pan_type, quality, extract_code, info_hash, size, landing, in_library, in_library_level, published_at, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, it.Source, it.Title, it.ShareURL, it.PanType, it.Quality, it.ExtractCode, it.InfoHash,
+			it.Size, it.Landing, inLib, it.InLibraryLevel, it.PublishedAt, now); err != nil {
 			return id, err
 		}
 	}
@@ -185,10 +397,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 func (s *Store) ListSearchRequests(ctx context.Context, limit int) ([]SearchRequest, error) {
+	if err := s.ensureSearchSchema(ctx); err != nil {
+		return nil, err
+	}
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, keyword, keyword_norm, started_at, elapsed_ms, hit_sources, source_count, detail_json FROM search_request ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, keyword, keyword_norm, type, year, started_at, elapsed_ms, hit_sources, source_count, total_results, invalid_count, cached, detail_json FROM search_request ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -196,8 +411,17 @@ func (s *Store) ListSearchRequests(ctx context.Context, limit int) ([]SearchRequ
 	var out []SearchRequest
 	for rows.Next() {
 		var r SearchRequest
-		if err := rows.Scan(&r.ID, &r.Keyword, &r.KeywordNorm, &r.StartedAt, &r.ElapsedMS, &r.HitSources, &r.SourceCount, &r.DetailJSON); err != nil {
+		var cached int
+		if err := rows.Scan(&r.ID, &r.Keyword, &r.KeywordNorm, &r.Type, &r.Year, &r.StartedAt,
+			&r.ElapsedMS, &r.HitSources, &r.SourceCount, &r.TotalResults, &r.InvalidCount, &cached, &r.DetailJSON); err != nil {
 			return nil, err
+		}
+		r.Cached = cached != 0
+		if r.DetailJSON != "" {
+			var stats []SourceStat
+			if err := json.Unmarshal([]byte(r.DetailJSON), &stats); err == nil {
+				r.Sources = stats
+			}
 		}
 		out = append(out, r)
 	}
@@ -205,7 +429,10 @@ func (s *Store) ListSearchRequests(ctx context.Context, limit int) ([]SearchRequ
 }
 
 func (s *Store) ListSearchResults(ctx context.Context, requestID int64) ([]SearchResult, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, request_id, source, title, share_url, pan_type, quality, in_library, published_at FROM search_result WHERE request_id = ? ORDER BY id ASC`, requestID)
+	if err := s.ensureSearchSchema(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, request_id, source, title, share_url, pan_type, quality, extract_code, info_hash, size, landing, in_library, in_library_level, published_at FROM search_result WHERE request_id = ? ORDER BY id ASC`, requestID)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +441,8 @@ func (s *Store) ListSearchResults(ctx context.Context, requestID int64) ([]Searc
 	for rows.Next() {
 		var r SearchResult
 		var inLib int
-		if err := rows.Scan(&r.ID, &r.RequestID, &r.Source, &r.Title, &r.ShareURL, &r.PanType, &r.Quality, &inLib, &r.PublishedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.RequestID, &r.Source, &r.Title, &r.ShareURL, &r.PanType, &r.Quality,
+			&r.ExtractCode, &r.InfoHash, &r.Size, &r.Landing, &inLib, &r.InLibraryLevel, &r.PublishedAt); err != nil {
 			return nil, err
 		}
 		r.InLibrary = inLib != 0
