@@ -74,3 +74,28 @@ func TestEnsureDirs(t *testing.T) {
 		}
 	}
 }
+
+func TestP115OrganizeCIDDefaultAndLoad(t *testing.T) {
+	if c := Default(); c.Netdisk.P115OrganizeCID != "0" {
+		t.Fatalf("默认 p115_organize_cid 应为 0，得到 %q", c.Netdisk.P115OrganizeCID)
+	}
+	// 显式配置
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(p, []byte("netdisk:\n  p115_organize_cid: \"123456\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Netdisk.P115OrganizeCID != "123456" {
+		t.Fatalf("p115_organize_cid 未加载: %q", c.Netdisk.P115OrganizeCID)
+	}
+	// 空值回退默认 "0"
+	var c2 Config
+	c2.ApplyDefaults()
+	if c2.Netdisk.P115OrganizeCID != "0" {
+		t.Fatalf("空值应回退 0，得到 %q", c2.Netdisk.P115OrganizeCID)
+	}
+}

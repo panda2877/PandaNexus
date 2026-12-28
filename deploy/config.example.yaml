@@ -60,6 +60,7 @@ tmdb:
 netdisk:
   p115_cookie: ""
   quark_cookie: ""
+  p115_organize_cid: "0"      # 115「待整理目录」cid（目录 ID）：云离线 wp_path_id 与 BR-3 待整理目录的单一事实源；"0" = 115 默认离线目录，真实环境需填待整理目录的 cid
 
 organize:
   threshold: 0.5              # 片名+年份匹配阈值

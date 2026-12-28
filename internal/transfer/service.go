@@ -25,6 +25,7 @@ type Config struct {
 	ReadConcurrency  int             // 只读并发上限（列目录等），默认 2
 	PartSize         int             // 分片大小，默认 4MB（建议 4–8MB）
 	QuarkTempDir     string          // 夸克中转目录，默认 /pandanexus-transfer
+	P115OrganizeCID  string          // 115 待整理目录 cid（云离线 wp_path_id），默认 "0"
 	PollInterval     time.Duration   // 常驻 worker 轮询间隔，默认 30s
 	Now              func() time.Time
 }
@@ -38,6 +39,7 @@ func DefaultConfig() Config {
 		ReadConcurrency:  2,
 		PartSize:         4 << 20,
 		QuarkTempDir:     "/pandanexus-transfer",
+		P115OrganizeCID:  "0",
 		PollInterval:     30 * time.Second,
 		Now:              time.Now,
 	}
@@ -59,6 +61,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.QuarkTempDir == "" {
 		c.QuarkTempDir = d.QuarkTempDir
+	}
+	if c.P115OrganizeCID == "" {
+		c.P115OrganizeCID = d.P115OrganizeCID
 	}
 	if c.PollInterval <= 0 {
 		c.PollInterval = d.PollInterval

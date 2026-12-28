@@ -105,6 +105,10 @@ type TMDB struct {
 type Netdisk struct {
 	P115Cookie  string `yaml:"p115_cookie" json:"p115_cookie"`
 	QuarkCookie string `yaml:"quark_cookie" json:"quark_cookie"`
+	// P115OrganizeCID 是 115「待整理目录」的 cid（115 目录 ID，即云离线提交表单的 wp_path_id）。
+	// 单一事实源：BR-1 云离线提交的目标目录、BR-3 的待整理目录均以此为准。
+	// 默认 "0"（115 默认离线目录）；真实环境需填 115 网页版待整理目录 URL 里的 cid 值。
+	P115OrganizeCID string `yaml:"p115_organize_cid" json:"p115_organize_cid"`
 }
 
 // Playback 是播放入口（302 换链）相关配置（BR-5 方案 1+2）。
@@ -148,6 +152,7 @@ func Default() Config {
 		Data:     Data{Dir: "/opt/pandanexus/data"},
 		Media:    Media{Root: "/opt/pandanexus/media"},
 		TMDB:     TMDB{Lang: "zh-CN", FallbackLang: "en-US"},
+		Netdisk:  Netdisk{P115OrganizeCID: "0"},
 		Organize: Organize{Threshold: 0.5},
 		Patrol: Patrol{
 			Enabled: true, IntervalSec: 600, Sample: 2,
@@ -199,6 +204,10 @@ func (c *Config) ApplyDefaults() {
 	if c.Organize.Threshold <= 0 {
 		c.Organize.Threshold = d.Organize.Threshold
 	}
+	if strings.TrimSpace(c.Netdisk.P115OrganizeCID) == "" {
+		c.Netdisk.P115OrganizeCID = d.Netdisk.P115OrganizeCID
+	}
+	c.Netdisk.P115OrganizeCID = strings.TrimSpace(c.Netdisk.P115OrganizeCID)
 	if strings.TrimSpace(c.Emby.MediaMount) == "" {
 		c.Emby.MediaMount = "/media"
 	}

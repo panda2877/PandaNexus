@@ -194,6 +194,10 @@ func (s *Service) SubmitOffline(ctx context.Context, rawURL, title, source, extr
 	}
 
 	client := offlineClientFactory()
+	// 把配置的 115 待整理目录 cid 注入客户端（wp_path_id），未实现该方法的 fake 保持默认。
+	if setter, ok := client.(interface{ SetOfflinePathID(string) }); ok {
+		setter.SetOfflinePathID(s.cfg.P115OrganizeCID)
+	}
 	var remoteID string
 	if len(torrent) > 0 {
 		name := title

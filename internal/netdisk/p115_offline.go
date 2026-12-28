@@ -24,6 +24,21 @@ type OfflineTask struct {
 // 115 网页版云离线接口基址（2026-12 实测：接口在 115.com/web/lixian/ 下，webapi.115.com 已 404）。
 const p115OfflineDefaultBase = "https://115.com"
 
+// p115OfflineDefaultPathID 是未配置待整理目录 cid 时的回退值：115 默认离线目录。
+const p115OfflineDefaultPathID = "0"
+
+// SetOfflinePathID 设置云离线目标目录 id（wp_path_id，即 115「待整理目录」cid）；空字符串表示用默认 "0"。
+func (p *P115) SetOfflinePathID(id string) {
+	p.OfflinePathID = strings.TrimSpace(id)
+}
+
+func (p *P115) offlinePathID() string {
+	if id := strings.TrimSpace(p.OfflinePathID); id != "" {
+		return id
+	}
+	return p115OfflineDefaultPathID
+}
+
 // p115OfflineBase 可注入的 115 云离线接口 base；为空时使用 p115OfflineDefaultBase（便于 httptest 单测）。
 var p115OfflineBase string
 
@@ -160,13 +175,14 @@ func (p *P115) readOfflineResponse(resp *http.Response, op string) (offlineEnvel
 // OfflineAddURL 提交磁力 / .torrent 直链到 115 云离线，返回 115 任务 ID（info_hash）。
 // 真实端点：POST https://115.com/web/lixian/?ct=lixian&ac=add_task_url（表单 url + wp_path_id）。
 // 2026-12 实测：磁力与 .torrent 直链均可直接提交；成功响应带 info_hash。
+// wp_path_id 取 p.OfflinePathID（配置 netdisk.p115_organize_cid = 115 待整理目录 cid），未配置回退 0。
 func (p *P115) OfflineAddURL(ctx context.Context, cookie, rawURL string) (string, error) {
 	if strings.TrimSpace(rawURL) == "" {
 		return "", &ErrP115API{Msg: "115 云离线失败：参数错误（链接为空）"}
 	}
 	form := url.Values{
 		"url":        {rawURL},
-		"wp_path_id": {"0"},
+		"wp_path_id": {p.offlinePathID()},
 	}.Encode()
 	req, err := http.NewRequestWithContext(ctx, "POST", p.offlineBaseURL()+"/web/lixian/?ct=lixian&ac=add_task_url", strings.NewReader(form))
 	if err != nil {

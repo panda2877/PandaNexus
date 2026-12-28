@@ -150,3 +150,40 @@ func TestOfflineListError(t *testing.T) {
 		t.Fatalf("期望登录失效错误，得到 %v", err)
 	}
 }
+
+func TestOfflineAddURLPathIDFromConfig(t *testing.T) {
+	var mu sync.Mutex
+	var gotPathID string
+	withOfflineServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		mu.Lock()
+		gotPathID = r.Form.Get("wp_path_id")
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":true,"errno":0,"errcode":0,"info_hash":"h-path"}`))
+	}))
+
+	p := NewP115()
+	// 配置了待整理目录 cid（netdisk.p115_organize_cid）
+	p.SetOfflinePathID(" 1234567890 ")
+	if _, err := p.OfflineAddURL(context.Background(), "c", "magnet:?xt=urn:btih:abc"); err != nil {
+		t.Fatalf("提交失败: %v", err)
+	}
+	mu.Lock()
+	got := gotPathID
+	mu.Unlock()
+	if got != "1234567890" {
+		t.Fatalf("wp_path_id 应来自配置，得到 %q", got)
+	}
+	// 清空后回退默认 "0"
+	p.SetOfflinePathID("")
+	if _, err := p.OfflineAddURL(context.Background(), "c", "magnet:?xt=urn:btih:abc"); err != nil {
+		t.Fatalf("提交失败: %v", err)
+	}
+	mu.Lock()
+	got = gotPathID
+	mu.Unlock()
+	if got != "0" {
+		t.Fatalf("未配置应回退 0，得到 %q", got)
+	}
+}
