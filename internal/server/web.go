@@ -715,7 +715,7 @@ func (s *Server) prepareWeb() {
 			p115Adapter = transfer.NewP115Adapter(s.p115, s.cred)
 		}
 		quark := transfer.NewQuarkAdapter(s.cred, s.cfg.Transfer.QuarkTempDir)
-		s.transfer = transfer.NewService(s.st, p115Adapter, quark, transfer.NewHTTPDownloader(http.DefaultClient), s.cred, transfer.FromConfig(s.cfg.Transfer))
+		s.transfer = transfer.NewService(s.st, p115Adapter, quark, transfer.NewHTTPDownloader(http.DefaultClient), s.cred, transfer.FromConfig(s.cfg.Transfer, s.cfg.Netdisk))
 	}
 	if s.agg == nil {
 		// BR-1：从配置的来源清单构建可插拔来源表（BuildSources 合并前为契约桩）。

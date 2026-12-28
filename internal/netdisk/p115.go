@@ -38,6 +38,9 @@ type P115 struct {
 	HTTP     *http.Client
 	QRBase   string // 默认 https://qrcodeapi.115.com
 	PassBase string // 默认 https://passportapi.115.com
+	// OfflinePathID 是 115 云离线目标目录 id（表单 wp_path_id = 115「待整理目录」cid）。
+	// 空则回退 "0"（115 默认离线目录）。由配置 netdisk.p115_organize_cid 注入。
+	OfflinePathID string
 }
 
 // NewP115 构造 115 客户端。

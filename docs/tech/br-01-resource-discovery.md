@@ -164,12 +164,13 @@
 
 ### 真实接口回填（2026-12-28，真实 115 账号实测）
 
-- 提交：`POST https://115.com/web/lixian/?ct=lixian&ac=add_task_url`，表单 `url=<磁力或 .torrent 直链>&wp_path_id=0`；成功返回 `state=true` + `info_hash`（任务 ID）。
+- 提交：`POST https://115.com/web/lixian/?ct=lixian&ac=add_task_url`，表单 `url=<磁力或 .torrent 直链>&wp_path_id=<c>`；成功返回 `state=true` + `info_hash`（任务 ID）。
 - 失败样例：`{"state":false,"error_msg":"错误的链接","errno":0,"errcode":10004}`（错误提示优先取 `error_msg`，`errno` 可能为 0，取非 0 的 `errcode`）。
 - 列表：`GET https://115.com/web/lixian/?ct=lixian&ac=task_lists&page=N`，顶层 `tasks[]`（`info_hash` / `name` / `status` 0 等待、1 下载中或等待、2 完成、-1 失败 / `percentDone` / `display_status` / `status_text` / `errmsg`），按 `page_count` 逐页拉取。
 - `.torrent` 直链可直接喂 115 云离线（已实测提交成功）；115 网页版无 seed 文件上传接口（`ac=add_task_torrent` 返回 `undefined action!`），`OfflineAddTorrent` 保留契约但明确报错，不静默。
-- 遗留：提交时 `wp_path_id` 固定 `0`（115 默认离线目录）；与「离线完成后进入 115 待整理目录（BR-3）」的目录映射待定（需取待整理目录 cid）。
+- 目标目录（`wp_path_id`）由配置 `netdisk.p115_organize_cid` 提供（默认 `"0"` = 115 默认离线目录），即 115「待整理目录」的 cid，是 BR-1 云离线提交与 BR-3 待整理目录共用的**单一事实源**：`internal/config/config.go`（`Netdisk.P115OrganizeCID`，`Default()` 为 `"0"`）→ `internal/transfer/config.go`（`FromConfig`，`Config.P115OrganizeCID`）→ `internal/transfer/offline.go`（`SubmitOffline` 调 `P115.SetOfflinePathID`）→ `internal/netdisk/p115_offline.go`（`OfflineAddURL` 表单 `wp_path_id`，空则回退 `0`）。
+- 遗留：默认值保持 `0`；真实环境需先建 115 待整理目录并取其 cid 填到 `netdisk.p115_organize_cid`（文档不臆造具体 cid）。
 
 ### 仍需真实环境验证
 
-- 无（115 云离线真实提交/查询/失败原因已回填）
+- 115 待整理目录 cid：需在真实环境创建待整理目录后，将其 cid 填入 `netdisk.p115_organize_cid`（未填时仍走 115 默认离线目录 `0`）；带自定义 cid 的 `wp_path_id` 提交尚未在真实 115 账号实测。

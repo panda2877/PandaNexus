@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"pandanexus/internal/config"
 	"pandanexus/internal/netdisk"
 	"pandanexus/internal/store"
 )
@@ -260,5 +261,47 @@ func TestNormalizeMagnetInfoHash(t *testing.T) {
 	}
 	if NormalizeMagnetInfoHash("https://pan.baidu.com/s/1") != "" {
 		t.Fatal("非磁力应返回空")
+	}
+}
+
+// 云离线目标目录 cid 来自配置（netdisk.p115_organize_cid → transfer.Config.P115OrganizeCID）。
+func TestSubmitOfflineTargetPathIDFromConfig(t *testing.T) {
+	var mu sync.Mutex
+	var gotPathID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/web/lixian/" || r.URL.Query().Get("ac") != "add_task_url" {
+			t.Errorf("unexpected %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		_ = r.ParseForm()
+		mu.Lock()
+		gotPathID = r.Form.Get("wp_path_id")
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":true,"errno":0,"errcode":0,"info_hash":"h-dir"}`))
+	}))
+	defer srv.Close()
+	netdisk.SetOfflineBaseURL(srv.URL)
+	t.Cleanup(func() { netdisk.SetOfflineBaseURL("") })
+
+	svc, _, _, ctx := newOfflineTestService(t)
+	svc.cfg.P115OrganizeCID = "987654321"
+
+	if _, _, err := svc.SubmitOffline(ctx, "magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01", "目录片", "源", "", nil); err != nil {
+		t.Fatalf("提交失败: %v", err)
+	}
+	mu.Lock()
+	got := gotPathID
+	mu.Unlock()
+	if got != "987654321" {
+		t.Fatalf("wp_path_id 应来自配置，得到 %q", got)
+	}
+
+	// FromConfig 把 netdisk.p115_organize_cid 接入 transfer.Config；未配置保持 0
+	cfg := FromConfig(config.Transfer{}, config.Netdisk{P115OrganizeCID: " 4242 "})
+	if cfg.P115OrganizeCID != "4242" {
+		t.Fatalf("FromConfig 未接入待整理目录 cid: %q", cfg.P115OrganizeCID)
+	}
+	if cfg := FromConfig(config.Transfer{}, config.Netdisk{}); cfg.P115OrganizeCID != "0" {
+		t.Fatalf("未配置应回退 0，得到 %q", cfg.P115OrganizeCID)
 	}
 }
