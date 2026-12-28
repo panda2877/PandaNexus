@@ -61,6 +61,12 @@ func NewService(st *store.Store, p linkprovider.Provider, cfg Config) (*Service,
 
 func (s *Service) now() time.Time { return s.cfg.Now().UTC() }
 
+// RenewPolicy 返回当前续期策略（巡检调度用）。
+func (s *Service) RenewPolicy() RenewPolicy { return s.cfg.RenewPolicy }
+
+// RenewSkew 返回到期前提前续期的时长（巡检调度用）。
+func (s *Service) RenewSkew() time.Duration { return s.cfg.RenewSkew }
+
 // IndexResult 是 Index 的返回。
 type IndexResult struct {
 	TaskID      int64

@@ -151,6 +151,7 @@
 - 续期归属：**中枢自研**（选项 B 下）。不把续期交给神医助手，避免播放链路依赖 Emby 第三方插件（BR-R7）。若 M-7 证实神医助手已稳定承担续期，可作为**备选兜底**保留，但中枢自研路径必须可用。
 - **UA 绑定下的续期规则（2026-12-27 定）**：`library.Renew` 必须用 `strm_link.player_ua` 重新取链（空则用 `config.playback.default_ua`），否则新链对原播放器 403；`mode=redirect` 无 `expires_at`，续期直接 skipped。（代码 `internal/library/service.go` / `internal/linkprovider` `UAProvider`。）
 - 抽检与续期频率：低并发 + 随机抖动 + 失败退避；仅对样本或临近到期条目做探测，**禁止全库高频 HEAD**（BR-R1）。抽检结果进 BR-7 健康项。
+- **实现（2026-12-28，`internal/ratelimit` + `internal/patrol`）**：`ratelimit.Limiter` 串行化外部请求（单并发）、下次间隔 `min_gap ± jitter`、连续失败指数退避（`backoff_base` 起、封顶 `backoff_max`，成功后重置）。取链侧由 `linkprovider.P115Provider` 内置限流器保护；巡检侧 `patrol.Patrol` 每轮：① 对 `mode=direct` 且到续期点的 `strm_link` 调 `library.Renew`；② 取 `last_check_at` 最旧的 `sample` 条做探测（`probe.ProbeURL` 跟随 302 到 115 CDN）→ 写 `probe_record`（`/health` 最近探测）、回写 `strm_link.check_result`、并随本轮落 `report` 表（`/reports` 报告页可见摘要与 `details` 明细）。轮间隔 `interval_sec`（默认 600s，+0~25% 抖动）；启动后首轮延后 ≤ interval/4，避开重启时刻打外部接口。配置段 `patrol:`（`enabled` 默认 true、`sample` 2、`min_gap_ms` 1500、`jitter` 0.3、`backoff_base_ms` 30000、`backoff_max_ms` 600000）。
 - 直链 URL 若多次取链结果相同（服务端稳定链），入库时比对 `url_hash`，相同则不重写文件（幂等）。
 
 #### 4.3 降级边界（BR-R4 / BR-A9）
@@ -321,6 +322,7 @@ BR-2 转存/跨盘复制 done
 | B-4.2 | 115 文件被删 → 404 → 标失效，不删 `.strm` | 用不存在的 pickcode（`zzzznonexistentpc9`）建条目（id=3，redirect 模式入库不取链）→ `refresh` 触发取链 | 115 返回 `state=false errno=50015 msg=文件不存在或已删除` → 适配器映射 50015 → HTTP 404 → `action=invalidated failure=resource_deleted` → 条目状态 **失效**；`.strm` 保留 |
 | B-4.3 | 中枢停机时已回写的 `.strm` 仍可播（BR-A9） | 条目 id=2 处于 `mode=direct` 时 `systemctl stop pandanexus`（服务 inactive）→ 直接 `curl -r 0-1023 -A Infuse/7.6 <strm 里的 CDN URL>` | **206 Partial Content**（`Server: AliyunOSS`，不经中枢）；随后 `systemctl start` 恢复 `health=200` |
 | B-4.4 | 入口层拆成独立网关后，中枢挂掉仍可播（`redirect` 模式，含换链） | 新增 `pandanexus gateway`（对外 0.0.0.0:8080；中枢改 127.0.0.1:8081）；`systemctl stop pandanexus` → curl `:8080` | `/healthz` → **502**（中枢不可用）；`/emby/System/Info/Public` → **200**；`/emby/Videos/7/stream?static=true` → **302** → `/play/c61lekjsvw6k7dmci` → **302** → 115 CDN；外部 NAT 入口 `http://103.39.66.167:60725` 结果一致；`systemctl start pandanexus` 后恢复 |
+| B-5.1 | 取链/探测频率遵守 BR-R1（单并发、抖动退避），探针结果落库进报告页 | `pandanexus patrol --config …` 跑一轮；服务内 `patrol.Loop` 按 `interval_sec` 周期跑 | 单测 `internal/patrol`（4 个，含未到续期点不续期、探测 403 → failed 落库、Loop ctx 取消退出）全绿；真机 `patrol-20261228T065717`：ok，1 条 `probe link/c61lekjsvw6k7dmci 716ms 可拉流（206 + Range 206）`；`probe_record` 1 行 `ok/deep`，`strm_link.check_result=ok` + `last_check_at` 更新，`report` 表摘要含 `details`；`journalctl` 见「低频巡检已启用（轮间隔 600s，每轮抽检 2 条，取链/探测节流 1500ms 起抖动 30%）」 |
 
 补充修复（演练中暴露）：`netdisk` 取链失败响应原本只解析 `code`，115 新接口把业务码放在 `errno` 且文案在 `msg`，
 导致「文件不存在/已删除」被归为 unknown(502)。已在 `internal/netdisk/p115_files.go` 解析 `errno`/`msg`，

@@ -306,6 +306,67 @@ FROM strm_link WHERE media_item_id = ?`, mediaItemID).Scan(
 	return l, nil
 }
 
+// ListStrmLinks 返回全部 strm_link（巡检用：到期续期扫描）。
+func (s *Store) ListStrmLinks(ctx context.Context) ([]Link, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT media_item_id, file_id, pickcode, mode, player_ua, player_ua_hits, multi_ua, url, url_hash, issued_at, expires_at,
+       renewed_at, check_result, failure_kind, raw_error
+FROM strm_link ORDER BY media_item_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Link
+	for rows.Next() {
+		var l Link
+		var multiUA int
+		if err := rows.Scan(
+			&l.MediaItemID, &l.FileID, &l.Pickcode, &l.Mode, &l.PlayerUA, &l.PlayerUAHits, &multiUA, &l.URL, &l.URLHash,
+			&l.IssuedAt, &l.ExpiresAt, &l.RenewedAt, &l.CheckResult, &l.FailureKind, &l.RawError); err != nil {
+			return nil, err
+		}
+		l.MultiUA = multiUA != 0
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// LinkPatrolRow 是巡检抽检用的 strm_link 快照（含最近检测时间，用于样本轮转）。
+type LinkPatrolRow struct {
+	MediaItemID int64
+	Pickcode    string
+	Mode        string
+	PlayerUA    string
+	URL         string
+	ExpiresAt   string
+	CheckResult string
+	LastCheckAt string
+}
+
+// ListLinksForPatrol 取本轮抽检样本：按 last_check_at 升序（从未检测过的最前），最多 limit 条。
+// 用于 BR-R1「只对样本或临近到期条目做探测，禁止全库高频 HEAD」。
+func (s *Store) ListLinksForPatrol(ctx context.Context, limit int) ([]LinkPatrolRow, error) {
+	if limit <= 0 {
+		limit = 1
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT media_item_id, pickcode, mode, player_ua, url, expires_at, check_result, COALESCE(last_check_at, '')
+FROM strm_link ORDER BY COALESCE(last_check_at, '') ASC, media_item_id ASC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LinkPatrolRow
+	for rows.Next() {
+		var r LinkPatrolRow
+		if err := rows.Scan(&r.MediaItemID, &r.Pickcode, &r.Mode, &r.PlayerUA, &r.URL, &r.ExpiresAt, &r.CheckResult, &r.LastCheckAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // UpdateStrmLinkCheck 记录一次直链检测结果（last_check_at / check_result / failure_kind / raw_error）。
 // 只写 strm_link，不改 media_item.state（失效分类不自动改条目状态，状态迁移走 library 显式方法）。
 func (s *Store) UpdateStrmLinkCheck(ctx context.Context, mediaItemID int64, checkResult, failureKind, rawError string) error {

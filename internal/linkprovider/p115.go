@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"pandanexus/internal/netdisk"
+	"pandanexus/internal/ratelimit"
 )
 
 // UAProvider 是「按播放器 UA 取链」的扩展接口（BR-5 方案 1+2）。
@@ -19,10 +20,12 @@ type UAProvider interface {
 }
 
 // P115Provider 是 115 的真实取链适配器：pickcode → 直链 + 过期时间。
+// 取链请求统一经 ratelimit.Limiter 节流（BR-R1：单并发 + 抖动 + 失败退避）。
 type P115Provider struct {
 	client    *netdisk.P115
 	cookie    func(ctx context.Context) (string, error)
 	defaultUA string
+	limiter   *ratelimit.Limiter
 }
 
 // NewP115Provider 构造 115 取链适配器；cookie 回调返回已绑定的 115 Cookie（从加密存储读）。
@@ -34,7 +37,18 @@ func NewP115Provider(client *netdisk.P115, cookie func(ctx context.Context) (str
 	if defaultUA == "" {
 		defaultUA = netdisk.DefaultUA
 	}
-	return &P115Provider{client: client, cookie: cookie, defaultUA: defaultUA}
+	return &P115Provider{
+		client: client, cookie: cookie, defaultUA: defaultUA,
+		limiter: ratelimit.New(ratelimit.DefaultConfig()),
+	}
+}
+
+// SetLimiter 覆盖默认节流器（测试或按配置定制）。传 nil 会恢复默认。
+func (p *P115Provider) SetLimiter(l *ratelimit.Limiter) {
+	if l == nil {
+		l = ratelimit.New(ratelimit.DefaultConfig())
+	}
+	p.limiter = l
 }
 
 // Fetch 用默认 UA 取链（入库/演示场景）。
@@ -57,8 +71,19 @@ func (p *P115Provider) FetchWithUA(ctx context.Context, pickcode, ua string) (st
 	if cookie == "" {
 		return "", time.Time{}, &FetchError{Status: 401, Body: "115 cookie not bound"}
 	}
-	info, err := p.client.DownloadURLWithUA(ctx, cookie, pickcode, ua)
-	if err != nil {
+	var (
+		info *netdisk.DownloadInfo
+		err2 error
+	)
+	lim := p.limiter
+	if lim == nil {
+		lim = ratelimit.New(ratelimit.DefaultConfig())
+		p.limiter = lim
+	}
+	if err := lim.Do(ctx, func() error {
+		info, err2 = p.client.DownloadURLWithUA(ctx, cookie, pickcode, ua)
+		return err2
+	}); err != nil {
 		var apiErr *netdisk.ErrP115API
 		if errors.As(err, &apiErr) {
 			return "", time.Time{}, &FetchError{Status: p115Status(apiErr.Code), Body: apiErr.Msg}

@@ -31,3 +31,16 @@ netdisk:
 organize:
   threshold: 0.5              # 片名+年份匹配阈值
   rules_file: ""              # 二级分类规则文件（JSON），空则用内置口径
+
+gateway:
+  addr: "0.0.0.0:8080"        # 入口层常驻网关监听（对外；NAT 指向这里）
+  hub: "http://127.0.0.1:8081" # 中枢内部地址
+
+patrol:
+  enabled: true               # BR-5 步骤 5：低频巡检（到期续期 + 样本抽检）
+  interval_sec: 600           # 每轮间隔（秒，+0~25% 抖动）
+  sample: 2                   # 每轮抽检条目数（按 last_check_at 最旧轮转）
+  min_gap_ms: 1500            # 两次外部请求最小间隔（毫秒，±jitter）
+  jitter: 0.3                 # 抖动比例 0..1
+  backoff_base_ms: 30000      # 失败退避起始（毫秒）
+  backoff_max_ms: 600000      # 失败退避封顶（毫秒）

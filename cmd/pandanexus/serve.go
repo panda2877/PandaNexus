@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"pandanexus/internal/config"
+	"pandanexus/internal/patrol"
 	"pandanexus/internal/server"
 	"pandanexus/internal/store"
 )
@@ -46,6 +47,17 @@ func runServe(args []string) error {
 	srv := server.New(cfg, st, version)
 	if err := srv.SeedExposures(ctx); err != nil {
 		log.Printf("serve: 写入暴露面清单失败: %v", err)
+	}
+	// BR-5 步骤 5（B-5.1）：低频巡检（到期续期 + 样本抽检 + 探针落库/报告页），BR-R1 节流。
+	if cfg.Patrol.Enabled {
+		if lib := srv.Library(); lib != nil {
+			pt := patrol.New(st, lib, srv.Report(), patrol.FromConfig(cfg.Patrol, cfg.Playback.DefaultUA))
+			go pt.Loop(ctx)
+			log.Printf("serve: 低频巡检已启用（轮间隔 %ds，每轮抽检 %d 条，取链/探测节流 %dms 起抖动 %.0f%%）",
+				cfg.Patrol.IntervalSec, cfg.Patrol.Sample, cfg.Patrol.MinGapMS, cfg.Patrol.Jitter*100)
+		} else {
+			log.Printf("serve: 未绑定 115 凭据，巡检不启动")
+		}
 	}
 	listen := cfg.Server.Addr
 	if *addr != "" {

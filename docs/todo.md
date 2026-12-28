@@ -122,11 +122,11 @@
 - ✅ B-4.3 中枢停机（`systemctl stop pandanexus`）时已回写的直链 `.strm` 直接 curl → 206（不经中枢）
 - ✅ B-4.4 入口层拆成独立常驻网关（`pandanexus gateway`，0.0.0.0:8080；中枢改 127.0.0.1:8081，`pandanexus-gateway.service` 独立 systemd unit）→ 中枢停机后 `/emby` 反代 200、拉流拦截 302、`/play` 换链 302 全正常（`/healthz` 502），NAT 入口同样生效
 - ✅ 验收记录已写入 `docs/tech/br-05-library-playback.md` §13
-- 遗留：降级/失效为终态（P3+ 自动恢复）；Renew/Refresh 尚无周期调度（BR-7 巡检接入）
+- 遗留：降级/失效为终态（P3+ 自动恢复）；已接入周期调度（`patrol.Loop`：到期 Renew + 样本抽检，见 B-5.1）；`Refresh` 仍靠手动/API
 
 ### 步骤 5 — 风控与观测
 
-- B-5.1 取链/探测频率遵守 BR-R1（单并发、抖动退避），探针结果落库进报告页
+- ✅ B-5.1 取链/探测频率遵守 BR-R1（单并发、抖动退避）：`internal/ratelimit`（单并发 + min_gap±jitter + 指数退避）接入 `linkprovider.P115Provider` 与 `internal/patrol`；探针结果落库进报告页（`probe_record` / `strm_link.check_result` / `report` 摘要含 `details`）；真机 `patrol-20261228T065717` 验证通过，`serve` 内置 `patrol.Loop`（默认 600s/轮、每轮 2 条）
 
 ### 步骤 6 — 回填文档
 

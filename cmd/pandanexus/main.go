@@ -41,6 +41,8 @@ func run(args []string) error {
 		return runProbe(args[1:])
 	case "library":
 		return runLibrary(args[1:])
+	case "patrol":
+		return runPatrol(args[1:])
 	case "serve":
 		return runServe(args[1:])
 	case "gateway":
@@ -68,6 +70,7 @@ func usage() {
   pandanexus probe serve --addr 127.0.0.1:8888 [--ttl 30m] [--emit-strm FILE]
   pandanexus serve [--config /opt/pandanexus/config.yaml] [--addr HOST:PORT]
   pandanexus gateway [--config /opt/pandanexus/config.yaml] [--addr HOST:PORT] [--hub URL]
+  pandanexus patrol  [--config /opt/pandanexus/config.yaml] [--json]
   pandanexus verify [--db FILE] [--root DIR]
 `)
 }

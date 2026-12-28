@@ -104,6 +104,17 @@ func (s *Service) AppendRound(ctx context.Context, r Round) error {
 		"round_id": r.ID, "started_at": r.StartedAt, "elapsed_ms": r.ElapsedMS, "ok": r.OK,
 		"items": len(r.Items), "failed": countNotOK(r.Items),
 	}
+	// 摘要带前 8 条明细（已脱敏），供报告页直接看探针/续期结论。
+	for i, it := range r.Items {
+		if i >= 8 {
+			break
+		}
+		if _, exists := summary["details"]; !exists {
+			summary["details"] = []string{}
+		}
+		d := fmt.Sprintf("%s %s %s", it.Target, it.Result, it.Detail)
+		summary["details"] = append(summary["details"].([]string), strings.TrimSpace(d))
+	}
 	if err := writeJSON(sumPath, summary); err != nil {
 		return err
 	}

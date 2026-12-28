@@ -24,6 +24,7 @@ type Config struct {
 	Playback Playback `yaml:"playback" json:"playback"`
 	Gateway  Gateway  `yaml:"gateway" json:"gateway"`
 	Organize Organize `yaml:"organize" json:"organize"`
+	Patrol   Patrol   `yaml:"patrol" json:"patrol"`
 }
 
 // Gateway 是入口层常驻播放网关（BR-R4 降级路径，独立于中枢的进程）。
@@ -81,6 +82,17 @@ type Organize struct {
 	RulesFile string  `yaml:"rules_file" json:"rules_file"`
 }
 
+// Patrol 是 BR-5 步骤 5 的低频巡检与外部请求节流配置（BR-R1：单并发 + 抖动 + 失败退避）。
+type Patrol struct {
+	Enabled       bool    `yaml:"enabled" json:"enabled"`                 // 是否启用巡检调度（默认 true）
+	IntervalSec   int     `yaml:"interval_sec" json:"interval_sec"`       // 巡检轮间隔（秒），默认 600
+	Sample        int     `yaml:"sample" json:"sample"`                   // 每轮抽检条目数，默认 2
+	MinGapMS      int     `yaml:"min_gap_ms" json:"min_gap_ms"`           // 两次外部请求最小间隔（毫秒），默认 1500
+	Jitter        float64 `yaml:"jitter" json:"jitter"`                   // 间隔/退避抖动比例 0..1，默认 0.3
+	BackoffBaseMS int     `yaml:"backoff_base_ms" json:"backoff_base_ms"` // 首次失败退避（毫秒），默认 30000
+	BackoffMaxMS  int     `yaml:"backoff_max_ms" json:"backoff_max_ms"`   // 退避上限（毫秒），默认 600000
+}
+
 // Default 返回缺省配置。
 func Default() Config {
 	return Config{
@@ -89,6 +101,10 @@ func Default() Config {
 		Media:    Media{Root: "/opt/pandanexus/media"},
 		TMDB:     TMDB{Lang: "zh-CN", FallbackLang: "en-US"},
 		Organize: Organize{Threshold: 0.5},
+		Patrol: Patrol{
+			Enabled: true, IntervalSec: 600, Sample: 2,
+			MinGapMS: 1500, Jitter: 0.3, BackoffBaseMS: 30000, BackoffMaxMS: 600000,
+		},
 	}
 }
 
@@ -132,6 +148,24 @@ func (c *Config) ApplyDefaults() {
 	}
 	if strings.TrimSpace(c.Emby.MediaMount) == "" {
 		c.Emby.MediaMount = "/media"
+	}
+	if c.Patrol.IntervalSec <= 0 {
+		c.Patrol.IntervalSec = d.Patrol.IntervalSec
+	}
+	if c.Patrol.Sample <= 0 {
+		c.Patrol.Sample = d.Patrol.Sample
+	}
+	if c.Patrol.MinGapMS <= 0 {
+		c.Patrol.MinGapMS = d.Patrol.MinGapMS
+	}
+	if c.Patrol.Jitter <= 0 {
+		c.Patrol.Jitter = d.Patrol.Jitter
+	}
+	if c.Patrol.BackoffBaseMS <= 0 {
+		c.Patrol.BackoffBaseMS = d.Patrol.BackoffBaseMS
+	}
+	if c.Patrol.BackoffMaxMS <= 0 {
+		c.Patrol.BackoffMaxMS = d.Patrol.BackoffMaxMS
 	}
 }
 

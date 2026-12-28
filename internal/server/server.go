@@ -94,6 +94,12 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 // Handler 返回 http.Handler（测试用）。
 func (s *Server) Handler() http.Handler { return s.mux }
 
+// Library 返回入库/换链服务（巡检调度用）；缺凭据时为 nil。
+func (s *Server) Library() *library.Service { return s.library }
+
+// Report 返回报告服务（巡检轮次落库用）。
+func (s *Server) Report() *report.Service { return s.report }
+
 // Run 启动 HTTP 服务并优雅关闭。
 func (s *Server) Run(ctx context.Context, addr string) error {
 	if addr == "" {
