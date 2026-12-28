@@ -54,4 +54,4 @@ pandanexus verify --db /tmp/v.db --root /tmp/v-media
 - TMDB 真 Key 与经代理出网（U-1、BR-4.3）
 - Emby 真实 API（M-8：API Key、会话字段、库刷新、ServerId）
 - 盒子侧 V-1（客户端起播、Range、302 Location）与 M-6（115 直链是否过期）
-- PanSou 实际启用来源基线（M-1）
+- ~~PanSou 实际启用来源基线（M-1）~~（2026-12-28 已取消；改为公开源清单 + 实测可达，见 `docs/tech/br-01-resource-discovery.md`「来源实测」）

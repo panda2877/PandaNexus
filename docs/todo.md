@@ -10,7 +10,7 @@
 | # | 待办 | 相关 | 说明 |
 |---|---|---|---|
 | U-1 | 注册 **TMDB API Key** | BR-4 | 刮削主源凭据，拿到后填入中枢配置 |
-| U-2 | 回内网采集现网配置 | BR-1/2/3/8 | PanSou 启用频道与插件清单、115 Cookie、夸克 Cookie、二级分类规则导出、OpenClash 订阅地址与规则集 |
+| U-2 | 回内网采集现网配置 | BR-1/2/3/8 | 115 Cookie、夸克 Cookie、二级分类规则导出、OpenClash 订阅地址与规则集（原「PanSou 启用频道与插件清单」已不需要，M-1 取消） |
 | U-3 | 提供代理订阅地址与规则集来源 | BR-8/12 | 缺技术信息 4，迁移时用 |
 | U-4 | 定迁移窗口具体时间 | BR-12 | 低峰时段，可接受 1–2 小时停机 |
 | U-5 | 定非生产演练环境 | BR-12 | 用哪台机器 / 是否复用旧环境快照 |
@@ -22,7 +22,7 @@
 
 | # | 待办 | 相关 |
 |---|---|---|
-| M-1 | PanSou 启用来源基线（`ENABLED_CHANNELS` / `ENABLED_PLUGINS`） | BR-1 |
+| M-1 | ~~PanSou 启用来源基线~~ **已取消（2026-12-28）**：PanSou 停更、已搜不到资源；改为活跃开源仓库公开源清单 + 可达性实测（见 `docs/tech/br-01-resource-discovery.md`「来源实测」） | BR-1 |
 | M-2 | 115 Cookie 接口清单（转存、分片上传、目录列表） | BR-2 |
 | M-2 ✅ | 已实测（2026-12-27）：列目录 `GET webapi.115.com/files?aid=1&cid=…&show_dir=1&limit=1150`（条目含 `fid`/`cid`/`n`/`s`/`pc`）；取直链 `POST proapi.115.com/app/chrome/downurl?t=` + m115 加密 `{"pickcode":…}`，响应解密得 `url/client/oss_id/file_name/file_size`；另测 web（`webapi.115.com/files/download?pickcode=…`，≤200MB，f=3）与 android（`proapi.115.com/android/2.0/ufile/download`）。代码：`internal/netdisk/p115_files.go`，CLI：`pandanexus probe p115`。**未测**：转存（share receive）、分片上传 |
 | M-2 部分 ✅ | 已落地（2026-12-28）：`internal/transfer/p115_adapter.go` 真实实现了 `List`（逐级解析 cid）与 `VerifyUpload`；`ShareFiles`/`SaveShare`/`UploadPart`/`Delete` 仍返回 `not_implemented`，待实测回填 |
@@ -74,7 +74,7 @@
 - **已完成（2026-12-28，BR-2 转存执行层）**：`internal/transfer` 契约与执行层落地——幂等键/链接规范化、查重（名+大小）→ `skipped`、全局单写 worker + 只读并发上限 + 任务级指数退避、429/403 停该账号并标 `rate_limited`/`auth_invalid`、跨盘分片下载/上传/校验/断点续传/清理中转目录、HTTP Range 下载器、`serve` 常驻 worker、`transfer.*` 配置、转存页（类型/尝试/耗时/子任务进度）与夸克 Cookie 绑定入口；单测 7 项，`verify` 88 项全 PASS。**待实测**：115 分享转存/分片上传/删除（M-2 剩）、夸克转存/直链/删除（M-3）、限速数值（M-4/V-4/V-6）——详见 [tech/br-02-transfer-copy.md](tech/br-02-transfer-copy.md)「落地状态」
 - **当前路径**：看用户安排——要么继续用真凭据/连内网把 M 与 V 项实测回填（M-2/M-3/M-4/M-6/M-8/V-1/V-4/V-6），要么先做界面/入口层（BR-6 / BR-10 的 HTTP 路由与登录页）
 - **已完成（2026-12-28）**：BR-1 需求细化定稿（`docs/requirements/br-01-resource-discovery.md`）；落地实现合入（三路并行：检索核心/存储+115 云离线/HTTP API+SSR 页面+接线，merge `5c485ec` / `cc154f7` / `7b8d8c3`），`go build/vet/test ./...` 全过，`pandanexus verify` 88 项 PASS；代码位置与边界见 `docs/tech/br-01-resource-discovery.md` 的「实现落地」
-- **BR-1 待内网/真实环境验证**：M-1 基线来源清单；dmhy/mikan/acgrip/nyaa/anibt 真实可达性；115 云离线真实接口联调（`internal/netdisk/p115_offline.go`）；`.torrent` 直链能否直喂 115 离线（否则下载种子后 `OfflineAddTorrent`）
+- **BR-1 待真实环境验证**：来源可达性已实测（2026-12-28 本机直连：蜜柑 mikanime.tv 可用并默认启用；dmhy/acgrip/nyaa/bangumi.moe 超时、anibt 端点 404 → 保留停用；PanHub 站点 melost/quark4k/dyyjv 可达、AnimeGarden API 可达 → 待补适配器）；115 云离线真实接口联调（`internal/netdisk/p115_offline.go`）；`.torrent` 直链能否直喂 115 离线（否则下载种子后 `OfflineAddTorrent`）
 - **进盒子后**：V-1 / V-2 / M-6 / M-7 / M-8 连内网实测并回填 BR-5（尤其 M-6 定续期分支、M-7 核神医助手职责）
 - 其后：U-1（TMDB Key）、U-2（内网采集）、U-6（分类规则口径）
 

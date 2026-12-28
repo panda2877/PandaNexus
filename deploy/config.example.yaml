@@ -14,6 +14,39 @@ media:
 proxy:
   url: ""                     # 中枢出网代理（HTTP/SOCKS），TMDB 等境外源用
 
+search:                       # BR-1 检索来源（可插拔；不写则用内置默认清单）
+  sources:
+    - name: mikan             # 2026-12-28 实测直连可用
+      kind: mikan
+      url: "https://mikanime.tv/RSS/Search"
+      enabled: true
+      priority: 50
+      tags: "anime,bt,torrent"
+    - name: dmhy             # 直连超时；配代理或换镜像后再启用
+      kind: dmhy
+      url: "https://share.dmhy.org/topics/rss/rss.xml"
+      enabled: false
+      priority: 50
+      tags: "anime,bt,magnet,torrent"
+    - name: acgrip           # 直连超时；配代理或换镜像后再启用
+      kind: acgrip
+      url: "https://acg.rip/.xml"
+      enabled: false
+      priority: 40
+      tags: "anime,bt,magnet,torrent"
+    - name: nyaa             # 直连超时；配代理后再启用
+      kind: nyaa
+      url: "https://nyaa.si/?page=rss"
+      enabled: false
+      priority: 40
+      tags: "anime,bt,magnet,torrent"
+    - name: anibt            # /rss 返回 404，待核对 Torznab 端点后再启用
+      kind: anibt
+      url: "https://anibt.net/rss"
+      enabled: false
+      priority: 30
+      tags: "anime,bt,magnet,torrent"
+
 emby:
   base_url: ""                # 如 http://192.168.1.180:8096
   api_key: ""

@@ -2,11 +2,11 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定；实现已合入（2026-12-28，离线验证通过；基线来源清单待取、真实网络与 115 离线接口待联调） |
+| 状态 | 🟩 已定；实现已合入（2026-12-28，离线验证通过；来源清单已改为实测筛选，115 离线接口待联调） |
 | 业务需求 | [BR-1 资源发现](../requirements/v2.md#br-1-资源发现) |
 | 相关议题 | T-3.7 搜盘来源接入、T-2.5 网盘限速、T-2.6 前端形态 |
 | 前置验证 | V-5 搜盘来源可长期依赖 |
-| 阻塞于 | 基线来源清单（需回到 192.168.1.0/24 网络取 PanSou 配置） |
+| 阻塞于 | 无（原 M-1 PanSou 基线已取消；真实网络可达性已测，Web 搜盘站点适配器待补） |
 
 ## 业务约束（不可违反）
 
@@ -21,12 +21,13 @@
 
 ### 1. 来源模型
 
-PanSou 的「源」实际是两类，新系统把两类都收成统一的**来源适配器**：
+（原 PanSou 基线口径已于 2026-12-28 取消：PanSou 最后推送 2026-10-12，已搜不到资源。）新系统把来源收成统一的**来源适配器**，首发来源按「活跃开源仓库公开清单 + 实测可达」筛选：
 
-| 类型 | 现状对应 | 抓取形态 |
+| 类型 | 候选来源 | 抓取形态 |
 |---|---|---|
-| TG 频道 | `CHANNELS` 环境变量（默认 `tgsearchers7`） | 通过 TG 搜索站按频道抓取 |
-| 站点 | `plugin/<name>/*.go`（编译进二进制） | 直接抓第三方站点（常带多镜像域名，如 `labi` → `xiaocgege.shop` / `feimo.fun`） |
+| 网盘搜盘站点 | PanHub 公开插件站点（melost / quark4k / dyyjv 等，待接适配器） | 抓第三方站点检索接口（JSON/HTML） |
+| TG 频道（可选） | 用户自配频道 | 通过 TG 搜索站按频道抓取 |
+| 番剧 BT 站 | 蜜柑（mikanime.tv，直连可用）、AnimeGarden（公开聚合 API，待接）、dmhy/acgrip/nyaa/anibt（超时/端点待核，默认停用） | RSS / API / Torznab |
 
 - 适配器目录：`sources/<name>/`，实现统一接口 `fetch(keyword) → Item[]`
 - 元数据：`name`、`kind`（tg-channel / site）、`priority`、`tags`、`enabled`
@@ -69,19 +70,20 @@ PanSou 的「源」实际是两类，新系统把两类都收成统一的**来�
 
 - 每次检索记：keyword、时间、命中来源数、每源结果数、每源状态；历史页可回看并重新触发
 
-### 8. 上游来源变更订阅（决策 2）
+### 8. 上游来源变更订阅（2026-12-28 改口径）
 
-**核实结论**（已读 PanSou 源码 `config/config.go`、`plugin/plugin.go`、`plugin/labi/labi.go`）：
+**核实结论**：PanSou（`fish2018/pansou`）最后推送 2026-10-12，插件为编译进二进制的 Go 代码、无远程订阅机制，且已搜不到资源 → **不再作为上游订阅目标**。
 
-- PanSou **没有远程订阅/自动更新机制**：`CHANNELS`、`ENABLED_PLUGINS` 都来自环境变量；插件是 Go 代码编译进二进制，没有 registry URL
-- 上游更新走 GitHub 仓库 commit（实测近期：2026-10-12 新增插件 `488run`；2026-10-08「移除四个确认失效的数据源插件」+「libvio/pan365/zhizhen 三个插件按实测真因修复」）
+**新的订阅目标**（都是公开、活跃维护的仓库）：
+
+- `wu529778790/panhub.shenzjd.com` 插件目录：公开站点插件的新增/移除/修复线索（6 个公开插件站点可作为网盘搜盘候选源）
+- `Prowlarr/Indexers` 的 definitions YAML（每日同步 Jackett）：公开 BT 站点的定义变更，用来发现哪些站还活着/新增站点（含 acgrip、dmhy、mikan、nyaasi、bangumi-moe 等）
 
 **订阅做法**：
 
-- 中枢建低频任务（每日 1 次）拉 `https://github.com/fish2018/pansou/commits/main.atom`（或 GitHub API），只产出「上游来源变更提示」：新增插件 / 移除插件 / 修复插件
+- 中枢低频任务（每日 1 次）拉上述仓库的 commit atom / API，只产出「上游来源变更提示」：新增源 / 移除源 / 修复源
 - 提示落 BR-11 报告 + 通知渠道（渠道见 BR-7），**不自动改代码**
-- 理由：插件是 Go + 站点特化解析逻辑，无法在新系统直接加载；订阅上游 = 订阅「哪些源活了/死了」的线索，不是订代码
-- 可选：解析 `plugin/<name>/*.go` 里的域名（如 `sourceURLs`）生成候选来源清单，人工确认后落地适配器
+- 理由：插件/站点解析逻辑无法直接加载；订阅上游 = 订阅「哪些源活了/死了」的线索，不是订代码
 
 **不保留 PanSou**：迁移完成后 8081 下线，不作为运行时来源适配器。
 
@@ -97,16 +99,32 @@ PanSou 的「源」实际是两类，新系统把两类都收成统一的**来�
 
 | 决策 | 备选 | 结论 | 理由 |
 |---|---|---|---|
-| 基线来源清单 | 重新讨论来源清单 / 用现有 PanSou 启用列表 | **用现有 PanSou 实际启用的来源作基线** | 用户决定；避免拍脑袋选源 |
-| 是否保留 PanSou | 留作外部来源适配器 / 不保留 | **不保留**；改为订阅上游 commit 线索 | 用户决定；PanSou 无远程订阅机制，只能订 GitHub 仓库；插件是 Go 代码无法直用 |
+| 首发来源清单 | 用 PanSou 启用列表 / 活跃开源仓库公开清单 + 实测可达 | **取消 M-1；按公开源清单 + 实测可达筛选**（2026-12-28 用户拍板） | PanSou 停更、已搜不到资源；实测为准避免带一堆死源 |
+| 是否保留 PanSou | 留作外部来源适配器 / 不保留 | **不保留**；改为订阅 PanHub 插件目录 + Prowlarr/Indexers commit 线索 | PanSou 停更；订阅活跃上游才拿到“哪些源活了/死了”的线索 |
 | 结果排序 | 相关度加权 / 不排序 | **只按来源分组，不排序** | 避免把主观排序写进代码，由来源分组承担 |
 | 已入库标记 | 不做 / 做 | **做** | 成本低，避免重复入库 |
 | 来源失效的可见性 | 静默少结果 / 显式标记 | **显式标记**：连续 3 次失败标「已失效」，不自动删除 | BR-1.5、BR-R3 |
 
 ## 未决问题
 
-- [ ] **基线来源清单**：现有 PanSou 的 `ENABLED_CHANNELS` / `ENABLED_PLUGINS` 实测（当前本机在 192.168.133.76，`192.168.1.180:8081` 取不到响应；需回到 192.168.1.0/24 网络或由用户提供配置）
+- [x] 原 M-1 基线来源清单（**2026-12-28 取消**）
+- [x] 首发来源可达性实测（2026-12-28，本机直连无代理）：见下「来源实测」
+- [ ] 网盘搜盘站点适配器（melost / quark4k / dyyjv）与 AnimeGarden 适配器待补（当前 `BuildSources` 未支持）
+- [ ] AniBT 真实端点核对（`anibt.net/rss` 返回 404；待按 Prowlarr 定义/站点确认 Torznab 路径）
 - [ ] 上游变更提示要不要接通知（等 BR-7 告警渠道）—— 不阻塞 BR-1 实现
+
+### 来源实测（2026-12-28，本机直连）
+
+| 来源 | 结果 | 默认配置 |
+|---|---|---|
+| 蜜柑 mikanime.tv | 200，搜索返回正常 XML（约 10s） | **启用**（默认 URL 改 `https://mikanime.tv/RSS/Search`） |
+| 蜜柑 mikanani.me | 超时 | 改用墙内镜像 |
+| AnimeGarden api.animes.garden | 200，JSON 正常（2.7s），聚合 dmhy/moe/mikan/ani | 待适配器 |
+| dmhy / acgrip / nyaa / bangumi.moe | 直连超时 | 保留清单、默认停用 |
+| AniBT anibt.net | 域名可达但 `/rss`、`/api/torznab` 均 404 | 保留清单、默认停用，待核端点 |
+| PanHub: melost / quark4k / dyyjv | 200（quark4k/dyyjv 约 6s） | 待适配器 |
+| PanHub: pansearch / nxog.eu.org | 超时 / 连接失败 | 不作为候选 |
+| 上游仓库：PanHub、Prowlarr/Indexers | 200（GitHub 可达） | 作为上游订阅目标 |
 
 ## 风险
 
@@ -132,7 +150,7 @@ PanSou 的「源」实际是两类，新系统把两类都收成统一的**来�
 | 离线提交与幂等 | `internal/transfer/offline.go`（`SubmitOffline` / `RefreshOffline`） |
 | HTTP API | `internal/server/search_api.go`：`POST /api/v1/search`、`GET /api/v1/search/history`、重跑、`POST /api/v1/paste`、`GET /api/v1/sources`、启停/检查、`GET /api/v1/landing-history` |
 | SSR 页面 | `internal/server/search_web.go`：`/search`、`/sources`、`/history` |
-| 配置与接线 | `internal/config/config.go`（`Search.Sources` 默认清单 dmhy/mikan/acgrip/nyaa/anibt）、`internal/server/search_api.go`（`SearchSpecs`/`SyncSources`）、`cmd/pandanexus/serve.go` |
+| 配置与接线 | `internal/config/config.go`（`Search.Sources` 默认清单：mikan(mikanime.tv) 启用；dmhy/acgrip/nyaa/anibt 保留停用）、`internal/server/search_api.go`（`SearchSpecs`/`SyncSources`）、`cmd/pandanexus/serve.go` |
 
 ### 实现边界 / 与方案的差异
 
@@ -144,8 +162,8 @@ PanSou 的「源」实际是两类，新系统把两类都收成统一的**来�
 - 已落地的集成修正：`SetSourceEnabled` 允许启停库中已登记来源；停用来源健康展示优先显示 `disabled`
 - 验收：`go build ./...`、`go vet ./...`、`go test ./...` 全通过；`pandanexus verify` 88 项 PASS
 
-### 仍需内网/真实环境验证
+### 仍需真实环境验证
 
-- M-1 基线来源清单（`ENABLED_CHANNELS` / `ENABLED_PLUGINS`）与真实来源可达性（dmhy/mikan/acgrip/nyaa/anibt）
+- 网盘搜盘站点适配器（PanHub 插件站点）、AnimeGarden 适配器、AniBT 端点
 - 115 云离线真实提交（`offline/add_task_urls` / `add_task_torrent` / `get_list` 路径与返回结构）
 - `.torrent` 直链能否直接提交 115 云离线（不能则走 `OfflineAddTorrent` 下载种子文件后上传）

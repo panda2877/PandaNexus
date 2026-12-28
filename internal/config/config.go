@@ -45,15 +45,16 @@ type SearchSource struct {
 	Options  map[string]string `yaml:"options" json:"options"`   // 适配器私有选项
 }
 
-// DefaultSearchSources 返回默认的公开免登录 RSS/API 来源清单示例（BR-1 §9 未决问题 2：候选）。
-// 启用为 true 可通过配置逐项关闭；来源失效不会自动删除。
+// DefaultSearchSources 返回首发来源清单（2026-12-28 按「公开源清单 + 本机直连实测」筛选，M-1 PanSou 基线已取消）。
+// 实测：mikanime.tv 可达（mikanani.me 超时）；dmhy/acgrip/nyaa 直连超时、anibt.net /rss 返回 404。
+// 不可达的来源保留在清单中默认停用（不自动删除），配代理或换镜像后可启用。
 func DefaultSearchSources() []SearchSource {
 	return []SearchSource{
-		{Name: "dmhy", Kind: "dmhy", URL: "https://share.dmhy.org/topics/rss/rss.xml", Enabled: true, Priority: 50, Tags: "anime,bt,magnet,torrent"},
-		{Name: "mikan", Kind: "mikan", URL: "https://mikanani.me/RSS/Classic", Enabled: true, Priority: 50, Tags: "anime,bt,torrent"},
-		{Name: "acgrip", Kind: "acgrip", URL: "https://acg.rip/.atom", Enabled: true, Priority: 40, Tags: "anime,bt,magnet,torrent"},
-		{Name: "nyaa", Kind: "nyaa", URL: "https://nyaa.si/?page=rss", Enabled: true, Priority: 40, Tags: "anime,bt,magnet,torrent"},
-		{Name: "anibt", Kind: "anibt", URL: "https://anibt.net/rss", Enabled: true, Priority: 30, Tags: "anime,bt,magnet,torrent"},
+		{Name: "mikan", Kind: "mikan", URL: "https://mikanime.tv/RSS/Search", Enabled: true, Priority: 50, Tags: "anime,bt,torrent"},
+		{Name: "dmhy", Kind: "dmhy", URL: "https://share.dmhy.org/topics/rss/rss.xml", Enabled: false, Priority: 50, Tags: "anime,bt,magnet,torrent"},
+		{Name: "acgrip", Kind: "acgrip", URL: "https://acg.rip/.xml", Enabled: false, Priority: 40, Tags: "anime,bt,magnet,torrent"},
+		{Name: "nyaa", Kind: "nyaa", URL: "https://nyaa.si/?page=rss", Enabled: false, Priority: 40, Tags: "anime,bt,magnet,torrent"},
+		{Name: "anibt", Kind: "anibt", URL: "https://anibt.net/rss", Enabled: false, Priority: 30, Tags: "anime,bt,magnet,torrent"},
 	}
 }
 
