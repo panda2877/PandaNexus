@@ -184,3 +184,41 @@ func TestP115OrganizeCIDDefaultAndLoad(t *testing.T) {
 		t.Fatalf("空值应回退 0，得到 %q", c2.Netdisk.P115OrganizeCID)
 	}
 }
+
+func TestOrganizeMaxSubdirDepthDefaults(t *testing.T) {
+	if d := Default(); d.Organize.MaxSubdirDepth != 3 {
+		t.Fatalf("Default max_subdir_depth = %d, want 3", d.Organize.MaxSubdirDepth)
+	}
+	// 零值 Config.applyDefaults → 补 3
+	var zero Config
+	zero.ApplyDefaults()
+	if zero.Organize.MaxSubdirDepth != 3 {
+		t.Fatalf("zero ApplyDefaults max_subdir_depth = %d, want 3", zero.Organize.MaxSubdirDepth)
+	}
+
+	cases := []struct {
+		name string
+		yaml string
+		want int
+	}{
+		{name: "缺省", yaml: "organize:\n  inbox_dir: 待整理\n", want: 3},
+		{name: "显式 -1 仅顶层", yaml: "organize:\n  max_subdir_depth: -1\n", want: 0},
+		{name: "显式 2", yaml: "organize:\n  max_subdir_depth: 2\n", want: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := filepath.Join(dir, "config.yaml")
+			if err := os.WriteFile(p, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := Load(p)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if c.Organize.MaxSubdirDepth != tc.want {
+				t.Fatalf("max_subdir_depth = %d, want %d", c.Organize.MaxSubdirDepth, tc.want)
+			}
+		})
+	}
+}

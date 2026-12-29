@@ -87,8 +87,8 @@ func runServe(args []string) error {
 	// BR-3 整理与分类：常驻扫描待整理目录（阈值/规则可配置；主触发为 BR-2 转存完成事件）。
 	if cfg.Organize.Enabled && srv.Organize() != nil {
 		go srv.Organize().ScanLoop(ctx, time.Duration(cfg.Organize.ScanIntervalSec)*time.Second)
-		log.Printf("serve: 整理扫描已启用（待整理目录 %q（cid 兜底 %s，实际以 /netdisk 页面选择的 app_setting 为准），间隔 %ds，阈值 %.2f）",
-			cfg.Organize.InboxDir, cfg.Netdisk.P115OrganizeCID, cfg.Organize.ScanIntervalSec, cfg.Organize.Threshold)
+		log.Printf("serve: 整理扫描已启用（待整理目录 %q（cid 兜底 %s，实际以 /netdisk 页面选择的 app_setting 为准），递归深度 %d，间隔 %ds，阈值 %.2f）",
+			cfg.Organize.InboxDir, cfg.Netdisk.P115OrganizeCID, cfg.Organize.MaxSubdirDepth, cfg.Organize.ScanIntervalSec, cfg.Organize.Threshold)
 	}
 	listen := cfg.Server.Addr
 	if *addr != "" {
