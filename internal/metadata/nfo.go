@@ -34,9 +34,10 @@ type Card struct {
 	Poster        []byte
 	Fanart        []byte
 	// 剧集分集信息（Kind=series 时用）
-	Season       int
-	Episode      int
-	EpisodeTitle string
+	Season          int
+	Episode         int
+	EpisodeTitle    string
+	EpisodeOverview string
 }
 
 // 可人工锁定的字段名（BR-4 §7 字段级锁定）。
@@ -47,6 +48,21 @@ const (
 	FieldYear          = "year"
 	FieldGenres        = "genres"
 )
+
+// FieldNames 返回可人工锁定的字段名清单（界面下拉与接口校验共用）。
+func FieldNames() []string {
+	return []string{FieldTitle, FieldOriginalTitle, FieldOverview, FieldYear, FieldGenres}
+}
+
+// ValidField 判断字段名是否在可锁定清单内。
+func ValidField(name string) bool {
+	for _, f := range FieldNames() {
+		if f == name {
+			return true
+		}
+	}
+	return false
+}
 
 // ApplyLocks 把已锁定字段的人工值覆盖到卡片上（锁定后不被自动覆盖）。
 // genres 值以 "/" 或 "," 分隔；year 需为整数，非法值忽略。
@@ -145,8 +161,12 @@ func EpisodeNFO(c Card) []byte {
 	if title == "" {
 		title = c.Title
 	}
+	plot := c.EpisodeOverview
+	if plot == "" {
+		plot = c.Overview
+	}
 	b, _ := xml.MarshalIndent(episodeXML{
-		Title: title, Season: c.Season, Episode: c.Episode, Plot: c.Overview,
+		Title: title, Season: c.Season, Episode: c.Episode, Plot: plot,
 		TMDBID: c.TMDBID, ShowTitle: c.Title, AiredYear: c.Year, OriginalShow: c.OriginalTitle,
 	}, "", "  ")
 	return append([]byte(xmlHeader), b...)

@@ -96,17 +96,20 @@ func TestWriteDirSeriesFiles(t *testing.T) {
 		TMDBID: 12345, Kind: "series", Title: "三体", Year: 2023,
 		Poster: []byte("P"), Fanart: []byte("F"), Season: 1, Episode: 3, EpisodeTitle: "第三集",
 	}
-	res, err := WriteDir(root, "剧集/华语/三体 (2023)/Season 01", c, nil)
+	// 剧集：tvshow/海报写在剧集根目录，分集 nfo 写在 Season 目录（与 .strm 同目录）。
+	seriesDir := "剧集/华语/三体 (2023)"
+	seasonDir := seriesDir + "/Season 01"
+	res, err := Write(root, seriesDir, seasonDir, c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(root, "剧集/华语/三体 (2023)/Season 01")
-	for _, f := range []string{"tvshow.nfo", "poster.jpg", "fanart.jpg", "season01-poster.jpg", "S01E03.nfo"} {
+	dir := filepath.Join(root, filepath.FromSlash(seriesDir))
+	for _, f := range []string{"tvshow.nfo", "poster.jpg", "fanart.jpg", "season01-poster.jpg"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 			t.Errorf("缺少文件 %s: %v（written=%v）", f, err, res.Written)
 		}
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, "S01E03.nfo"))
+	b, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(seasonDir), "S01E03.nfo"))
 	if !strings.Contains(string(b), "<episode>3</episode>") {
 		t.Errorf("S01E03.nfo 内容不对:\n%s", b)
 	}
@@ -125,6 +128,10 @@ func newScrapeEnv(t *testing.T) (*store.Store, string, int64) {
 	}
 	id, err := db.InsertMediaItem(context.Background(), store.MediaItem{Kind: "movie", Title: "星际穿越", Year: 2014})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// 状态机只允许逐级推进：刮削把「已整理」推进到「已刮削」。
+	if err := db.UpdateMediaItemState(context.Background(), id, "已整理", ""); err != nil {
 		t.Fatal(err)
 	}
 	return db, filepath.Join(dir, "lib"), id

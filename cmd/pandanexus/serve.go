@@ -78,6 +78,12 @@ func runServe(args []string) error {
 		log.Printf("serve: 转存 worker 已启动（轮询 %ds，写间隔 %dms，分片 %dMB）",
 			cfg.Transfer.PollIntervalSec, cfg.Transfer.MinWriteGapMS, cfg.Transfer.PartSizeMB)
 	}
+	// BR-4 元数据刮削：常驻 worker 串行消费队列；出网不可达整队挂起，恢复后自动续跑。
+	if ms := srv.Metadata(); ms != nil {
+		go ms.Loop(ctx, time.Duration(cfg.Metadata.ResumeIntervalSec)*time.Second)
+		log.Printf("serve: 刮削 worker 已启动（恢复探测 %ds，最小间隔 %dms，连续失败阈值 %d）",
+			cfg.Metadata.ResumeIntervalSec, cfg.Metadata.MinGapMS, cfg.Metadata.FailThreshold)
+	}
 	// BR-3 整理与分类：常驻扫描待整理目录（阈值/规则可配置；主触发为 BR-2 转存完成事件）。
 	if cfg.Organize.Enabled && srv.Organize() != nil {
 		go srv.Organize().ScanLoop(ctx, time.Duration(cfg.Organize.ScanIntervalSec)*time.Second)

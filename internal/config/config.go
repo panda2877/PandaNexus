@@ -28,6 +28,7 @@ type Config struct {
 	Transfer Transfer `yaml:"transfer" json:"transfer"`
 	Search   Search   `yaml:"search" json:"search"`
 	Upstream Upstream `yaml:"upstream" json:"upstream"`
+	Metadata Metadata `yaml:"metadata" json:"metadata"`
 }
 
 // Search 是 BR-1 资源发现的来源清单配置（可插拔，支持多源）。
@@ -130,6 +131,21 @@ type TMDB struct {
 	FallbackLang string `yaml:"fallback_lang" json:"fallback_lang"`
 }
 
+// Metadata 是 BR-4 元数据刮削的调度与节流配置。
+// 出网走 proxy.url（BR-4.3），刮削请求必须经代理；未配置代理时直连（仅本地开发可用）。
+type Metadata struct {
+	Enabled         bool    `yaml:"enabled" json:"enabled"`                   // 是否启用刮削服务（默认 true）
+	ScrapeOnOrganize bool   `yaml:"scrape_on_organize" json:"scrape_on_organize"` // 整理完成后自动刮削（BR-4 §4 触发）
+	MinGapMS        int     `yaml:"min_gap_ms" json:"min_gap_ms"`             // 两次 TMDB 请求最小间隔（毫秒），默认 800
+	Jitter          float64 `yaml:"jitter" json:"jitter"`                   // 间隔抖动比例 0..1，默认 0.5
+	BackoffBaseMS   int     `yaml:"backoff_base_ms" json:"backoff_base_ms"`   // 失败退避基数（毫秒），默认 20000
+	BackoffMaxMS    int     `yaml:"backoff_max_ms" json:"backoff_max_ms"`   // 失败退避上限（毫秒），默认 600000
+	FailThreshold   int     `yaml:"fail_threshold" json:"fail_threshold"`   // TMDB 连续失败多少次判定出网不可达，默认 3
+	MaxImageMB      int     `yaml:"max_image_mb" json:"max_image_mb"`       // 单张图片下载上限（MB），默认 10
+	ResumeIntervalSec int   `yaml:"resume_interval_sec" json:"resume_interval_sec"` // 挂起后的恢复探测间隔（秒），默认 300
+	BatchLimit      int     `yaml:"batch_limit" json:"batch_limit"`         // 「全部重刮」单批条目上限，默认 200
+}
+
 type Netdisk struct {
 	P115Cookie  string `yaml:"p115_cookie" json:"p115_cookie"`
 	QuarkCookie string `yaml:"quark_cookie" json:"quark_cookie"`
@@ -208,6 +224,11 @@ func Default() Config {
 			ReadConcurrency: 1, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
 		},
 		Search: Search{TimeoutSec: 20, Sources: DefaultSearchSources()},
+		Metadata: Metadata{
+			Enabled: true, ScrapeOnOrganize: true,
+			MinGapMS: 800, Jitter: 0.5, BackoffBaseMS: 20000, BackoffMaxMS: 600000,
+			FailThreshold: 3, MaxImageMB: 10, ResumeIntervalSec: 300, BatchLimit: 200,
+		},
 		Upstream: Upstream{
 			Enabled: true, IntervalHours: 24,
 			Feeds: DefaultUpstreamFeeds(),
@@ -290,6 +311,30 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Search.TimeoutSec <= 0 {
 		c.Search.TimeoutSec = d.Search.TimeoutSec
+	}
+	if c.Metadata.MinGapMS <= 0 {
+		c.Metadata.MinGapMS = d.Metadata.MinGapMS
+	}
+	if c.Metadata.Jitter <= 0 {
+		c.Metadata.Jitter = d.Metadata.Jitter
+	}
+	if c.Metadata.BackoffBaseMS <= 0 {
+		c.Metadata.BackoffBaseMS = d.Metadata.BackoffBaseMS
+	}
+	if c.Metadata.BackoffMaxMS <= 0 {
+		c.Metadata.BackoffMaxMS = d.Metadata.BackoffMaxMS
+	}
+	if c.Metadata.FailThreshold <= 0 {
+		c.Metadata.FailThreshold = d.Metadata.FailThreshold
+	}
+	if c.Metadata.MaxImageMB <= 0 {
+		c.Metadata.MaxImageMB = d.Metadata.MaxImageMB
+	}
+	if c.Metadata.ResumeIntervalSec <= 0 {
+		c.Metadata.ResumeIntervalSec = d.Metadata.ResumeIntervalSec
+	}
+	if c.Metadata.BatchLimit <= 0 {
+		c.Metadata.BatchLimit = d.Metadata.BatchLimit
 	}
 	if len(c.Search.Sources) == 0 {
 		c.Search.Sources = d.Search.Sources

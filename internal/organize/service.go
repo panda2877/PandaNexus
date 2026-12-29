@@ -105,6 +105,9 @@ type Config struct {
 	Weights   Weights // 候选打分权重（零值用 DefaultWeights）
 	Now       func() time.Time
 	Blocked   func(ctx context.Context) bool // 115 账号风控冷却中 → Scan 短路返回 ErrOrganizeBlocked
+	// OnOrganized 是整理完成事件回调（BR-4 §4 触发：整理完成 → 自动刮削）。
+	// 回调内失败不影响整理结果。
+	OnOrganized func(ctx context.Context, res Result)
 }
 
 // Service 是整理服务。
@@ -170,6 +173,8 @@ type Result struct {
 	CandidateCnt  int
 	Score         float64
 	ElapsedMS     int64
+	// StrmRelPath 是与整理目标同路径的 .strm 相对路径（BR-4/BR-5 据此定位元数据与入库目录）。
+	StrmRelPath   string
 }
 
 // Organize 执行一次整理：解析 → 匹配 → 分类 → 移动重命名 → 推进状态。
@@ -329,7 +334,14 @@ func (s *Service) organize(ctx context.Context, mediaItemID int64, srcPath strin
 	// ---- done ----
 	task.TargetPath = rel
 	task.TMDBID = best.TMDBID
+	if srm, serr := StrmRelPath(parsed, best, title, year, category); serr == nil {
+		res.StrmRelPath = srm
+	}
 	if mediaItemID > 0 {
+		// 回填 .strm 相对路径：BR-4 定位元数据目录、BR-5 写入 .strm 都用它。
+		if res.StrmRelPath != "" {
+			_ = s.st.UpdateMediaItemStrmRelPath(ctx, mediaItemID, res.StrmRelPath)
+		}
 		if err := s.st.UpdateMediaItemState(ctx, mediaItemID, "已整理", ""); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return res, err
 		}
@@ -338,6 +350,10 @@ func (s *Service) organize(ctx context.Context, mediaItemID int64, srcPath strin
 		finish(StateDone, "skipped_existing")
 	} else {
 		finish(StateDone, "")
+	}
+	// 整理完成事件 → BR-4 自动刮削（BR-4 §4 触发条件）。
+	if s.cfg.OnOrganized != nil {
+		s.cfg.OnOrganized(ctx, res)
 	}
 	return res, nil
 }

@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
@@ -536,6 +538,58 @@ func verifyBR4(ctx context.Context, st *store.Store, v *verifier, root string) {
 	fakeScraper.Err = nil
 	nResumed, _ := metaSvc.Resume(ctx)
 	v.check("BR-4", "恢复后队列自动续跑", nResumed >= 1 && !metaSvc.Suspended(), fmt.Sprintf("processed=%d", nResumed))
+
+	// 未命中 → 落 metadata_missing（BR-4.4），且不产出任何文件
+	itemMissing, _ := st.InsertMediaItem(ctx, store.MediaItem{Kind: "movie", Title: "未命中测试"})
+	rMissing, _ := metaSvc.Scrape(ctx, metadata.Request{MediaItemID: itemMissing, TMDBID: 424242, Kind: "movie", DirRel: "电影/未命中测试"})
+	v.check("BR-4", "未命中标记为缺失且不写文件",
+		rMissing.State == metadata.StateMissing && !fileExists(filepath.Join(root, "电影", "未命中测试", "movie.nfo")),
+		"state="+rMissing.State)
+
+	// 缺失标记与命中率统计（BR-4.4 / BR-A4）
+	missing, _ := st.CountMetadataMissing(ctx)
+	v.check("BR-4", "缺失条目已标记", missing >= 1, fmt.Sprintf("missing=%d", missing))
+	total, hits, avg, _ := st.ScrapeSummary(ctx)
+	v.check("BR-4", "命中来源与耗时已记录", total > 0 && hits > 0 && avg >= 0,
+		fmt.Sprintf("total=%d hits=%d avg=%dms", total, hits, avg))
+
+	// 真实 TMDB 客户端（假 TMDB 服务）：按 tmdb_id 抓详情 + 下载图片字节 + 落盘。
+	fakeTMDB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/movie/"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":157336,"title":"星际穿越","original_title":"Interstellar","release_date":"2014-11-05","overview":"一支探险队穿越虫洞寻找新家园。","poster_path":"/p.jpg","backdrop_path":"/f.jpg","genres":[{"name":"科幻"}]}`))
+		case strings.HasPrefix(r.URL.Path, "/t/p/"):
+			_, _ = w.Write([]byte("\xff\xd8IMG"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fakeTMDB.Close()
+	realScraper := metadata.NewTMDBScraper(metadata.TMDBConfig{
+		APIKey: "verify-key", BaseURL: fakeTMDB.URL, ImageBaseURL: fakeTMDB.URL + "/t/p", FailThreshold: 2,
+	})
+	realSvc := metadata.NewService(st, realScraper, metadata.Config{Root: root})
+	realSvc.SetProber(realScraper)
+	item5, _ := st.InsertMediaItem(ctx, store.MediaItem{Kind: "movie", Title: "真实刮削"})
+	r5, r5err := realSvc.Scrape(ctx, metadata.Request{MediaItemID: item5, TMDBID: 157336, Kind: "movie", DirRel: "电影/真实刮削 (2014)"})
+	v.check("BR-4", "真实 TMDB 客户端抓取并落盘", r5err == nil && r5.State == metadata.StateDone &&
+		fileExists(filepath.Join(root, "电影", "真实刮削 (2014)", "movie.nfo")) &&
+		fileExists(filepath.Join(root, "电影", "真实刮削 (2014)", "poster.jpg")),
+		fmt.Sprintf("state=%s err=%v", r5.State, r5err))
+
+	// 真实客户端的出网不可达：连续失败达阈值 → ErrNetwork → 队列挂起
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := dead.URL
+	dead.Close()
+	deadScraper := metadata.NewTMDBScraper(metadata.TMDBConfig{APIKey: "verify-key", BaseURL: deadURL, FailThreshold: 1})
+	deadSvc := metadata.NewService(st, deadScraper, metadata.Config{Root: root})
+	item6, _ := st.InsertMediaItem(ctx, store.MediaItem{Kind: "movie", Title: "断网真实"})
+	r6, r6err := deadSvc.Scrape(ctx, metadata.Request{MediaItemID: item6, TMDBID: 157336, Kind: "movie", DirRel: "电影/断网真实"})
+	v.check("BR-4", "真实客户端出网不可达判为 ErrNetwork 并挂起",
+		r6err == nil && r6.State == metadata.StateSuspendedNetwork && deadSvc.Suspended() &&
+		!fileExists(filepath.Join(root, "电影", "断网真实", "movie.nfo")),
+		fmt.Sprintf("state=%s err=%v", r6.State, r6err))
 }
 
 // ---------- BR-5 ----------

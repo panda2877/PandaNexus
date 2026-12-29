@@ -53,9 +53,21 @@ emby:
   library_refresh: true
 
 tmdb:
-  api_key: ""
+  api_key: ""             # BR-4 刮削主源凭据（v3 api_key 或 v4 Read Token；eyJ 开头按 Bearer 处理）
   lang: "zh-CN"
   fallback_lang: "en-US"
+
+metadata:                     # BR-4 元数据刮削（nfo + 图片落 media.root，与 .strm 同目录）
+  enabled: true               # 刮削服务总开关
+  scrape_on_organize: true    # BR-3 整理完成后自动入队刮削
+  min_gap_ms: 800             # 两次 TMDB 请求最小间隔（毫秒，±jitter）
+  jitter: 0.5                 # 间隔抖动比例 0..1
+  backoff_base_ms: 20000      # 失败退避起始（毫秒）
+  backoff_max_ms: 600000      # 失败退避封顶（毫秒）
+  fail_threshold: 3           # TMDB 连续失败多少次判定「出网不可达」→ 整队挂起
+  max_image_mb: 10            # 单张图片下载上限（MB）
+  resume_interval_sec: 300    # 挂起后的恢复探测间隔（秒）；恢复后自动续跑
+  batch_limit: 200            # 「全部重刮」单批条目上限
 
 netdisk:
   p115_cookie: ""

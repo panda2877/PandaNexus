@@ -104,6 +104,8 @@ type MetadataTask struct {
 	State       string // pending|done|missing|failed|suspended_network
 	Reason      string
 	ElapsedMS   int64
+	CreatedAt   string
+	UpdatedAt   string
 }
 
 func (s *Store) InsertMetadataTask(ctx context.Context, t MetadataTask) (int64, error) {

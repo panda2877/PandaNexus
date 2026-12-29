@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"pandanexus/internal/store"
@@ -28,7 +30,8 @@ type Request struct {
 	MediaItemID int64
 	TMDBID      int64
 	Kind        string // movie | series
-	DirRel      string // 相对媒体库根的目录（与 .strm 同目录结构）
+	DirRel      string // 条目根目录（相对媒体库根；与 .strm 同目录结构）
+	EpisodeDir  string // 分集 nfo 目录（剧集 Season 目录，可空）
 	Season      int
 	Episode     int
 	Locked      map[string]string // 临时覆盖（与 DB 中已锁定字段合并，DB 优先）
@@ -50,15 +53,35 @@ type Result struct {
 	ElapsedMS int64
 }
 
+// Overview 是 BR-4 的统计视图（界面与 REST API 共用）。
+type Overview struct {
+	Enabled      bool    `json:"enabled"`
+	Suspended    bool    `json:"suspended"`
+	QueueLen     int     `json:"queue_len"`
+	TotalItems   int     `json:"total_items"`
+	Organized    int     `json:"organized_items"`
+	ScrapedItems int     `json:"scraped_items"`
+	MissingCount int     `json:"missing_count"`
+	LockedFields int     `json:"locked_fields"`
+	TotalScrapes int     `json:"total_scrapes"`
+	Hits         int     `json:"hits"`
+	HitRate      float64 `json:"hit_rate"` // BR-A4：已整理条目中成功写入元数据的比例
+	AvgElapsedMS int64   `json:"avg_elapsed_ms"`
+	Source       string  `json:"source"`
+}
+
 // Service 是刮削服务（BR-4）：串行队列 + 挂起/恢复 + 缺失标记 + 字段级锁定。
 type Service struct {
 	st      *store.Store
 	scraper Scraper
+	prober  Prober
 	cfg     Config
 
+	mu        sync.Mutex
 	suspended bool
 	alerted   bool
 	queue     []Request
+	trigger   chan struct{}
 }
 
 // NewService 构造刮削服务。
@@ -66,27 +89,140 @@ func NewService(st *store.Store, scraper Scraper, cfg Config) *Service {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Service{st: st, scraper: scraper, cfg: cfg}
+	return &Service{st: st, scraper: scraper, cfg: cfg, trigger: make(chan struct{}, 1)}
+}
+
+// SetProber 设置出网探测实现（用于挂起后的自动恢复探测）。
+func (s *Service) SetProber(p Prober) {
+	s.mu.Lock()
+	s.prober = p
+	s.mu.Unlock()
 }
 
 // Suspended 报告刮削队列是否处于挂起状态。
-func (s *Service) Suspended() bool { return s.suspended }
+func (s *Service) Suspended() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.suspended
+}
 
 // Queue 返回当前挂起队列的副本。
 func (s *Service) Queue() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	out := make([]Request, len(s.queue))
 	copy(out, s.queue)
 	return out
 }
 
-func (s *Service) enqueue(req Request) {
-	k := req.key()
+// Enqueue 入队一个待刮削条目（幂等：同一条目不重复入队）并唤醒 worker。
+func (s *Service) Enqueue(req Request) {
+	if req.TMDBID <= 0 || strings.TrimSpace(req.DirRel) == "" {
+		return
+	}
+	s.mu.Lock()
+	dup := false
 	for _, q := range s.queue {
-		if q.key() == k {
+		if q.key() == req.key() {
+			dup = true
+			break
+		}
+	}
+	if !dup {
+		s.queue = append(s.queue, req)
+	}
+	s.mu.Unlock()
+	if dup {
+		return
+	}
+	select {
+	case s.trigger <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) push(req Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, q := range s.queue {
+		if q.key() == req.key() {
 			return
 		}
 	}
 	s.queue = append(s.queue, req)
+}
+
+func (s *Service) pop() (Request, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.queue) == 0 {
+		return Request{}, false
+	}
+	req := s.queue[0]
+	s.queue = s.queue[1:]
+	return req, true
+}
+
+// Loop 常驻刮削 worker：串行消费队列；出网不可达时整队挂起，恢复后自动续跑（BR-4 §4/§5）。
+func (s *Service) Loop(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 60 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.trigger:
+		case <-ticker.C:
+		}
+		s.drain(ctx)
+	}
+}
+
+func (s *Service) drain(ctx context.Context) {
+	if s.Suspended() {
+		if !s.tryRecover(ctx) {
+			return // 仍不可达：保持挂起，等下一轮再探
+		}
+	}
+	for {
+		req, ok := s.pop()
+		if !ok {
+			return
+		}
+		res, err := s.Scrape(ctx, req)
+		if err != nil {
+			log.Printf("metadata: 刮削失败 item=%d: %v", req.MediaItemID, err)
+			s.push(req)
+			return
+		}
+		if res.State == StateSuspendedNetwork {
+			return // Scrape 已把该条目放回队列
+		}
+	}
+}
+
+// tryRecover 探测出网是否恢复；恢复则解除挂起（BR-4 §5「恢复后自动续跑」）。
+func (s *Service) tryRecover(ctx context.Context) bool {
+	s.mu.Lock()
+	prober := s.prober
+	s.mu.Unlock()
+	if prober == nil {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := prober.Probe(pctx); err != nil {
+		return false
+	}
+	s.mu.Lock()
+	s.suspended = false
+	s.alerted = false
+	s.mu.Unlock()
+	log.Printf("metadata: 出网恢复，刮削队列自动续跑")
+	return true
 }
 
 // Scrape 刮削单个条目：成功写本地元数据并推进状态；未命中/失败落 metadata_missing；
@@ -99,8 +235,8 @@ func (s *Service) Scrape(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if s.suspended {
-		s.enqueue(req)
+	if s.Suspended() {
+		s.push(req)
 		res := Result{TaskID: taskID, State: StateSuspendedNetwork, Reason: "已挂起：等待出网恢复", Lang: LangZhCN}
 		res.ElapsedMS = s.cfg.Now().Sub(start).Milliseconds()
 		return res, s.st.UpdateMetadataTask(ctx, store.MetadataTask{
@@ -112,6 +248,7 @@ func (s *Service) Scrape(ctx context.Context, req Request) (Result, error) {
 
 func (s *Service) run(ctx context.Context, req Request, taskID int64, start time.Time) (Result, error) {
 	res := Result{TaskID: taskID}
+	endpoint := scrapeEndpoint(req)
 	finish := func(state, reason, lang string) (Result, error) {
 		res.State = state
 		res.Reason = reason
@@ -122,22 +259,20 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 		})
 	}
 
-	card, lang, err := fetchCard(ctx, s.scraper, req.TMDBID)
+	card, lang, err := fetchCard(ctx, s.scraper, Query{
+		TMDBID: req.TMDBID, Kind: req.Kind, Season: req.Season, Episode: req.Episode, Lang: LangZhCN,
+	})
 	if err != nil {
 		elapsed := s.cfg.Now().Sub(start).Milliseconds()
 		if errors.Is(err, ErrNetwork) {
 			// 出网不可达：挂起整个队列 + 只告警一次；不写任何文件（BR-4 §5）
-			s.suspended = true
-			s.enqueue(req)
-			if !s.alerted {
-				s.alerted = true
-				res.Alerted = true
-			}
-			_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, "tmdb", LangZhCN, false, elapsed)
+			s.suspend(req)
+			_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, LangZhCN, false, elapsed)
+			res.Alerted = s.alertedOnce()
 			return finish(StateSuspendedNetwork, "出网不可达: "+err.Error(), LangZhCN)
 		}
 		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "fetch_error: "+err.Error())
-		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, "tmdb", LangZhCN, false, elapsed)
+		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, LangZhCN, false, elapsed)
 		s.advanceScraped(ctx, req.MediaItemID)
 		return finish(StateFailed, err.Error(), LangZhCN)
 	}
@@ -145,7 +280,7 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 	// 未命中：不出文件，记 metadata_missing，仍算「已刮削」（BR-4 §9）
 	if strings.TrimSpace(card.Title) == "" {
 		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "tmdb_not_found")
-		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, "tmdb", lang, false, s.cfg.Now().Sub(start).Milliseconds())
+		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, lang, false, s.cfg.Now().Sub(start).Milliseconds())
 		s.advanceScraped(ctx, req.MediaItemID)
 		return finish(StateMissing, "tmdb 未命中", lang)
 	}
@@ -179,28 +314,55 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 		}
 	}
 
-	wres, werr := WriteDir(s.cfg.Root, req.DirRel, card, locked)
+	wres, werr := Write(s.cfg.Root, req.DirRel, req.EpisodeDir, card, locked)
 	if werr != nil {
 		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "write_error: "+werr.Error())
-		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, "tmdb", lang, false, s.cfg.Now().Sub(start).Milliseconds())
+		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, lang, false, s.cfg.Now().Sub(start).Milliseconds())
 		s.advanceScraped(ctx, req.MediaItemID)
 		return finish(StateFailed, werr.Error(), lang)
 	}
 	res.Written = wres.Written
 	res.Skipped = wres.Skipped
-	_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, "tmdb", lang, true, s.cfg.Now().Sub(start).Milliseconds())
+	_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, lang, true, s.cfg.Now().Sub(start).Milliseconds())
+	// 刮削成功 → 该条目的「缺失元数据」记录作废（BR-4.4：缺失标记只反映当前事实）。
+	_ = s.st.ClearMetadataMissing(ctx, req.MediaItemID)
 	s.advanceScraped(ctx, req.MediaItemID)
 	return finish(StateDone, "", lang)
+}
+
+// suspend 挂起刮削队列（出网不可达）。
+func (s *Service) suspend(req Request) {
+	s.mu.Lock()
+	s.suspended = true
+	s.mu.Unlock()
+	s.push(req)
+}
+
+// alertedOnce 返回本次是否是「首次」告警（挂起期间只告警一次，BR-4 §5）。
+func (s *Service) alertedOnce() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.alerted {
+		return false
+	}
+	s.alerted = true
+	log.Printf("metadata: 刮削出网不可达，队列已挂起（告警一次；恢复后自动续跑）")
+	return true
 }
 
 // Resume 在出网恢复后自动续跑挂起队列（BR-4 §5）。
 // 返回本次成功处理的条目数；仍不可达则保持挂起。
 func (s *Service) Resume(ctx context.Context) (int, error) {
+	s.mu.Lock()
 	if !s.suspended {
+		s.mu.Unlock()
 		return 0, nil
 	}
-	pending := s.queue
+	s.mu.Unlock()
+	pending := s.Queue()
+	s.mu.Lock()
 	s.queue = nil
+	s.mu.Unlock()
 	processed := 0
 	for i, req := range pending {
 		start := s.cfg.Now()
@@ -208,33 +370,104 @@ func (s *Service) Resume(ctx context.Context) (int, error) {
 			MediaItemID: req.MediaItemID, TMDBID: req.TMDBID, Kind: req.Kind, State: "pending",
 		})
 		if err != nil {
+			s.mu.Lock()
 			s.queue = append([]Request{req}, pending[i+1:]...)
 			s.suspended = true
+			s.mu.Unlock()
 			return processed, err
 		}
+		s.mu.Lock()
 		s.suspended = false // 允许 run 重新判断
+		s.mu.Unlock()
 		res, err := s.run(ctx, req, taskID, start)
 		if err != nil {
+			s.mu.Lock()
 			s.queue = append([]Request{req}, pending[i+1:]...)
 			s.suspended = true
+			s.mu.Unlock()
 			return processed, err
 		}
 		if res.State == StateSuspendedNetwork {
 			// run 已把 req 重新入队；补上剩余
+			s.mu.Lock()
 			s.queue = append(s.queue, pending[i+1:]...)
 			s.suspended = true
+			s.mu.Unlock()
 			return processed, nil
 		}
 		processed++
 	}
 	// 队列清空 → 完全恢复（下次故障重新告警）
+	s.mu.Lock()
 	s.suspended = false
 	s.alerted = false
+	s.mu.Unlock()
 	return processed, nil
 }
 
+// advanceScraped 推进条目状态：已整理 → 已刮削（BR-4 §9 与主干状态机）。
+// 未到「已整理」的条目不强行跳级（状态机只允许逐级单向推进）。
 func (s *Service) advanceScraped(ctx context.Context, mediaItemID int64) {
-	if mediaItemID > 0 {
+	if mediaItemID <= 0 {
+		return
+	}
+	mi, err := s.st.GetMediaItem(ctx, mediaItemID)
+	if err != nil {
+		return
+	}
+	switch mi.State {
+	case "已刮削":
+		return
+	case "已整理":
 		_ = s.st.UpdateMediaItemState(ctx, mediaItemID, "已刮削", "")
 	}
+}
+
+// Overview 汇总 BR-4 统计（命中率为 BR-A4 口径：已整理条目中成功写入元数据的比例）。
+func (s *Service) Overview(ctx context.Context) (Overview, error) {
+	ov := Overview{Source: "tmdb", QueueLen: len(s.Queue()), Suspended: s.Suspended()}
+	if s.st == nil {
+		return ov, nil
+	}
+	byState, err := s.st.CountMediaItemsByState(ctx)
+	if err != nil {
+		return ov, err
+	}
+	for st, n := range byState {
+		ov.TotalItems += n
+		switch st {
+		case "已整理":
+			ov.Organized += n
+		case "已刮削":
+			ov.ScrapedItems += n
+		}
+	}
+	if ov.Organized > 0 {
+		ov.HitRate = float64(ov.ScrapedItems) / float64(ov.Organized)
+	}
+	if n, err := s.st.CountMetadataMissing(ctx); err == nil {
+		ov.MissingCount = n
+	}
+	if n, err := s.st.CountLockedFields(ctx); err == nil {
+		ov.LockedFields = n
+	}
+	total, hits, avg, err := s.st.ScrapeSummary(ctx)
+	if err == nil {
+		ov.TotalScrapes = total
+		ov.Hits = hits
+		ov.AvgElapsedMS = avg
+	}
+	return ov, nil
+}
+
+// scrapeEndpoint 生成命中来源记录里的 endpoint 字段（BR-4 §8）。
+func scrapeEndpoint(req Request) string {
+	kind := req.Kind
+	if kind != "series" && kind != "tv" {
+		kind = "movie"
+	}
+	if req.Season > 0 && req.Episode > 0 {
+		return fmt.Sprintf("%s/%d/season/%d/episode/%d", kind, req.TMDBID, req.Season, req.Episode)
+	}
+	return fmt.Sprintf("%s/%d", kind, req.TMDBID)
 }

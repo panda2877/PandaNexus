@@ -89,10 +89,11 @@ func (s *Server) prepareOrganize() {
 	})
 
 	cfg := organize.Config{
-		Root:      s.cfg.Media.Root,
-		InboxDir:  inboxDir,
-		Threshold: oc.Threshold,
-		Blocked:   inCooldown,
+		Root:        s.cfg.Media.Root,
+		InboxDir:    inboxDir,
+		Threshold:   oc.Threshold,
+		Blocked:     inCooldown,
+		OnOrganized: s.onOrganized,
 	}
 	if oc.Weights != (config.OrganizeWeights{}) {
 		cfg.Weights = organize.Weights{

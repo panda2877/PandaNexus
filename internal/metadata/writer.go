@@ -6,6 +6,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -34,9 +36,26 @@ func FilesFor(kind string, season int) []string {
 	return []string{"movie.nfo", "poster.jpg", "fanart.jpg"}
 }
 
-// WriteDir 把元数据与图片原子落地到 root/dirRel 目录。
+// SeasonDirName 返回 Emby 约定的季目录名（Season 01）。
+func SeasonDirName(season int) string {
+	if season < 1 {
+		season = 1
+	}
+	return fmt.Sprintf("Season %02d", season)
+}
+
+// WriteDir 把元数据与图片原子落地到 root/dirRel 目录（分集 nfo 也写在该目录）。
 // 幂等：内容相同不重写；任何失败不产生半截文件。
 func WriteDir(root, dirRel string, c Card, locked map[string]string) (WriteResult, error) {
+	return Write(root, dirRel, "", c, locked)
+}
+
+// Write 把元数据与图片原子落地。
+//   - dirRel：条目根目录（电影目录 / 剧集根目录），tvshow.nfo / movie.nfo / 海报写在这里；
+//   - episodeDir：分集 nfo 目录（剧集的 Season 目录）；为空则用 dirRel/Season NN。
+//
+// 幂等：内容相同不重写；任何失败不产生半截文件（临时文件 + 原子 rename）。
+func Write(root, dirRel, episodeDir string, c Card, locked map[string]string) (WriteResult, error) {
 	var res WriteResult
 	if strings.TrimSpace(c.Title) == "" {
 		return res, ErrEmptyCard
@@ -52,52 +71,107 @@ func WriteDir(root, dirRel string, c Card, locked map[string]string) (WriteResul
 	c = ApplyLocks(c, locked)
 
 	type item struct {
+		dir  string
 		name string
 		data []byte
 	}
 	var items []item
 	switch {
 	case c.Kind == "series" || c.Kind == "tv":
-		items = append(items, item{"tvshow.nfo", TVShowNFO(c)})
+		items = append(items, item{dir, "tvshow.nfo", TVShowNFO(c)})
 		if len(c.Poster) > 0 {
 			season := c.Season
 			if season < 1 {
 				season = 1
 			}
 			items = append(items,
-				item{"poster.jpg", c.Poster},
-				item{fmt.Sprintf("season%02d-poster.jpg", season), c.Poster},
+				item{dir, "poster.jpg", c.Poster},
+				item{dir, fmt.Sprintf("season%02d-poster.jpg", season), c.Poster},
 			)
 		}
 		if len(c.Fanart) > 0 {
-			items = append(items, item{"fanart.jpg", c.Fanart})
+			items = append(items, item{dir, "fanart.jpg", c.Fanart})
 		}
 		if c.Season >= 1 && c.Episode >= 1 {
-			items = append(items, item{fmt.Sprintf("S%02dE%02d.nfo", c.Season, c.Episode), EpisodeNFO(c)})
+			epDir := dir
+			if strings.TrimSpace(episodeDir) != "" {
+				relEp, err := safeRel(episodeDir)
+				if err != nil {
+					return res, err
+				}
+				epDir = filepath.Join(root, filepath.FromSlash(relEp))
+			} else {
+				epDir = filepath.Join(dir, SeasonDirName(c.Season))
+			}
+			if err := os.MkdirAll(epDir, 0o755); err != nil {
+				return res, err
+			}
+			items = append(items, item{epDir, fmt.Sprintf("S%02dE%02d.nfo", c.Season, c.Episode), EpisodeNFO(c)})
 		}
 	default:
-		items = append(items, item{"movie.nfo", MovieNFO(c)})
+		items = append(items, item{dir, "movie.nfo", MovieNFO(c)})
 		if len(c.Poster) > 0 {
-			items = append(items, item{"poster.jpg", c.Poster})
+			items = append(items, item{dir, "poster.jpg", c.Poster})
 		}
 		if len(c.Fanart) > 0 {
-			items = append(items, item{"fanart.jpg", c.Fanart})
+			items = append(items, item{dir, "fanart.jpg", c.Fanart})
 		}
 	}
 
 	for _, it := range items {
-		changed, err := writeAtomicFile(dir, it.name, it.data)
+		changed, err := writeAtomicFile(it.dir, it.name, it.data)
 		if err != nil {
 			return res, err
 		}
+		label := it.name
+		if filepath.Base(it.dir) != filepath.Base(dir) {
+			label = filepath.Join(filepath.Base(it.dir), it.name)
+		}
 		if changed {
-			res.Written = append(res.Written, it.name)
+			res.Written = append(res.Written, label)
 		} else {
-			res.Skipped = append(res.Skipped, it.name)
+			res.Skipped = append(res.Skipped, label)
 		}
 	}
 	return res, nil
 }
+
+// TargetDirs 由 .strm 相对路径推导元数据落地目录（BR-4 §3：与 .strm 同目录结构）。
+//   - 电影：<根>/电影/<分类>/<片名 (年)>/*.strm → 元数据写在同目录；
+//   - 剧集：<根>/剧集/<分类>/<剧名 (年)>/Season 01/*.strm → tvshow.nfo 写在剧集根目录，
+//     分集 nfo 写在 Season 01 目录。
+func TargetDirs(strmRel string) (dir string, episodeDir string) {
+	rel := strings.TrimPrefix(strings.TrimSpace(strmRel), "/")
+	if rel == "" {
+		return "", ""
+	}
+	dir = path.Dir(rel)
+	if dir == "." || dir == "/" {
+		return rel, ""
+	}
+	if strings.HasPrefix(path.Base(dir), "Season ") {
+		return path.Dir(dir), dir
+	}
+	return dir, ""
+}
+
+// ParseSE 从 .strm 文件名解析季/集号（如「三体 - S01E03 - 1080p.strm」→ 1,3）。
+func ParseSE(strmRel string) (season int, episode int) {
+	base := path.Base(strings.TrimSpace(strmRel))
+	m := seRe.FindStringSubmatch(base)
+	if len(m) < 3 {
+		return 0, 0
+	}
+	s, err1 := strconv.Atoi(m[1])
+	e, err2 := strconv.Atoi(m[2])
+	if err1 != nil || err2 != nil {
+		return 0, 0
+	}
+	return s, e
+}
+
+// seRe 匹配 SxxExx 形式的季集号。
+var seRe = regexp.MustCompile(`(?i)S(\d{1,3})E(\d{1,3})`)
 
 func safeRel(rel string) (string, error) {
 	rel = strings.TrimPrefix(strings.TrimSpace(rel), "/")

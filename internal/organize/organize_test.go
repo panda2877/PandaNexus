@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"pandanexus/internal/store"
@@ -203,6 +204,41 @@ func TestOrganizeMovieSeriesAndUnmatched(t *testing.T) {
 	ui, _ := st.GetMediaItem(ctx, unknownItemID)
 	if ui.State != "待识别" {
 		t.Errorf("未识别不应推进 media_item 状态: %q", ui.State)
+	}
+}
+
+// TestOrganizeEmitsOnOrganizedAndFillsStrmRelPath 验证 BR-3 整理完成事件与 .strm 路径回填：
+// 事件是 BR-4 自动刮削的触发源，回填的路径决定元数据落地目录（与 .strm 同目录）。
+func TestOrganizeEmitsOnOrganizedAndFillsStrmRelPath(t *testing.T) {
+	ctx := context.Background()
+	st, root := newEnv(t)
+	searcher := &fakeSearcher{cands: map[string][]Candidate{
+		"星际穿越": {
+			{TMDBID: 157336, Kind: KindMovie, Title: "星际穿越", Year: 2014, Language: "en", Country: "US", Genres: []string{"科幻"}},
+		},
+	}}
+	var got []Result
+	svc := NewService(st, searcher, nil, Config{Root: root, OnOrganized: func(_ context.Context, res Result) {
+		got = append(got, res)
+	}})
+
+	src := writeFakeFile(t, root, "星际穿越.2014.1080p.BluRay.mkv")
+	itemID, _ := st.InsertMediaItem(ctx, store.MediaItem{P115Path: "待整理/星际穿越.2014.1080p.BluRay.mkv"})
+	if _, err := svc.Organize(ctx, itemID, filepath.Join("待整理", filepath.Base(src))); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("整理完成事件应触发一次，得到 %d", len(got))
+	}
+	if !strings.HasSuffix(got[0].StrmRelPath, ".strm") {
+		t.Errorf("事件应带 .strm 相对路径，得到 %q", got[0].StrmRelPath)
+	}
+	mi, err := st.GetMediaItem(ctx, itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mi.StrmRelPath != got[0].StrmRelPath {
+		t.Errorf("media_item.strm_rel_path = %q, want %q", mi.StrmRelPath, got[0].StrmRelPath)
 	}
 }
 
