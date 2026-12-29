@@ -63,6 +63,11 @@ func runProbeP115(args []string) error {
 	if err != nil {
 		return fmt.Errorf("读取 115 Cookie 失败: %w", err)
 	}
+	if upload4Flag := fs.Lookup("upload4"); upload4Flag != nil && upload4Flag.Value.String() != "0" {
+		// 大文件分片上传耗时随体积线性增长，不复用 60s 全局上下文。
+		ctx, cancel = context.WithCancel(context.Background())
+		defer cancel()
+	}
 
 	p := netdisk.NewP115()
 	if *uaFlag == "-" {
