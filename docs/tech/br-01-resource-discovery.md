@@ -113,6 +113,7 @@
 - [x] 网盘搜盘站点适配器（melost / quark4k / dyyjv / pansearch / ouge / wanou）与 AnimeGarden 适配器已补（2026-12-28 合入）
 - [x] AniBT 真实端点已核对：`https://anibt.net/rss/magnets.xml?q=<关键词>`（RSS 2.0 + anibt 命名空间），适配器已对齐
 - [ ] 上游变更提示要不要接通知（等 BR-7 告警渠道）—— 不阻塞 BR-1 实现
+- [x] 检索输入口径与历史保留期（**2026-12-29 已定并落地**）：① 输入口径：用户手输中文片名或外文原名，不做自动翻译/别名表，检索页输入框加提示「可输入中文片名或外文原名」（SSR `searchInputPlaceholder`）；② 历史保留期：`search.history_days` 默认 90（0/负不清理），启动时与每日定时各清一次超期 `search_request`（`store.CleanupSearchHistoryBefore`，`server.runHistoryRetention` 接线）；③ `pandanexus verify` 新增 12 项断言（采纳闭环 API/幂等/采纳后参与检索、跨来源 also_in_sources、输入提示 SSR、超期清理）共 105 项
 
 ### 来源实测（2026-12-28，本机直连）
 
@@ -205,7 +206,7 @@
 - 来源“支持渠道”由 kind/tags 推导，未做独立配置字段
 - 已落地的集成修正：`SetSourceEnabled` 允许启停库中已登记来源；停用来源健康展示优先显示 `disabled`
 - 上游提示默认订阅源按文档 §8 取 PanHub 插件目录与 Prowlarr/Indexers 的 GitHub commit atom 源；`upstream.feeds` 显式配置时整体替换默认（见上「上游来源变更提示」节）
-- 验收：`go build ./...`、`go vet ./...`、`go test ./...` 全通过；`pandanexus verify` 88 项 PASS
+- 验收：`go build ./...`、`go vet ./...`、`go test ./...` 全通过；`pandanexus verify` 105 项 PASS（2026-12-29 BR-1 增强 +12）
 
 ### 真实接口回填（2026-12-28，真实 115 账号实测）
 

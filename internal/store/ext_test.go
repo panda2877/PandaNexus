@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSearchHistoryFullFieldsAndUpgrade(t *testing.T) {
@@ -94,6 +95,72 @@ VALUES ('旧关键字', '旧关键字', '2024-01-01T00:00:00Z', 10, 1, 1, '');
 	// 升级后仍可正常插入新记录
 	if _, err := st.InsertSearchRequest(ctx, SearchRequest{Keyword: "新", TotalResults: 3}, []SearchResult{{Title: "x", ExtractCode: "e"}}); err != nil {
 		t.Fatalf("旧库升级后插入失败: %v", err)
+	}
+}
+
+// TestSearchHistoryRetentionCleanup 覆盖检索历史保留期（BR-1 §7.3 默认 90 天，可配）：
+// 保留期内保留、超期删除（含关联结果行）、days<=0 不清理。
+func TestSearchHistoryRetentionCleanup(t *testing.T) {
+	st, ctx := newTestStore(t)
+
+	old := time.Now().UTC().AddDate(0, 0, -100).Format(time.RFC3339)
+	mid := time.Now().UTC().AddDate(0, 0, -89).Format(time.RFC3339)
+	recent := time.Now().UTC().AddDate(0, 0, -3).Format(time.RFC3339)
+	oldID, err := st.InsertSearchRequest(ctx, SearchRequest{Keyword: "老片", StartedAt: old},
+		[]SearchResult{{Title: "老片-结果", ShareURL: "https://115.com/s/old"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = oldID // 老记录被 90 天 cutoff 删除，ID 仅用于插入
+	midID, err := st.InsertSearchRequest(ctx, SearchRequest{Keyword: "中片", StartedAt: mid},
+		[]SearchResult{{Title: "中片-结果", ShareURL: "https://115.com/s/mid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recentID, err := st.InsertSearchRequest(ctx, SearchRequest{Keyword: "新片", StartedAt: recent},
+		[]SearchResult{{Title: "新片-结果", ShareURL: "https://115.com/s/new"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 保留期 90 天（cutoff = 90 天前）：89 天前的中记录保留，100 天前的老记录删除。
+	cutoff90 := time.Now().UTC().AddDate(0, 0, -90).Format(time.RFC3339)
+	n, err := st.CleanupSearchHistoryBefore(ctx, cutoff90)
+	if err != nil || n != 1 {
+		t.Fatalf("90 天保留期清理 n=%d err=%v want 1", n, err)
+	}
+	reqs, _ := st.ListSearchRequests(ctx, 10)
+	if len(reqs) != 2 {
+		t.Fatalf("清理后记录数=%d want 2", len(reqs))
+	}
+	if res, _ := st.ListSearchResults(ctx, midID); len(res) != 1 {
+		t.Fatalf("保留期内记录结果行应保留 got=%d", len(res))
+	}
+
+	// 超期删除：cutoff = 50 天前，89 天前的中记录连结果行一起删，新记录保留。
+	cutoff50 := time.Now().UTC().AddDate(0, 0, -50).Format(time.RFC3339)
+	n, err = st.CleanupSearchHistoryBefore(ctx, cutoff50)
+	if err != nil || n != 1 {
+		t.Fatalf("超期删除 n=%d err=%v want 1", n, err)
+	}
+	if reqs, _ := st.ListSearchRequests(ctx, 10); len(reqs) != 1 {
+		t.Fatalf("老/中记录应已删除，剩余=%d", len(reqs))
+	}
+	if res, _ := st.ListSearchResults(ctx, midID); len(res) != 0 {
+		t.Fatalf("中记录结果行应已删除 got=%d", len(res))
+	}
+	if res, _ := st.ListSearchResults(ctx, recentID); len(res) != 1 {
+		t.Fatalf("新记录结果行应保留 got=%d", len(res))
+	}
+
+	// days <= 0 表示不清理（调用方判 cfg.Search.HistoryDays > 0 才接线）：
+	// 此处等价验证：已无超期记录时再清理不误删剩余记录。
+	if _, err := st.CleanupSearchHistoryBefore(ctx, cutoff50); err != nil {
+		t.Fatal(err)
+	}
+	reqs, _ = st.ListSearchRequests(ctx, 10)
+	if len(reqs) != 1 || reqs[0].ID != recentID {
+		t.Fatalf("剩余记录不符: %+v", reqs)
 	}
 }
 

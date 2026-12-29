@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 
 	"pandanexus/internal/auth"
 	"pandanexus/internal/capacity"
+	"pandanexus/internal/config"
 	"pandanexus/internal/guard"
 	"pandanexus/internal/health"
 	"pandanexus/internal/library"
@@ -26,6 +29,7 @@ import (
 	"pandanexus/internal/organize"
 	"pandanexus/internal/report"
 	"pandanexus/internal/search"
+	"pandanexus/internal/server"
 	"pandanexus/internal/store"
 	"pandanexus/internal/strm"
 	"pandanexus/internal/transfer"
@@ -253,6 +257,7 @@ func runVerify(args []string) error {
 	fmt.Printf("== PandaNexus 全功能验证（离线假适配器）==\n库: %s\n媒体根: %s\n\n", *dbPath, *rootDir)
 
 	verifyBR1(ctx, st, v)
+	verifyBR1Enhancements(ctx, st, v)
 	verifyBR2(ctx, st, v)
 	verifyBR3(ctx, st, v, *rootDir)
 	verifyBR4(ctx, st, v, *rootDir)
@@ -336,6 +341,190 @@ func verifyBR1(ctx context.Context, st *store.Store, v *verifier) {
 	v.check("BR-1", "上游提示幂等写入", added && !again)
 	_, _, lerr := search.ClassifyShareLink("https://example.invalid/not-a-pan")
 	v.check("BR-1", "无法识别的链接被拒绝", lerr != nil)
+}
+
+// ---------- BR-1 增强（2026-12-29）：采纳 API / also_in_sources / 输入口径提示 / 历史保留期 ----------
+
+// verifyBR1Enhancements 用假适配器 + httptest 覆盖 BR-1 收尾增强：
+// 上游提示一键采纳闭环、跨来源「其他来源也有」提示、检索页输入口径提示、检索历史保留期清理。
+func verifyBR1Enhancements(ctx context.Context, st *store.Store, v *verifier) {
+	fmt.Println("BR-1 增强（一键采纳 / 其他来源也有 / 输入提示 / 历史保留期）")
+
+	// --- 跨来源「其他来源也有」提示：同分享码在两来源命中 → 双方互标；独家条目不标 ---
+	srcA := vSource{meta: search.SourceMeta{Name: "src-a", Kind: "site", Priority: 10, Enabled: true},
+		items: []search.Item{
+			{Title: "星际穿越 4K", ShareURL: "https://115.com/s/same-code"},
+			{Title: "星际穿越 独家", ShareURL: "https://115.com/s/only-a"},
+		}}
+	srcB := vSource{meta: search.SourceMeta{Name: "src-b", Kind: "site", Priority: 20, Enabled: true},
+		items: []search.Item{
+			{Title: "星际穿越 备份", ShareURL: "https://115.com/s/same-code"},
+		}}
+	aggHint := search.New(st, []search.Source{srcA, srcB}, search.Config{PerSourceTimeout: 2 * time.Second})
+	respHint, err := aggHint.SearchQuery(ctx, search.Query{Keyword: "星际穿越 提示"})
+	byName := map[string]search.SourceOutcome{}
+	if err == nil {
+		for _, so := range respHint.Sources {
+			byName[so.Source] = so
+		}
+	}
+	alsoA := []string(nil)
+	alsoAUnique := []string(nil)
+	alsoB := []string(nil)
+	if so, ok := byName["src-a"]; ok && len(so.Items) >= 2 {
+		alsoA, alsoAUnique = so.Items[0].AlsoInSources, so.Items[1].AlsoInSources
+	}
+	if so, ok := byName["src-b"]; ok && len(so.Items) >= 1 {
+		alsoB = so.Items[0].AlsoInSources
+	}
+	v.check("BR-1", "跨来源同分享码互标 also_in_sources",
+		err == nil && len(alsoA) == 1 && alsoA[0] == "src-b" && len(alsoB) == 1 && alsoB[0] == "src-a",
+		fmt.Sprintf("err=%v a=%v b=%v", err, alsoA, alsoB))
+	v.check("BR-1", "独家条目不标 also_in_sources", err == nil && len(alsoAUnique) == 0,
+		fmt.Sprintf("unique=%v", alsoAUnique))
+
+	// --- 上游提示一键采纳闭环：创建提示 → 采纳 API → 幂等 → 采纳后来源进入检索清单并参与检索 ---
+	atomSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry><id>tag:github.com,2008:Grit::Commit/aaaa000000000000000000000000000000000000</id><title>新增插件 ouge2</title><updated>2026-12-29T00:00:00Z</updated></entry>
+</feed>`))
+	}))
+	defer atomSrv.Close()
+	siteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":1,"msg":"ok","list":[{"vod_id":1,"vod_name":"星际穿越 4K 国配","vod_down_from":"115","vod_down_url":"https://115.com/s/adopt01","vod_pubdate":"2026-01-02"}]}`))
+	}))
+	defer siteSrv.Close()
+
+	cfg := config.Default()
+	cfg.Search.Sources = nil // verify 不触真实网络，来源由采纳流程注入
+	cfg.Search.TimeoutSec = 2
+	cfg.Upstream.Feeds = []config.UpstreamFeed{{Repo: "wu529778790/panhub.shenzjd.com", URL: atomSrv.URL}}
+	srv := server.New(cfg, st, "verify")
+	sess := &http.Cookie{}
+	do := func(method, path, body, contentType string) *httptest.ResponseRecorder {
+		var r *http.Request
+		if body != "" {
+			r = httptest.NewRequest(method, path, strings.NewReader(body))
+			r.Header.Set("Content-Type", contentType)
+		} else {
+			r = httptest.NewRequest(method, path, nil)
+		}
+		if sess.Value != "" {
+			r.AddCookie(sess)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, r)
+		return rec
+	}
+
+	// 首次设置 + 登录拿会话 Cookie。
+	setup := httptest.NewRequest(http.MethodPost, "/setup", strings.NewReader("username=verifyadmin&password=Password123"))
+	setup.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, setup)
+	login := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=verifyadmin&password=Password123"))
+	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, login)
+	if cs := rec2.Result().Cookies(); len(cs) > 0 {
+		sess = cs[0]
+	}
+	v.check("BR-1", "采纳流程前置：首次设置与登录成功",
+		rec.Code == http.StatusSeeOther && rec2.Code == http.StatusSeeOther && sess.Value != "",
+		fmt.Sprintf("setup=%d login=%d", rec.Code, rec2.Code))
+
+	// 同步上游 → 1 条新增提示。
+	rec = do(http.MethodPost, "/api/v1/upstream/sync", "", "")
+	var syncResp struct {
+		Added int64 `json:"added"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &syncResp)
+	v.check("BR-1", "采纳流程：上游同步写入提示（API）",
+		rec.Code == http.StatusOK && syncResp.Added == 1,
+		fmt.Sprintf("code=%d body=%s", rec.Code, rec.Body.String()))
+
+	// 找到 ouge2 提示的 id。
+	rec = do(http.MethodGet, "/api/v1/upstream/notices", "", "")
+	var listResp struct {
+		Items []struct {
+			ID     int64  `json:"id"`
+			Plugin string `json:"plugin"`
+		} `json:"items"`
+	}
+	var noticeID int64
+	if uerr := json.Unmarshal(rec.Body.Bytes(), &listResp); uerr == nil {
+		for _, it := range listResp.Items {
+			if it.Plugin == "ouge2" {
+				noticeID = it.ID
+			}
+		}
+	}
+	v.check("BR-1", "采纳流程：提示清单含新增插件", noticeID > 0,
+		fmt.Sprintf("code=%d id=%d", rec.Code, noticeID))
+
+	// 采纳单条（url 覆盖指向本地假站点）→ 幂等重复采纳。
+	adoptBody := `{"url":"` + siteSrv.URL + `"}`
+	rec = do(http.MethodPost, "/api/v1/upstream/notices/"+strconv.FormatInt(noticeID, 10)+"/adopt", adoptBody, "application/json")
+	var adoptResp struct {
+		Adopted int64 `json:"adopted"`
+		Skipped int64 `json:"skipped"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &adoptResp)
+	v.check("BR-1", "采纳单条提示成功",
+		rec.Code == http.StatusOK && adoptResp.Adopted == 1,
+		fmt.Sprintf("code=%d body=%s", rec.Code, rec.Body.String()))
+	rec = do(http.MethodPost, "/api/v1/upstream/notices/"+strconv.FormatInt(noticeID, 10)+"/adopt", adoptBody, "application/json")
+	var adoptAgain struct {
+		Adopted int64 `json:"adopted"`
+		Skipped int64 `json:"skipped"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &adoptAgain)
+	v.check("BR-1", "重复采纳幂等（skipped）",
+		rec.Code == http.StatusOK && adoptAgain.Skipped == 1,
+		fmt.Sprintf("code=%d body=%s", rec.Code, rec.Body.String()))
+
+	// 采纳后来源进入来源清单。
+	rec = do(http.MethodGet, "/api/v1/sources", "", "")
+	v.check("BR-1", "采纳后来源进入检索清单",
+		rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "ouge2"),
+		fmt.Sprintf("code=%d", rec.Code))
+
+	// 采纳后来源参与检索（假站点返回条目）。
+	rec = do(http.MethodPost, "/api/v1/search", `{"keyword":"星际穿越"}`, "application/json")
+	v.check("BR-1", "采纳后来源参与检索返回条目",
+		rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "ouge2") && strings.Contains(rec.Body.String(), "星际穿越 4K 国配"),
+		fmt.Sprintf("code=%d", rec.Code))
+
+	// --- 检索页输入口径提示（SSR）---
+	rec = do(http.MethodGet, "/search", "", "")
+	v.check("BR-1", "检索页提示可输入中文片名或外文原名",
+		rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "可输入中文片名或外文原名"),
+		fmt.Sprintf("code=%d", rec.Code))
+
+	// --- 检索历史保留期清理（默认 90 天，可配；0/负数不清理）---
+	oldStarted := time.Now().UTC().AddDate(0, 0, -95).Format(time.RFC3339)
+	_, ierr := st.InsertSearchRequest(ctx, store.SearchRequest{Keyword: "超期片", StartedAt: oldStarted},
+		[]store.SearchResult{{Title: "超期片-结果", ShareURL: "https://115.com/s/expired"}})
+	rec = do(http.MethodPost, "/api/v1/search", `{"keyword":"新近片"}`, "application/json")
+	cutoff := time.Now().UTC().AddDate(0, 0, -90).Format(time.RFC3339)
+	n, cerr := st.CleanupSearchHistoryBefore(ctx, cutoff)
+	v.check("BR-1", "检索历史超期清理（90 天 cutoff）", ierr == nil && cerr == nil && n >= 1,
+		fmt.Sprintf("ins=%v del=%d err=%v", ierr, n, cerr))
+	reqs, _ := st.ListSearchRequests(ctx, 100)
+	keptOld, keptNew := false, false
+	for _, r := range reqs {
+		switch r.Keyword {
+		case "超期片":
+			keptOld = true
+		case "新近片":
+			keptNew = rec.Code == http.StatusOK
+		}
+	}
+	v.check("BR-1", "检索历史保留期内记录保留", !keptOld && keptNew,
+		fmt.Sprintf("old_kept=%v new_present=%v", keptOld, keptNew))
 }
 
 // ---------- BR-2 ----------

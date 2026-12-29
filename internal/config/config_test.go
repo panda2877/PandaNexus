@@ -146,6 +146,49 @@ func TestUpstreamDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+// TestSearchHistoryDaysDefaultAndDisable 覆盖检索历史保留期（BR-1 §7.3）：
+// 默认 90 天；显式配 0 表示不清理（不被 ApplyDefaults 回填）；显式配其它天数生效。
+func TestSearchHistoryDaysDefaultAndDisable(t *testing.T) {
+	if got := Default().Search.HistoryDays; got != 90 {
+		t.Fatalf("default search.history_days = %d want 90", got)
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(p, []byte("search:\n  history_days: 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c0, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c0.Search.HistoryDays != 0 {
+		t.Fatalf("explicit 0 got %d want 0（不清理）", c0.Search.HistoryDays)
+	}
+	p2 := filepath.Join(dir, "config2.yaml")
+	if err := os.WriteFile(p2, []byte("search:\n  history_days: 30\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c30, err := Load(p2)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c30.Search.HistoryDays != 30 {
+		t.Fatalf("override 30 got %d", c30.Search.HistoryDays)
+	}
+	// 未配置该键时保持默认 90。
+	p3 := filepath.Join(dir, "config3.yaml")
+	if err := os.WriteFile(p3, []byte("server:\n  addr: 127.0.0.1:8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c90, err := Load(p3)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c90.Search.HistoryDays != 90 {
+		t.Fatalf("unset history_days got %d want 90", c90.Search.HistoryDays)
+	}
+}
+
 func TestEnsureDirs(t *testing.T) {
 	c := Default()
 	c.Data.Dir = filepath.Join(t.TempDir(), "data")

@@ -451,6 +451,23 @@ func (s *Store) ListSearchResults(ctx context.Context, requestID int64) ([]Searc
 	return out, rows.Err()
 }
 
+// CleanupSearchHistoryBefore 删除 started_at 早于 cutoff（RFC3339）的检索请求及其全部结果行，
+// 返回删除的请求条数（BR-1 §7.3 历史保留期）。days <= 0 时由调用方负责不调（不清理语义）。
+func (s *Store) CleanupSearchHistoryBefore(ctx context.Context, cutoff string) (int64, error) {
+	if err := s.ensureSearchSchema(ctx); err != nil {
+		return 0, err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM search_result WHERE request_id IN (SELECT id FROM search_request WHERE started_at < ?)`, cutoff); err != nil {
+		return 0, err
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM search_request WHERE started_at < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 type UpstreamNotice struct {
 	ID          int64
 	Repo        string
