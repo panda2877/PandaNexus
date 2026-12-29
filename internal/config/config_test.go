@@ -1,10 +1,13 @@
 package config
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"pandanexus/internal/search"
 )
 
 func TestLoadDefaultsAndRedact(t *testing.T) {
@@ -58,6 +61,59 @@ func TestValidate(t *testing.T) {
 	}
 	if cc.Server.Addr == "" || cc.DBPath() == "" {
 		t.Errorf("empty config defaults missing")
+	}
+}
+
+func TestDefaultSourcesIncludeTGChannel(t *testing.T) {
+	// BR-1：默认来源清单应包含 tg-channel 条目（2026-12-29 实测直连不可达，默认停用，
+	// 但适配器必须能从默认清单正确构建，配代理后可启用）。
+	c := Default()
+	var tgSources []SearchSource
+	for _, s := range c.Search.Sources {
+		if s.Kind == "tg-channel" {
+			tgSources = append(tgSources, s)
+		}
+	}
+	if len(tgSources) == 0 {
+		t.Fatalf("default sources contain no tg-channel entry")
+	}
+	for _, s := range tgSources {
+		if !strings.Contains(s.URL, "t.me/s/") {
+			t.Errorf("tg-channel %s url = %q, want t.me/s/ preview page", s.Name, s.URL)
+		}
+		if s.Priority < 25 || s.Priority > 30 {
+			t.Errorf("tg-channel %s priority = %d, want 25-30", s.Name, s.Priority)
+		}
+	}
+	// 聚合器能从默认清单正确构建（不要求真实网络）：tg-channel 预览抓取适配器非 nil。
+	specs := make([]search.SourceSpec, 0, len(c.Search.Sources))
+	for _, s := range c.Search.Sources {
+		specs = append(specs, search.SourceSpec{Name: s.Name, Kind: s.Kind, URL: s.URL,
+			Priority: s.Priority, Tags: s.Tags, Enabled: s.Enabled, Options: s.Options})
+	}
+	srcs := search.BuildSources(specs, http.DefaultClient)
+	var tgBuilt []search.Source
+	for _, s := range srcs {
+		if s.Meta().Kind == "tg-channel" {
+			tgBuilt = append(tgBuilt, s)
+		}
+	}
+	if len(tgBuilt) != len(tgSources) {
+		t.Fatalf("tg-channel built = %d, want %d", len(tgBuilt), len(tgSources))
+	}
+	for _, s := range tgBuilt {
+		m := s.Meta()
+		if m.Enabled {
+			t.Errorf("tg-channel %s should be disabled by default", m.Name)
+		}
+		if m.Priority < 25 || m.Priority > 30 {
+			t.Errorf("tg-channel %s built priority = %d, want 25-30", m.Name, m.Priority)
+		}
+	}
+	// 聚合器能从含 tg-channel 的默认清单正确构建（store 为 nil，不触库、不联网）。
+	agg := search.New(nil, srcs, search.Config{})
+	if agg == nil {
+		t.Fatal("aggregator build failed")
 	}
 }
 

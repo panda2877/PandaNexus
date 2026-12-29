@@ -26,7 +26,7 @@
 | 类型 | 候选来源 | 抓取形态 |
 |---|---|---|
 | 网盘搜盘站点 | PanHub 公开插件站点（melost / quark4k / dyyjv / ouge / wanou 已接适配器并默认启用；pansearch 已接适配器但因不可达默认停用） | 抓第三方站点检索接口（JSON/HTML） |
-| TG 频道（可选） | 用户自配频道 | 通过 TG 搜索站按频道抓取 |
+| TG 频道（可选） | 用户自配频道；内置预置 `tg-quanku123` / `tg-aliyundrive` 两条预览页条目（2026-12-29 实测 t.me 与公共 RSSHub 直连均不可达，默认停用，配代理后可启用） | 通过 t.me/s/<频道> 预览页抓取（`tg-channel` 适配器） |
 | 番剧 BT 站 | 蜜柑（mikanime.tv）、AnimeGarden（api.animes.garden）、AniBT（/rss/magnets.xml，慢）已接适配器并默认启用；dmhy/acgrip/nyaa 超时，默认停用 | RSS / API |
 
 - 适配器目录：`sources/<name>/`，实现统一接口 `fetch(keyword) → Item[]`
@@ -125,6 +125,8 @@
 | PanHub: melost / quark4k / dyyjv | 200；melost 30 条/0.4s、quark4k 1 条/0.8s、dyyjv 2 条/6.7s（偶发慢） | **启用**（`panhub`/`melost`/`quark4k`/`dyyjv` 适配器） |
 | PanHub: pansearch（pansearch.me，2026-12-28 补测） | `www.pansearch.me` DNS 解析失败（Could not resolve host），`pansearch.me` 直连 10s 超时；无法返回结构化条目 | **保留清单、默认停用**（`panhub` site=pansearch 适配器已实现；站点恢复后可直接启用） |
 | PanHub: ouge / wanou（woog.nxog.eu.org，2026-12-28 补测） | 200（约 3.0s）；`/api.php/provide/vod?ac=detail&wd=<kw>` 返回 `code=1,total=4`，`vod_down_from`/`vod_down_url` 成对可解析（夸克/百度等） | **启用**（两者为同一上游，`panhub` site=ouge/wanou 共用解析，聚合去重） |
+| tg-channel：t.me/s/<频道> 预览页（2026-12-29 补测） | 开发机与 xibei16g 直连均超时（`t.me/s/Aliyundrive_Share`、`t.me/s/quanku123` 等多个频道 12–20s 无响应，HTTP 000）；tgstat.com 同样不可达 | 适配器保留，**默认停用**（清单含 `tg-quanku123` / `tg-aliyundrive` 两条 `Enabled: false` 条目） |
+| tg-channel：公共 RSSHub 实例（2026-12-29 补测） | `rsshub.app` 直连超时；`rsshub.rssforever.com` 可达但返回 503（上游报「Unable to fetch message feed from this channel」，同样是它到 t.me 出网不通）；`rss.shab.fun` DNS 失败 | 同上，默认停用；配代理（`proxy.url`）或自建 RSSHub 后可启用 |
 | 上游仓库：PanHub、Prowlarr/Indexers | 200（GitHub 可达） | 作为上游订阅目标 |
 
 ## 风险
