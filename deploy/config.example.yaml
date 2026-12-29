@@ -15,6 +15,7 @@ proxy:
   url: ""                     # 中枢出网代理（HTTP/SOCKS），TMDB 等境外源用
 
 search:                       # BR-1 检索来源（可插拔；不写则用内置默认清单）
+  history_days: 90           # 检索历史保留期（天），默认 90；0 或负数表示不清理；启动时与每日定时各清一次
   sources:
     - name: mikan             # 2026-12-28 实测直连可用
       kind: mikan

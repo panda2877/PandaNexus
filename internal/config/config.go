@@ -35,6 +35,9 @@ type Config struct {
 type Search struct {
 	Sources    []SearchSource `yaml:"sources" json:"sources"`
 	TimeoutSec int            `yaml:"timeout_sec" json:"timeout_sec"` // 单源检索超时（秒），默认 20（AniBT/dyyjv 实测可达 17s+）
+	// HistoryDays 是检索历史保留天数（BR-1 §7.3）：默认 90；显式配 0 或负数表示不清理。
+	// 语义依赖 Load 先取 Default() 再 Unmarshal：未配置时保持 90，显式 0/负数不被 ApplyDefaults 覆写。
+	HistoryDays int `yaml:"history_days" json:"history_days"`
 }
 
 // SearchSource 是单个检索来源的配置项（BR-1.2 来源定义）。
@@ -233,7 +236,7 @@ func Default() Config {
 			BackoffSec: []int{60, 120, 240, 480}, MaxAttempts: 4, MinWriteGapMS: 3000, MinReadGapMS: 1000,
 			ReadConcurrency: 1, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
 		},
-		Search: Search{TimeoutSec: 20, Sources: DefaultSearchSources()},
+		Search: Search{TimeoutSec: 20, HistoryDays: 90, Sources: DefaultSearchSources()},
 		Metadata: Metadata{
 			Enabled: true, ScrapeOnOrganize: true,
 			MinGapMS: 800, Jitter: 0.5, BackoffBaseMS: 20000, BackoffMaxMS: 600000,
@@ -328,6 +331,8 @@ func (c *Config) ApplyDefaults() {
 	if c.Search.TimeoutSec <= 0 {
 		c.Search.TimeoutSec = d.Search.TimeoutSec
 	}
+	// search.history_days 不在这里回填：Default() 已给 90，Load 未配置时自然保持 90；
+	// 显式配 0/负数表示「不清理」，回填会破坏该语义（见 Search.HistoryDays 注释）。
 	if c.Metadata.MinGapMS <= 0 {
 		c.Metadata.MinGapMS = d.Metadata.MinGapMS
 	}

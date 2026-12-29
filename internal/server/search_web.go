@@ -602,7 +602,7 @@ func init() {
 <p class="sub">按来源分组显示结果，不做跨来源排序/加权；已入库与可落地标记逐条展示。「仅展示」类资源只提供复制链接。</p>
 <div class="card">
 <form method="get" action="/search">
-  <input type="text" name="q" value="{{.Q}}" placeholder="片名或关键词（如 星际穿越）" style="width:46%">
+  <input type="text" name="q" value="{{.Q}}" placeholder="可输入中文片名或外文原名（如 星际穿越 / Interstellar）" style="width:46%">
   <select name="type">{{range .Types}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
   <input type="text" name="year" value="{{.Year}}" placeholder="年份（可选）" style="width:110px">
   <button>搜索</button>

@@ -54,6 +54,32 @@ func runServe(args []string) error {
 		log.Printf("serve: 同步检索来源失败: %v", err)
 	}
 	log.Printf("serve: 检索来源已配置 %d 个（search.sources）", len(cfg.Search.Sources))
+	// BR-1 §7.3 检索历史保留期：默认 90 天（search.history_days，0/负数不清理），启动清一次 + 每日定时。
+	if days := cfg.Search.HistoryDays; days > 0 {
+		cleanup := func() {
+			cutoff := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339)
+			n, err := st.CleanupSearchHistoryBefore(ctx, cutoff)
+			if err != nil {
+				log.Printf("serve: 清理检索历史失败: %v", err)
+			} else if n > 0 {
+				log.Printf("serve: 已清理 %d 条超过保留期（%d 天）的检索历史", n, days)
+			}
+		}
+		cleanup()
+		go func() {
+			ticker := time.NewTicker(24 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					cleanup()
+				}
+			}
+		}()
+		log.Printf("serve: 检索历史保留期 %d 天（启动与每日各清理一次，search.history_days）", days)
+	}
 	// BR-5 步骤 5（B-5.1）：低频巡检（到期续期 + 样本抽检 + 探针落库/报告页），BR-R1 节流。
 	if cfg.Patrol.Enabled {
 		if lib := srv.Library(); lib != nil {

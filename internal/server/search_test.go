@@ -236,6 +236,17 @@ func TestSearchPageEmptyAndFailureCopy(t *testing.T) {
 	}
 }
 
+// TestSearchPageInputHintOriginalName 断言检索输入框提示用户「可输入中文片名或外文原名」
+// （BR-1 §1.1 口径：用户手输外文原名，不做自动翻译/别名表，关键词直传来源）。
+func TestSearchPageInputHintOriginalName(t *testing.T) {
+	s, _ := newTestServer(t)
+	do := loginDo(t, s)
+	body := do(http.MethodGet, "/search", "", "").Body.String()
+	if !strings.Contains(body, "可输入中文片名或外文原名") {
+		t.Errorf("search page input missing 外文原名 hint")
+	}
+}
+
 func TestSourcesAPIAndToggle(t *testing.T) {
 	s, st := newTestServer(t)
 	do := loginDo(t, s)
