@@ -36,11 +36,12 @@ func runProbeP115(args []string) error {
 	writeUpload := fs.Int64("write-upload", 0, "写接口实测：上传指定字节数的随机测试文件（如 4194304），随后校验并清理")
 	rmPath := fs.String("rm", "", "删除 115 指定绝对路径（文件或目录，进回收站）")
 	upload4 := fs.Int64("upload4", 0, "4.0 分片/秒传路径实测：上传指定字节数的随机测试文件（如 10485760），随后校验并清理")
+	rate := fs.Bool("rate", false, "限速/风控实测（M-4/V-4/V-6）：只读 1/2/4 req/s + 写入建目录/删除，触发风控即中止")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if !*doList && *pick == "" && *writeShare == "" && *writeUpload <= 0 && *upload4 <= 0 && *rmPath == "" {
-		return errors.New("probe p115: 至少给 --ls / --pickcode / --write-share / --write-upload 之一")
+	if !*doList && *pick == "" && *writeShare == "" && *writeUpload <= 0 && *upload4 <= 0 && *rmPath == "" && !*rate {
+		return errors.New("probe p115: 至少给 --ls / --pickcode / --write-share / --write-upload / --rate 之一")
 	}
 
 	cfg, err := config.Load(*cfgPath)
@@ -63,8 +64,8 @@ func runProbeP115(args []string) error {
 	if err != nil {
 		return fmt.Errorf("读取 115 Cookie 失败: %w", err)
 	}
-	if upload4Flag := fs.Lookup("upload4"); upload4Flag != nil && upload4Flag.Value.String() != "0" {
-		// 大文件分片上传耗时随体积线性增长，不复用 60s 全局上下文。
+	if upload4Flag := fs.Lookup("upload4"); (upload4Flag != nil && upload4Flag.Value.String() != "0") || *rate {
+		// 大文件分片上传与限速实测耗时超过 60s，不复用全局超时上下文。
 		ctx, cancel = context.WithCancel(context.Background())
 		defer cancel()
 	}
@@ -131,6 +132,11 @@ func runProbeP115(args []string) error {
 	}
 	if *upload4 > 0 {
 		if err := runProbeP115Upload4(ctx, p, cookie, *upload4); err != nil {
+			return err
+		}
+	}
+	if *rate {
+		if err := runProbeP115Rate(ctx, p, cookie); err != nil {
 			return err
 		}
 	}
