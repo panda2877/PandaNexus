@@ -75,7 +75,7 @@ func sampleItems() []search.Item {
 		{
 			Title: "三体 全集 1080p 磁力", ShareURL: "magnet:?xt=urn:btih:deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", PanType: "magnet",
 			InfoHash: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-			Quality: "1080p", Size: "12GB",
+			Quality:  "1080p", Size: "12GB",
 		},
 		{
 			Title: "某剧 百度网盘", ShareURL: "https://pan.baidu.com/s/1xyz", PanType: "baidu",
@@ -508,4 +508,62 @@ func itoa(n int64) string {
 func jsonNumber(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestAPISearchAlsoInSourcesAndSSRHint(t *testing.T) {
+	s, st := newTestServer(t)
+	injectFakes(s, st,
+		&fakeSearchSource{
+			meta: search.SourceMeta{Name: "srcA", Kind: "rss", Priority: 30, Enabled: true},
+			items: []search.Item{
+				{Title: "共享资源 4K", ShareURL: "https://115.com/s/SAME111", PanType: "115"},
+				{Title: "独有资源", ShareURL: "https://115.com/s/UNIQ111", PanType: "115"},
+			},
+		},
+		&fakeSearchSource{
+			meta: search.SourceMeta{Name: "srcB", Kind: "rss", Priority: 20, Enabled: true},
+			items: []search.Item{
+				{Title: "共享资源 另一条", ShareURL: "https://115.com/s/SAME111?password=abcd", PanType: "115"},
+			},
+		},
+	)
+	do := loginDo(t, s)
+	rec := do(http.MethodPost, "/api/v1/search", `{"keyword":"共享资源"}`, "application/json")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var apiResp struct {
+		Sources []struct {
+			Source string        `json:"source"`
+			Items  []search.Item `json:"items"`
+		} `json:"sources"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &apiResp); err != nil {
+		t.Fatalf("unmarshal: %v body=%s", err, rec.Body.String())
+	}
+	bySource := map[string][]search.Item{}
+	for _, so := range apiResp.Sources {
+		bySource[so.Source] = so.Items
+	}
+	if got := bySource["srcA"][0].AlsoInSources; len(got) != 1 || got[0] != "srcB" {
+		t.Errorf("srcA also_in_sources=%v want [srcB]", got)
+	}
+	if got := bySource["srcB"][0].AlsoInSources; len(got) != 1 || got[0] != "srcA" {
+		t.Errorf("srcB also_in_sources=%v want [srcA]", got)
+	}
+	if got := bySource["srcA"][1].AlsoInSources; len(got) != 0 {
+		t.Errorf("unique item should have no also_in_sources: %v", got)
+	}
+
+	rec = do(http.MethodGet, "/search?q="+url.QueryEscape("共享资源"), "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("search page code=%d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "其他来源也有：srcB") {
+		t.Errorf("SSR page missing other-sources hint: %s", body)
+	}
+	if !strings.Contains(body, "其他来源也有：srcA") {
+		t.Errorf("SSR page missing reciprocal hint: %s", body)
+	}
 }

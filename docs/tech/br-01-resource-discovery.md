@@ -186,6 +186,16 @@
 - **单测**：`internal/server/upstream_adopt_test.go`（采纳幂等、落库字段、`/api/v1/sources` 启用态、采纳后真实参与 `POST /api/v1/search` 并返回条目、模拟重启后 `mergedSearchSpecs`/聚合器仍含采纳来源、错误分支、批量、SSR 按钮/跳转/已采纳态）、`internal/store/upstream_adopt_test.go`（`MarkUpstreamNoticeAdopted` 幂等/不改写、`ListAdoptedUpstreamSources`）。
 - **边界**：Prowlarr/Indexers 仓库的提示（BT 站 YAML 定义）不能直接映射到内置适配器，采纳返回 400 并说明原因；采纳来源不写进 `config.yaml`，同名来源若已在配置 `search.sources` 中，合并时按 `Name` 去重（先配置后采纳）。
 
+### 跨来源同一资源「其他来源也有」提示（2026-12-29 可选增强）
+
+- **只做提示，不改展示结构**：结果仍只按来源分组，不做跨来源排序/加权/合并去重；每条结果额外标出同类资源在哪些其他来源也命中。
+- **判定键**（`internal/search/other_sources.go` 的 `resourceMatchKey`）：
+  - 磁力 / 种子：优先用 `info_hash`（hex/base32 统一小写 40 位 hex）；
+  - 网盘分享链接：网盘类型 + 分享码（`/s/<code>`、`/share/<code>`、百度 `/share/init?surl=<code>`；`other` 再带 provider 区分阿里云盘/123 云盘等，如 `pan:115:<code>`、`pan:quark:<code>`、`pan:baidu:<code>`、`pan:other:阿里云盘:<code>`）；分享码保留大小写；
+  - 无分享码 / 无 infohash：退化为规范化标题（去空白、小写、去符号，仅保留字母/数字/CJK，保留年份数字避免误判）。
+- **输出**：`search.Item` 新增 `AlsoInSources []string`（JSON `also_in_sources,omitempty`）；由 `annotateAlsoInSources` 在 `SearchQuery` 聚合末尾统一标注（去重，顺序跟随结果分组顺序，稳定）；不含本来源。`POST /api/v1/search` 的 `sources[].items[].also_in_sources` 直接输出该字段；SSR `/search` 每条标题下方显示小字「其他来源也有：X、Y」。
+- **单测**：`internal/search/other_sources_test.go`（同分享码 / 同 infohash / 同标题跨源命中、不同资源不误判、无分享码按归一标题、分组结构与顺序不变）、`internal/server/search_test.go`（API `also_in_sources` 字段 + SSR 提示渲染）。
+
 ### 实现边界 / 与方案的差异
 
 - 单源超时改为 `context.WithTimeout` 主动取消并记为失败（`status=timeout`）；不再保留旧的“慢源后台继续写缓存”异步语义
