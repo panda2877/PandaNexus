@@ -102,6 +102,7 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("POST /sources/toggle", s.withAuth(s.handleSourcesTogglePage))
 	s.mux.HandleFunc("POST /sources/check", s.withAuth(s.handleSourcesCheckPage))
 	s.mux.HandleFunc("POST /sources/upstream/sync", s.withAuth(s.handleSourcesUpstreamSync))
+	s.mux.HandleFunc("POST /sources/upstream/adopt", s.withAuth(s.handleSourcesUpstreamAdopt))
 	s.mux.HandleFunc("GET /history", s.withAuth(s.handleHistoryPage))
 
 	// BR-1 资源发现 REST API。
@@ -115,9 +116,11 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("POST /api/v1/sources/{name}/disable", s.withAuth(s.handleAPISourceDisable))
 	s.mux.HandleFunc("POST /api/v1/sources/{name}/check", s.withAuth(s.handleAPISourceCheck))
 	s.mux.HandleFunc("GET /api/v1/landing-history", s.withAuth(s.handleAPILandingHistory))
-	// BR-1 §8 上游来源变更提示（列表 + 手动触发同步）。
+	// BR-1 §8 上游来源变更提示（列表 + 手动触发同步 + 采纳）。
 	s.mux.HandleFunc("GET /api/v1/upstream/notices", s.withAuth(s.handleAPIUpstreamNotices))
 	s.mux.HandleFunc("POST /api/v1/upstream/sync", s.withAuth(s.handleAPIUpstreamSync))
+	s.mux.HandleFunc("POST /api/v1/upstream/notices/{id}/adopt", s.withAuth(s.handleAPIUpstreamNoticeAdopt))
+	s.mux.HandleFunc("POST /api/v1/upstream/adopt", s.withAuth(s.handleAPIUpstreamAdopt))
 
 	s.mux.HandleFunc("GET /transfers", s.withAuth(s.handleTransfersPage))
 	s.mux.HandleFunc("POST /transfers", s.withAuth(s.handleTransferSubmit))

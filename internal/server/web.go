@@ -732,8 +732,11 @@ func (s *Server) prepareWeb() {
 		s.transfer = transfer.NewService(s.st, p115Adapter, quark, transfer.NewHTTPDownloader(http.DefaultClient), s.cred, tcfg)
 	}
 	if s.agg == nil {
-		// BR-1：从配置的来源清单构建可插拔来源表（BuildSources 合并前为契约桩）。
+		// BR-1：从配置的来源清单 + 已采纳的上游来源构建可插拔来源表（BuildSources 合并前为契约桩）。
 		specs := SearchSpecs(s.cfg)
+		if s.st != nil {
+			specs = s.mergedSearchSpecs(context.Background())
+		}
 		sources := search.BuildSources(specs, nil)
 		s.agg = search.New(s.st, sources, search.Config{
 			PerSourceTimeout: time.Duration(s.cfg.Search.TimeoutSec) * time.Second,

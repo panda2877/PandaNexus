@@ -320,10 +320,30 @@ func (a *Aggregator) Sources(ctx context.Context) ([]store.Source, error) {
 	return out, nil
 }
 
+// Has 判断来源名是否已注册为适配器（采纳上游提示时避免重复注册）。
+func (a *Aggregator) Has(name string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.fetchers[name]
+	return ok
+}
+
 // Register 运行时新增来源适配器（来源可插拔，BR-1.2）。
 func (a *Aggregator) Register(s Source) {
 	m := s.Meta()
 	a.mu.Lock()
+	if _, dup := a.fetchers[m.Name]; dup {
+		// 同名来源：覆盖适配器，不重复追加到 sources（避免检索重复分组）。
+		a.fetchers[m.Name] = s
+		for i := range a.sources {
+			if a.sources[i].Meta().Name == m.Name {
+				a.sources[i] = s
+				break
+			}
+		}
+		a.mu.Unlock()
+		return
+	}
 	a.sources = append(a.sources, s)
 	a.fetchers[m.Name] = s
 	a.sem[m.Name] = make(chan struct{}, 1)

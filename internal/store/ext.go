@@ -452,13 +452,18 @@ func (s *Store) ListSearchResults(ctx context.Context, requestID int64) ([]Searc
 }
 
 type UpstreamNotice struct {
-	ID     int64
-	Repo   string
-	SHA    string
-	Kind   string
-	Plugin string
-	Title  string
-	SeenAt string
+	ID          int64
+	Repo        string
+	SHA         string
+	Kind        string
+	Plugin      string
+	Title       string
+	SeenAt      string
+	Adopted     bool
+	AdoptedName string
+	AdoptedKind string
+	AdoptedURL  string
+	AdoptedAt   string
 }
 
 // InsertUpstreamNotice 幂等写入上游来源变更提示（同一 sha+plugin 只留一条）。
@@ -474,19 +479,74 @@ VALUES (?, ?, ?, ?, ?, ?)`, n.Repo, n.SHA, n.Kind, n.Plugin, n.Title, now)
 	return affected > 0, nil
 }
 
+const upstreamNoticeCols = `id, repo, sha, kind, plugin, title, seen_at, adopted, adopted_name, adopted_kind, adopted_url, adopted_at`
+
+func scanUpstreamNotice(sc interface{ Scan(...any) error }) (UpstreamNotice, error) {
+	var n UpstreamNotice
+	var adopted int
+	if err := sc.Scan(&n.ID, &n.Repo, &n.SHA, &n.Kind, &n.Plugin, &n.Title, &n.SeenAt,
+		&adopted, &n.AdoptedName, &n.AdoptedKind, &n.AdoptedURL, &n.AdoptedAt); err != nil {
+		return UpstreamNotice{}, err
+	}
+	n.Adopted = adopted != 0
+	return n, nil
+}
+
 func (s *Store) ListUpstreamNotices(ctx context.Context, limit int) ([]UpstreamNotice, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, repo, sha, kind, plugin, title, seen_at FROM upstream_notice ORDER BY id DESC LIMIT ?`, limit)
+	s.ensureBR1Schema(ctx)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+upstreamNoticeCols+` FROM upstream_notice ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []UpstreamNotice
 	for rows.Next() {
-		var n UpstreamNotice
-		if err := rows.Scan(&n.ID, &n.Repo, &n.SHA, &n.Kind, &n.Plugin, &n.Title, &n.SeenAt); err != nil {
+		n, err := scanUpstreamNotice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// GetUpstreamNotice 按 id 取一条提示（不存在返回 sql.ErrNoRows）。
+func (s *Store) GetUpstreamNotice(ctx context.Context, id int64) (UpstreamNotice, error) {
+	s.ensureBR1Schema(ctx)
+	row := s.db.QueryRowContext(ctx, `SELECT `+upstreamNoticeCols+` FROM upstream_notice WHERE id = ?`, id)
+	return scanUpstreamNotice(row)
+}
+
+// MarkUpstreamNoticeAdopted 幂等标记提示已采纳（adopted=0 → 1）。
+// 返回 changed=true 表示本次从「未采纳」变为「已采纳」；重复采纳返回 false（幂等）。
+func (s *Store) MarkUpstreamNoticeAdopted(ctx context.Context, id int64, name, kind, rawURL string) (bool, error) {
+	s.ensureBR1Schema(ctx)
+	now := nowRFC()
+	res, err := s.db.ExecContext(ctx, `
+UPDATE upstream_notice SET adopted = 1, adopted_name = ?, adopted_kind = ?, adopted_url = ?, adopted_at = ?
+WHERE id = ? AND adopted = 0`, name, kind, rawURL, now, id)
+	if err != nil {
+		return false, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected > 0, nil
+}
+
+// ListAdoptedUpstreamSources 返回已采纳的提示（按采纳先后升序）；检索时合并到来源清单。
+func (s *Store) ListAdoptedUpstreamSources(ctx context.Context) ([]UpstreamNotice, error) {
+	s.ensureBR1Schema(ctx)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+upstreamNoticeCols+` FROM upstream_notice WHERE adopted = 1 ORDER BY adopted_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UpstreamNotice
+	for rows.Next() {
+		n, err := scanUpstreamNotice(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, n)

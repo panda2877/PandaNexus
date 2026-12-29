@@ -216,13 +216,19 @@ CREATE TABLE IF NOT EXISTS search_result (
 CREATE INDEX IF NOT EXISTS idx_search_result_req ON search_result(request_id);
 
 CREATE TABLE IF NOT EXISTS upstream_notice (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    repo    TEXT    NOT NULL DEFAULT '',
-    sha     TEXT    NOT NULL DEFAULT '',
-    kind    TEXT    NOT NULL DEFAULT '',  -- added | removed | fixed | other
-    plugin  TEXT    NOT NULL DEFAULT '',
-    title   TEXT    NOT NULL DEFAULT '',
-    seen_at TEXT    NOT NULL DEFAULT ''
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo         TEXT    NOT NULL DEFAULT '',
+    sha          TEXT    NOT NULL DEFAULT '',
+    kind         TEXT    NOT NULL DEFAULT '',  -- added | removed | fixed | other
+    plugin       TEXT    NOT NULL DEFAULT '',
+    title        TEXT    NOT NULL DEFAULT '',
+    seen_at      TEXT    NOT NULL DEFAULT '',
+    -- BR-1 §8 采纳：把提示中的新来源以适配器形式并入来源清单（不改写 config.yaml）。
+    adopted      INTEGER NOT NULL DEFAULT 0,
+    adopted_name TEXT    NOT NULL DEFAULT '',
+    adopted_kind TEXT    NOT NULL DEFAULT '',
+    adopted_url  TEXT    NOT NULL DEFAULT '',
+    adopted_at   TEXT    NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_upstream_notice_sha_plugin ON upstream_notice(sha, plugin);
 

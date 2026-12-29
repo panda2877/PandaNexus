@@ -61,6 +61,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 		// BR-3 §5：未识别条目状态（open | resolved）。
 		{"unmatched_item", "state", "ALTER TABLE unmatched_item ADD COLUMN state TEXT NOT NULL DEFAULT 'open'"},
 		{"unmatched_item", "resolved_at", "ALTER TABLE unmatched_item ADD COLUMN resolved_at TEXT NOT NULL DEFAULT ''"},
+		// BR-1 §8 采纳：旧库补列（adopted + 采纳后来源字段）。
+		{"upstream_notice", "adopted", "ALTER TABLE upstream_notice ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0"},
+		{"upstream_notice", "adopted_name", "ALTER TABLE upstream_notice ADD COLUMN adopted_name TEXT NOT NULL DEFAULT ''"},
+		{"upstream_notice", "adopted_kind", "ALTER TABLE upstream_notice ADD COLUMN adopted_kind TEXT NOT NULL DEFAULT ''"},
+		{"upstream_notice", "adopted_url", "ALTER TABLE upstream_notice ADD COLUMN adopted_url TEXT NOT NULL DEFAULT ''"},
+		{"upstream_notice", "adopted_at", "ALTER TABLE upstream_notice ADD COLUMN adopted_at TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, a := range additions {
 		has, err := s.hasColumn(ctx, a.table, a.col)
