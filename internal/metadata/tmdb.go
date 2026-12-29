@@ -248,7 +248,7 @@ func (s *TMDBScraper) getJSON(ctx context.Context, endpoint string, q url.Values
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return fmt.Errorf("tmdb: 构造请求失败 %s: %w", endpoint, err)
+		return fmt.Errorf("tmdb: 构造请求失败 %s: %s", endpoint, s.sanitize(err.Error()))
 	}
 	req.Header.Set("Accept", "application/json")
 	if s.bearer {
@@ -272,8 +272,10 @@ func (s *TMDBScraper) getJSON(ctx context.Context, endpoint string, q url.Values
 		return nil
 	})
 	if runErr != nil {
-		if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
-			return runErr
+		// 只有调用方 ctx 被取消/超时才算「不是网络问题」；
+		// 客户端自身超时（Client.Timeout）同样是出网不可达，必须计入连续失败。
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		return s.networkFailure(endpoint, runErr)
 	}
@@ -286,7 +288,7 @@ func (s *TMDBScraper) getJSON(ctx context.Context, endpoint string, q url.Values
 	case status == http.StatusTooManyRequests || status >= 500:
 		return s.networkFailure(endpoint, fmt.Errorf("HTTP %d", status))
 	default:
-		return fmt.Errorf("tmdb: 请求 %s 失败: HTTP %d body=%q", endpoint, status, truncateText(string(body), 200))
+		return fmt.Errorf("tmdb: 请求 %s 失败: HTTP %d body=%q", endpoint, status, truncateText(s.sanitize(string(body)), 200))
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return fmt.Errorf("tmdb: 响应解析 %s 失败: %w body=%q", endpoint, err, truncateText(string(body), 200))
@@ -300,10 +302,19 @@ func (s *TMDBScraper) networkFailure(endpoint string, cause error) error {
 	s.fails++
 	fails := s.fails
 	s.mu.Unlock()
+	cause = errors.New(s.sanitize(cause.Error()))
 	if fails >= s.cfg.FailThreshold {
 		return fmt.Errorf("%w: %s 连续失败 %d 次（%v）", ErrNetwork, endpoint, fails, cause)
 	}
 	return fmt.Errorf("tmdb: 请求 %s 失败: %w", endpoint, cause)
+}
+
+// sanitize 抹掉错误文本里的凭据（TMDB Key 会出现在 URL 里，随错误进日志/库/接口，必须脱敏）。
+func (s *TMDBScraper) sanitize(msg string) string {
+	if s.cfg.APIKey == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, s.cfg.APIKey, "***")
 }
 
 // Failures 返回当前连续失败次数。
