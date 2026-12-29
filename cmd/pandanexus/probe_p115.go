@@ -64,8 +64,8 @@ func runProbeP115(args []string) error {
 	if err != nil {
 		return fmt.Errorf("读取 115 Cookie 失败: %w", err)
 	}
-	if upload4Flag := fs.Lookup("upload4"); (upload4Flag != nil && upload4Flag.Value.String() != "0") || *rate {
-		// 大文件分片上传与限速实测耗时超过 60s，不复用全局超时上下文。
+	if upload4Flag := fs.Lookup("upload4"); (upload4Flag != nil && upload4Flag.Value.String() != "0") || *rate || *writeShare != "" {
+		// 大文件分片上传、限速实测与分享转存（接收任务服务端排队 1–2 分钟）耗时超过 60s，不复用全局超时上下文。
 		ctx, cancel = context.WithCancel(context.Background())
 		defer cancel()
 	}

@@ -97,9 +97,10 @@ type ShareEntry struct {
 
 // 115 业务错误码（M-2 实测/社区确认）。
 const (
-	P115ErrnoDeleteWarn   = 800007 // 删除警告：补 ignore_warn=1 重试一次
-	P115ErrnoPrevTaskBusy = 990009 // 上一个任务未完成：等待后重试
-	P115ErrnoNoSpace      = 300001 // 空间不足
+	P115ErrnoDeleteWarn    = 800007 // 删除警告：补 ignore_warn=1 重试一次
+	P115ErrnoReceiveBusy   = 990007 // 文件夹中有正在执行的接收或上传任务：等待后重试（2026-12-29 转存实测：转存是异步任务，刚转存完立刻删会撞上）
+	P115ErrnoPrevTaskBusy  = 990009 // 上一个任务未完成：等待后重试
+	P115ErrnoNoSpace       = 300001 // 空间不足
 )
 
 // shareListLimit 是分享列表每页条数（分页用，110 左右以减少翻页次数，降低风控暴露）。
@@ -273,11 +274,14 @@ func (p *P115) ShareListAll(ctx context.Context, cookie string, link ShareLink, 
 // p115BusyRetryDelay 是 990009 重试前的等待（测试可改小）。
 var p115BusyRetryDelay = 2 * time.Second
 
-// p115WithBusyRetry 对 990009（上一个任务未完成）做有限次等待重试。
+// p115WithBusyRetry 对「上一个任务未完成/文件夹中有正在执行的接收或上传任务」
+// （990009 / 990007）做有限次等待重试；延迟按 p115BusyRetryDelay 递增（1x/5x/15x/30x），
+// 转存大目录的服务端接收任务实测可能要 1–2 分钟才结束（2026-12-29 --write-share 实测）。
 func p115WithBusyRetry(ctx context.Context, tries int, fn func() error) error {
 	if tries <= 0 {
 		tries = 1
 	}
+	mults := []int64{1, 5, 15, 30}
 	var err error
 	for i := 0; i < tries; i++ {
 		if err = fn(); err == nil {
@@ -286,10 +290,14 @@ func p115WithBusyRetry(ctx context.Context, tries int, fn func() error) error {
 		if !isBusyErr(err) {
 			return err
 		}
+		m := mults[i]
+		if i >= len(mults) {
+			m = mults[len(mults)-1]
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(p115BusyRetryDelay):
+		case <-time.After(p115BusyRetryDelay * time.Duration(m)):
 		}
 	}
 	return err
@@ -297,7 +305,7 @@ func p115WithBusyRetry(ctx context.Context, tries int, fn func() error) error {
 
 func isBusyErr(err error) bool {
 	var api *ErrP115API
-	if errors.As(err, &api) && api.Code == P115ErrnoPrevTaskBusy {
+	if errors.As(err, &api) && (api.Code == P115ErrnoPrevTaskBusy || api.Code == P115ErrnoReceiveBusy) {
 		return true
 	}
 	return false
@@ -456,7 +464,8 @@ func (p *P115) EnsureDir(ctx context.Context, cookie, dir string) (string, error
 
 // DeleteFiles 把文件/目录移入回收站（POST /rb/delete，M-2 写操作）。
 // pid 是父目录 ID（根目录 "0"）；115 文档标为必填，总是带上以兼容服务端校验。
-// 遇到 800007（删除警告）自动补 ignore_warn=1 再试一次。
+// 遇到 800007（删除警告）自动补 ignore_warn=1 再试一次；
+// 遇到 990007/990009（接收/上传任务未完）递增等待重试——刚转存完就删是常态（转存异步任务 1–2 分钟）。
 func (p *P115) DeleteFiles(ctx context.Context, cookie, pid string, fids []string) error {
 	if len(fids) == 0 {
 		return errors.New("netdisk: 删除参数缺失（fids）")
@@ -464,7 +473,7 @@ func (p *P115) DeleteFiles(ctx context.Context, cookie, pid string, fids []strin
 	if pid == "" {
 		pid = "0"
 	}
-	return p115WithBusyRetry(ctx, 2, func() error {
+	return p115WithBusyRetry(ctx, 5, func() error {
 		form := url.Values{"pid": {pid}}
 		for i, fid := range fids {
 			form.Set(fmt.Sprintf("fid[%d]", i), fid)
