@@ -193,7 +193,8 @@ pending → resolving → transferring → verifying → done
   - 顺带修复：夸克中转目录绝对路径被重复拼接（`/pandanexus-transfer/pandanexus-transfer` → 清理失败，已修 + 单测）；115 目标目录不存在时视为空并由上传自动建目录。
   - 清理：115 目标目录经 `probe p115 --rm` 删除；夸克 `/pandanexus-transfer` 经 `probe quark --delete` 清空；中转目录清理已恢复成功。
   - 观测：worker 日志含任务/文件级开始与结束（`transfer: 任务 N 开始 …` / `transfer: 文件开始 …` / `transfer: 任务 N 结束 state=… elapsed=…`）；`pandanexus transfer --url --dir --kind [--run=false]` 可不经登录态跑转存任务。
-- 仍待办：限速/风控数值（V-4/V-6）压测；>5GiB 单文件（115 4.0 分片/秒传路径）；中转目录清理为「删整个 `/pandanexus-transfer`」，并发多任务时需改为按任务子目录。
+- ~~仍待办：>5GiB 单文件（115 4.0 分片/秒传路径）~~ → 2026-12-29 已实现并真机验证（10MiB / 700MiB / 6GiB 闭环通过，见附录）。
+- 仍待办：限速/风控数值（V-4/V-6）压测；中转目录清理为「删整个 `/pandanexus-transfer`」，并发多任务时需改为按任务子目录。
 
 ### 仍未完成（阻塞在实测/用户侧）
 
@@ -202,9 +203,17 @@ pending → resolving → transferring → verifying → done
 - **M-4 / V-4 / V-6**：限速与风控边界数值（写间隔、退避序列、分片大小、只读并发）→ 回填 `config.Transfer` 默认值与 `docs/todo.md`。
 - **可选**：目录型跨盘（当前按 `ShareFiles` 返回的文件清单逐个处理，目录为扁平路径，无独立目录子任务）；夜间窗口。
 
-### 附录：115 分片 / 秒传（4.0 路径）调研结论（2026-12-28，社区多仓库交叉验证，未真机）
+### 附录：115 分片 / 秒传（4.0 路径）真机验证（2026-12-29，xibei16g）
 
-> 来源：115master `docs/upload-api.md` / `docs/upload-protocol.md`、115driver `pkg/driver/upload.go`（`RapidUpload`/`UploadByMultipart`）、p115client `p115cipher`、MovieClaw、Aetrix PR#1526/#1539。**未对 115 发起过请求**，接入前需真机验证。
+> 协议细节见下节调研结论；实现：`internal/netdisk/p115_upload4.go`（`UploadFileMultipart`），适配器：`internal/transfer/p115_adapter.go: UploadFileMultipart`，探针：`probe p115 --upload4 <bytes>`。真机跑通：10MiB（2 片 7.1s）、700MiB（88 片 6m56s）、6GiB（768 片 1h1m，≈1.9MiB/s）均「上传→列表核对大小→删探针」闭环通过；跨盘服务层 `transferFile` 已按文件大小自动分流（≤5GiB 极简路，>5GiB 落盘暂存 + 4.0 分片）。
+
+踩坑记录：
+
+- Cookie `UID` 带后缀（如 `594267360_R2_1798368389`），而 `uploadinfo` 的 `user_id` 与 4.0 `sig/token` 用的是纯数字 UID → `normalizeP115UID` 取 `_` 前段（极简路 sampleinitupload 接受带后缀原值，无需处理）。
+- `initupload` 表单 `token` 必须含 4.0 协议的 `appversion=36.2.28`；响应为明文 JSON 或 AES+LZ4 压缩流，两种都要解。
+- OSS STS 有效期 ≈ 1h，长上传需在片间检查过期并刷新（已实现 `validFor(1m)` + 失败重试内刷新）。
+- 合并响应丢失时用 `files/search?search_value=<sha1>` 兑底确认（已实现 `confirmUploadedBySHA1`）。
+- `probe` 的 60s 全局 ctx 不够大文件用（`--upload4` 已改独立无超时 ctx）；6GiB 随机临时文件不能落 `/tmp`（tmpfs 只有 7.9G），改落 `/opt/pandanexus/tmp/`。
 
 - 115 **没有**自己的分片/合并接口；分片全在 **阿里云 OSS（`oss-cn-shenzhen`）**，115 只有 `initupload`（秒传判定）、`gettoken`（STS）、OSS 回调登记三件事。
 - 三段式流程（替换当前 >5GiB 报错留待后续）：
