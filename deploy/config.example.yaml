@@ -56,6 +56,8 @@ tmdb:
   api_key: ""             # BR-4 刮削主源凭据（v3 api_key 或 v4 Read Token；eyJ 开头按 Bearer 处理）
   lang: "zh-CN"
   fallback_lang: "en-US"
+  base_url: ""             # 留空用官方 https://api.themoviedb.org/3（镜像站/本地假服务时覆盖）
+  image_base_url: ""       # 留空用官方 https://image.tmdb.org/t/p
 
 metadata:                     # BR-4 元数据刮削（nfo + 图片落 media.root，与 .strm 同目录）
   enabled: true               # 刮削服务总开关

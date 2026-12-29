@@ -39,31 +39,31 @@ func init() {
   {{if .Items}}
   <table>
     <tr><th>ID</th><th>标题</th><th>类型</th><th>TMDB</th><th>状态</th><th>最近刮削</th><th>锁定字段</th><th>操作</th></tr>
-    {{range .Items}}
+    {{range .Items}}{{$item := .}}
     <tr>
-      <td>{{.ID}}</td>
-      <td>{{.Title}}<div class="sub">{{.Year}}</div><div class="sub"><code>{{.StrmRelPath}}</code></div></td>
-      <td>{{.Kind}}</td>
-      <td>{{.TMDBID}}</td>
-      <td>{{.State}}</td>
-      <td>{{if .TaskState}}<span class="{{if eq .TaskState "done"}}ok{{else if eq .TaskState "missing"}}warn{{else if eq .TaskState "suspended_network"}}bad{{else}}warn{{end}}">{{.TaskState}}</span> {{.TaskLang}} {{.TaskElapsed}}ms{{if .TaskReason}}<div class="sub">{{.TaskReason}}</div>{{end}}{{else}}<span class="sub">未刮削</span>{{end}}</td>
+      <td>{{$item.ID}}</td>
+      <td>{{$item.Title}}<div class="sub">{{$item.Year}}</div><div class="sub"><code>{{$item.StrmRelPath}}</code></div></td>
+      <td>{{$item.Kind}}</td>
+      <td>{{$item.TMDBID}}</td>
+      <td>{{$item.State}}</td>
+      <td>{{if $item.TaskState}}<span class="{{if eq $item.TaskState "done"}}ok{{else if eq $item.TaskState "missing"}}warn{{else if eq $item.TaskState "suspended_network"}}bad{{else}}warn{{end}}">{{$item.TaskState}}</span> {{$item.TaskLang}} {{$item.TaskElapsed}}ms{{if $item.TaskReason}}<div class="sub">{{$item.TaskReason}}</div>{{end}}{{else}}<span class="sub">未刮削</span>{{end}}</td>
       <td>
-        {{if .Locks}}{{range $f, $v := .Locks}}<div class="sub">{{$f}} = {{$v}}
+        {{if $item.Locks}}{{range $f, $v := $item.Locks}}<div class="sub">{{$f}} = {{$v}}
           <form class="inline" method="post" action="/metadata/unlock">
-            <input type="hidden" name="media_item_id" value="{{$.ID}}">
+            <input type="hidden" name="media_item_id" value="{{$item.ID}}">
             <input type="hidden" name="field" value="{{$f}}">
             <button>解锁</button>
           </form></div>{{end}}{{else}}<span class="sub">无</span>{{end}}
       </td>
       <td>
         <form class="inline" method="post" action="/metadata/scrape">
-          <input type="hidden" name="media_item_id" value="{{.ID}}">
+          <input type="hidden" name="media_item_id" value="{{$item.ID}}">
           <button>重刮</button>
         </form>
         <form class="inline" method="post" action="/metadata/lock">
-          <input type="hidden" name="media_item_id" value="{{.ID}}">
+          <input type="hidden" name="media_item_id" value="{{$item.ID}}">
           <select name="field">
-            {{$self := .}}{{range $f := $.FieldNames}}<option value="{{$f}}">{{$f}}</option>{{end}}
+            {{range $f := $.FieldNames}}<option value="{{$f}}">{{$f}}</option>{{end}}
           </select>
           <input type="text" name="value" placeholder="人工值" size="12">
           <button>锁定</button>
@@ -112,13 +112,13 @@ type metadataItemView struct {
 
 // metadataView 是 /metadata 页面的视图数据。
 type metadataView struct {
-	Msg       string
-	Err       string
-	Enabled   bool
-	Ov        metadata.Overview
-	Items     []metadataItemView
-	Missing   []store.MetadataMissingRecord
-	Tasks     []store.MetadataTask
+	Msg        string
+	Err        string
+	Enabled    bool
+	Ov         metadata.Overview
+	Items      []metadataItemView
+	Missing    []store.MetadataMissingRecord
+	Tasks      []store.MetadataTask
 	FieldNames []string
 }
 

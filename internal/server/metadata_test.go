@@ -123,14 +123,24 @@ func TestMetadataScrapeAllWithoutItems(t *testing.T) {
 }
 
 func TestMetadataPageRenders(t *testing.T) {
-	s, _ := newTestServer(t)
+	s, st := newTestServer(t)
 	do := metaDo(t, s)
+	// 造一个条目：确保列表分支（range .Items）真的被渲染，避免模板错误只在有数据时暴露。
+	if _, err := st.InsertMediaItem(t.Context(), store.MediaItem{
+		Kind: "movie", Title: "星际穿越", Year: 2014, TMDBID: 157336,
+		StrmRelPath: "电影/科幻/星际穿越 (2014)/星际穿越 (2014).strm", State: "已整理",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertLockedField(t.Context(), store.LockedField{MediaItemID: 1, Field: "title", Value: "人工标题"}); err != nil {
+		t.Fatal(err)
+	}
 	rec := do(http.MethodGet, "/metadata", "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("页面 code=%d", rec.Code)
+		t.Fatalf("页面 code=%d body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"元数据刮削", "缺失元数据", "命中率"} {
+	for _, want := range []string{"元数据刮削", "缺失元数据", "命中率", "星际穿越", "人工标题", "电影/科幻/星际穿越 (2014)"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("页面缺少 %s", want)
 		}

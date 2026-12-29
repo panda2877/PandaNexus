@@ -47,11 +47,13 @@ func (s *Server) prepareMetadata() {
 		BackoffMax:  time.Duration(s.cfg.Metadata.BackoffMaxMS) * time.Millisecond,
 	})
 	scraper := metadata.NewTMDBScraper(metadata.TMDBConfig{
-		APIKey:       apiKey,
-		Lang:         s.cfg.TMDB.Lang,
-		FallbackLang: s.cfg.TMDB.FallbackLang,
-		Client:       client,
-		Limiter:      limiter,
+		APIKey:        apiKey,
+		Lang:          s.cfg.TMDB.Lang,
+		FallbackLang:  s.cfg.TMDB.FallbackLang,
+		BaseURL:       s.cfg.TMDB.BaseURL,
+		ImageBaseURL:  s.cfg.TMDB.ImageBaseURL,
+		Client:        client,
+		Limiter:       limiter,
 		FailThreshold: s.cfg.Metadata.FailThreshold,
 		MaxImageBytes: int64(s.cfg.Metadata.MaxImageMB) << 20,
 	})

@@ -163,21 +163,21 @@ func (s *TMDBScraper) Fetch(ctx context.Context, q Query) (Card, error) {
 var errTMDBNotFound = errors.New("tmdb: 条目未命中")
 
 type tmdbDetail struct {
-	ID                 int64  `json:"id"`
-	Title              string `json:"title"`
-	Name               string `json:"name"`
-	OriginalTitle      string `json:"original_title"`
-	OriginalName       string `json:"original_name"`
-	ReleaseDate        string `json:"release_date"`
-	FirstAirDate       string `json:"first_air_date"`
-	OriginalLanguage   string `json:"original_language"`
-	Overview           string `json:"overview"`
-	PosterPath         string `json:"poster_path"`
-	BackdropPath       string `json:"backdrop_path"`
-	Status             string `json:"status"`
-	NumberOfSeasons    int    `json:"number_of_seasons"`
-	NumberOfEpisodes   int    `json:"number_of_episodes"`
-	Genres             []struct {
+	ID               int64  `json:"id"`
+	Title            string `json:"title"`
+	Name             string `json:"name"`
+	OriginalTitle    string `json:"original_title"`
+	OriginalName     string `json:"original_name"`
+	ReleaseDate      string `json:"release_date"`
+	FirstAirDate     string `json:"first_air_date"`
+	OriginalLanguage string `json:"original_language"`
+	Overview         string `json:"overview"`
+	PosterPath       string `json:"poster_path"`
+	BackdropPath     string `json:"backdrop_path"`
+	Status           string `json:"status"`
+	NumberOfSeasons  int    `json:"number_of_seasons"`
+	NumberOfEpisodes int    `json:"number_of_episodes"`
+	Genres           []struct {
 		Name string `json:"name"`
 	} `json:"genres"`
 	ProductionCountries []struct {
@@ -188,12 +188,12 @@ type tmdbDetail struct {
 }
 
 type tmdbEpisode struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Overview string `json:"overview"`
-	AirDate  string `json:"air_date"`
-	SeasonNo int    `json:"season_number"`
-	EpisodeNo int   `json:"episode_number"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Overview  string `json:"overview"`
+	AirDate   string `json:"air_date"`
+	SeasonNo  int    `json:"season_number"`
+	EpisodeNo int    `json:"episode_number"`
 }
 
 func (d *tmdbDetail) toCard(kind string, tmdbID int64) Card {

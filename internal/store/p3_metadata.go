@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 // ===== BR-4 刮削：查询与统计（配合 p3.go 的写入方法） =====
@@ -132,6 +133,34 @@ func (s *Store) LockedFieldsByItem(ctx context.Context) (map[int64]map[string]st
 		out[id][field] = value
 	}
 	return out, rows.Err()
+}
+
+// CountMediaItemsInStates 统计处于指定状态的媒体条目数（BR-4 命中率分母：已进入刮削阶段的条目）。
+func (s *Store) CountMediaItemsInStates(ctx context.Context, states ...string) (int, error) {
+	if len(states) == 0 {
+		return 0, nil
+	}
+	placeholders := make([]string, len(states))
+	args := make([]any, len(states))
+	for i, st := range states {
+		placeholders[i] = "?"
+		args[i] = st
+	}
+	q := `SELECT COUNT(*) FROM media_item WHERE state IN (` + strings.Join(placeholders, ",") + `)`
+	var n int
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&n)
+	return n, err
+}
+
+// ScrapeOutcome 返回「最新一次刮削成功」的条目数（BR-A4 命中率分子）。
+func (s *Store) ScrapeOutcome(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM (
+  SELECT media_item_id, state FROM metadata_task m
+  WHERE id = (SELECT MAX(id) FROM metadata_task WHERE media_item_id = m.media_item_id)
+) WHERE state = 'done'`).Scan(&n)
+	return n, err
 }
 
 // ScrapeSummary 汇总命中来源与耗时（BR-4 §8）：总次数、命中次数、平均耗时。

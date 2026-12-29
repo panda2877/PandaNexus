@@ -68,6 +68,8 @@ type Overview struct {
 	HitRate      float64 `json:"hit_rate"` // BR-A4：已整理条目中成功写入元数据的比例
 	AvgElapsedMS int64   `json:"avg_elapsed_ms"`
 	Source       string  `json:"source"`
+	// StateCounts 是媒体条目按状态的分布（展示用）。
+	StateCounts map[string]int `json:"state_counts,omitempty"`
 }
 
 // Service 是刮削服务（BR-4）：串行队列 + 挂起/恢复 + 缺失标记 + 字段级锁定。
@@ -423,9 +425,9 @@ func (s *Service) advanceScraped(ctx context.Context, mediaItemID int64) {
 	}
 }
 
-// Overview 汇总 BR-4 统计（命中率为 BR-A4 口径：已整理条目中成功写入元数据的比例）。
+// Overview 汇总 BR-4 统计（命中率为 BR-A4 口径：已进入刮削阶段的条目中成功写入元数据的比例）。
 func (s *Service) Overview(ctx context.Context) (Overview, error) {
-	ov := Overview{Source: "tmdb", QueueLen: len(s.Queue()), Suspended: s.Suspended()}
+	ov := Overview{Enabled: true, Source: "tmdb", QueueLen: len(s.Queue()), Suspended: s.Suspended()}
 	if s.st == nil {
 		return ov, nil
 	}
@@ -433,14 +435,17 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 	if err != nil {
 		return ov, err
 	}
-	for st, n := range byState {
+	ov.StateCounts = byState
+	for _, n := range byState {
 		ov.TotalItems += n
-		switch st {
-		case "已整理":
-			ov.Organized += n
-		case "已刮削":
-			ov.ScrapedItems += n
-		}
+	}
+	// 分母：已进入刮削阶段的条目（已整理 + 已刮削 + 已入库）。
+	if n, err := s.st.CountMediaItemsInStates(ctx, "已整理", "已刮削", "已入库"); err == nil {
+		ov.Organized = n
+	}
+	// 分子：最新一次刮削成功的条目数。
+	if n, err := s.st.ScrapeOutcome(ctx); err == nil {
+		ov.ScrapedItems = n
 	}
 	if ov.Organized > 0 {
 		ov.HitRate = float64(ov.ScrapedItems) / float64(ov.Organized)

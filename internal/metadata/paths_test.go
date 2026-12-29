@@ -4,10 +4,10 @@ import "testing"
 
 func TestTargetDirs(t *testing.T) {
 	cases := []struct {
-		name     string
-		strmRel  string
-		dir      string
-		episode  string
+		name    string
+		strmRel string
+		dir     string
+		episode string
 	}{
 		{
 			name:    "电影",

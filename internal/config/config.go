@@ -129,21 +129,24 @@ type TMDB struct {
 	APIKey       string `yaml:"api_key" json:"api_key"`
 	Lang         string `yaml:"lang" json:"lang"`
 	FallbackLang string `yaml:"fallback_lang" json:"fallback_lang"`
+	// BaseURL / ImageBaseURL 可覆盖 TMDB 端点（默认官方地址；本地假服务与镜像站用）。
+	BaseURL      string `yaml:"base_url" json:"base_url"`
+	ImageBaseURL string `yaml:"image_base_url" json:"image_base_url"`
 }
 
 // Metadata 是 BR-4 元数据刮削的调度与节流配置。
 // 出网走 proxy.url（BR-4.3），刮削请求必须经代理；未配置代理时直连（仅本地开发可用）。
 type Metadata struct {
-	Enabled         bool    `yaml:"enabled" json:"enabled"`                   // 是否启用刮削服务（默认 true）
-	ScrapeOnOrganize bool   `yaml:"scrape_on_organize" json:"scrape_on_organize"` // 整理完成后自动刮削（BR-4 §4 触发）
-	MinGapMS        int     `yaml:"min_gap_ms" json:"min_gap_ms"`             // 两次 TMDB 请求最小间隔（毫秒），默认 800
-	Jitter          float64 `yaml:"jitter" json:"jitter"`                   // 间隔抖动比例 0..1，默认 0.5
-	BackoffBaseMS   int     `yaml:"backoff_base_ms" json:"backoff_base_ms"`   // 失败退避基数（毫秒），默认 20000
-	BackoffMaxMS    int     `yaml:"backoff_max_ms" json:"backoff_max_ms"`   // 失败退避上限（毫秒），默认 600000
-	FailThreshold   int     `yaml:"fail_threshold" json:"fail_threshold"`   // TMDB 连续失败多少次判定出网不可达，默认 3
-	MaxImageMB      int     `yaml:"max_image_mb" json:"max_image_mb"`       // 单张图片下载上限（MB），默认 10
-	ResumeIntervalSec int   `yaml:"resume_interval_sec" json:"resume_interval_sec"` // 挂起后的恢复探测间隔（秒），默认 300
-	BatchLimit      int     `yaml:"batch_limit" json:"batch_limit"`         // 「全部重刮」单批条目上限，默认 200
+	Enabled           bool    `yaml:"enabled" json:"enabled"`                         // 是否启用刮削服务（默认 true）
+	ScrapeOnOrganize  bool    `yaml:"scrape_on_organize" json:"scrape_on_organize"`   // 整理完成后自动刮削（BR-4 §4 触发）
+	MinGapMS          int     `yaml:"min_gap_ms" json:"min_gap_ms"`                   // 两次 TMDB 请求最小间隔（毫秒），默认 800
+	Jitter            float64 `yaml:"jitter" json:"jitter"`                           // 间隔抖动比例 0..1，默认 0.5
+	BackoffBaseMS     int     `yaml:"backoff_base_ms" json:"backoff_base_ms"`         // 失败退避基数（毫秒），默认 20000
+	BackoffMaxMS      int     `yaml:"backoff_max_ms" json:"backoff_max_ms"`           // 失败退避上限（毫秒），默认 600000
+	FailThreshold     int     `yaml:"fail_threshold" json:"fail_threshold"`           // TMDB 连续失败多少次判定出网不可达，默认 3
+	MaxImageMB        int     `yaml:"max_image_mb" json:"max_image_mb"`               // 单张图片下载上限（MB），默认 10
+	ResumeIntervalSec int     `yaml:"resume_interval_sec" json:"resume_interval_sec"` // 挂起后的恢复探测间隔（秒），默认 300
+	BatchLimit        int     `yaml:"batch_limit" json:"batch_limit"`                 // 「全部重刮」单批条目上限，默认 200
 }
 
 type Netdisk struct {
