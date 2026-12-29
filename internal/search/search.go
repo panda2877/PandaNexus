@@ -49,6 +49,8 @@ type Item struct {
 	InLibraryLevel string `json:"in_library_level,omitempty"` // resource | title
 	InLibraryNote  string `json:"in_library_note,omitempty"`
 	LibraryCount   int    `json:"library_count,omitempty"` // 片名级：媒体库同片名条目数
+	// AlsoInSources 列出除本来源外还命中同一资源的其他来源名（去重、稳定顺序；仅提示，不合并条目）。
+	AlsoInSources []string `json:"also_in_sources,omitempty"`
 }
 
 // SourceMeta 是来源的元数据（BR-1 §1）。
@@ -506,6 +508,9 @@ func (a *Aggregator) SearchQuery(ctx context.Context, q Query) (Response, error)
 
 	// 已在库标记（资源级 + 片名级；判定失败按未入库）。
 	a.markInLibrary(ctx, &resp, q.Year)
+
+	// 跨来源同一资源提示（只标注，不改分组结构与顺序）。
+	annotateAlsoInSources(resp.Sources)
 
 	// 总计：有效结果数 + 丢弃的无效条目数。
 	totalValid, totalInvalid := 0, 0

@@ -147,6 +147,7 @@ type searchItemView struct {
 	ExtractCode   string
 	InLibrary     bool
 	InLibraryNote string
+	AlsoInSources string
 	Landing       string
 	LandingLabel  string
 	DisplayOnly   bool
@@ -283,7 +284,8 @@ func buildSearchPageView(resp search.Response, q, typ, year, targetDir string) s
 				PanType: it.PanType, PanTypeLabel: panTypeLabel(it.PanType),
 				Quality: it.Quality, Size: it.Size, PublishedAt: it.PublishedAt,
 				ExtractCode: it.ExtractCode, InLibrary: it.InLibrary, InLibraryNote: it.InLibraryNote,
-				Landing: landing, LandingLabel: landingLabel(landing),
+				AlsoInSources: strings.Join(it.AlsoInSources, "、"),
+				Landing:       landing, LandingLabel: landingLabel(landing),
 			}
 			if iv.Source == "" {
 				iv.Source = so.Source
@@ -653,7 +655,7 @@ func init() {
       <tr><th>标题</th><th>类型 / 清晰度</th><th>大小 / 时间</th><th>提取码</th><th>入库</th><th>操作</th></tr>
       {{range .Items}}
       <tr>
-        <td>{{.Title}}<div class="sub">来源：{{.Source}} · {{.LandingLabel}}</div></td>
+        <td>{{.Title}}<div class="sub">来源：{{.Source}} · {{.LandingLabel}}</div>{{if .AlsoInSources}}<div class="sub">其他来源也有：{{.AlsoInSources}}</div>{{end}}</td>
         <td>{{.PanTypeLabel}}<div class="sub">{{.Quality}}</div></td>
         <td class="sub">{{if .Size}}{{.Size}}{{else}}—{{end}}<div>{{if .PublishedAt}}{{.PublishedAt}}{{else}}—{{end}}</div></td>
         <td>{{if .ExtractCode}}<code>{{.ExtractCode}}</code>{{else}}—{{end}}</td>
