@@ -1,0 +1,70 @@
+# PandaNexus 出网代理出口（mihomo / Clash Meta 内核）——示例配置
+#
+# 定位：**只提供一个本地代理端口，供中枢按需调用**；不做全局代理。
+#   - allow-lan=false + bind-address=127.0.0.1：端口只对本机可见，绝不公网暴露
+#   - 不开 TUN / 不配 redir / tproxy / 不改系统路由：墙内流量永远直连
+#   - rules 里只有境外目标走节点组，其余 MATCH,DIRECT（双保险）
+#
+# 安装：deploy/mihomo/install.sh（会替换下面两处占位）
+# 凭据：订阅 URL 与 controller secret 都属敏感项——安装脚本会把本文件写成 600。
+
+mixed-port: 7890
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: info
+ipv6: false
+
+external-controller: 127.0.0.1:9090
+secret: "REPLACE_WITH_RANDOM_SECRET"
+
+profile:
+  store-selected: true
+
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver: [223.5.5.5, 119.29.29.29]
+  nameserver: [223.5.5.5, 119.29.29.29]
+
+# 订阅源：mihomo 自行按 interval 拉取更新（节点失效/新增由内核处理）
+proxy-providers:
+  sub:
+    type: http
+    url: "REPLACE_WITH_SUBSCRIPTION_URL"
+    path: ./providers/sub.yaml
+    interval: 3600
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 600
+    # 部分订阅端点按 User-Agent 决定返回形态（完整 Clash 配置 / base64 节点列表）
+    header:
+      User-Agent:
+        - "clash-verge/v1.6.0"
+
+proxy-groups:
+  - name: 自动选择
+    type: url-test
+    use: [sub]
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 80
+  - name: 故障转移
+    type: fallback
+    use: [sub]
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+  - name: 出口
+    type: select
+    proxies: [自动选择, 故障转移]
+
+# 只有明确列出的境外目标走代理；其余一律直连
+rules:
+  - DOMAIN-SUFFIX,themoviedb.org,出口
+  - DOMAIN-SUFFIX,github.com,出口
+  - DOMAIN-SUFFIX,githubusercontent.com,出口
+  - DOMAIN-SUFFIX,objects.githubusercontent.com,出口
+  - MATCH,DIRECT
