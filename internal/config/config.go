@@ -52,6 +52,8 @@ type SearchSource struct {
 // 实测启用的公开源：mikanime.tv、animegarden（api.animes.garden）、anibt（/rss/magnets.xml，响应慢）、
 // melost（panhub 插件）、quark4k、dyyjv（panhub 插件，站点慢）、ouge / wanou（panhub 插件，同一上游 woog.nxog.eu.org）。
 // dmhy/acgrip/nyaa 直连超时、pansearch DNS 失败/直连超时，保留在清单中默认停用（不自动删除），配代理或换镜像后可启用。
+// tg-channel（2026-12-29 实测）：t.me/s/<频道> 预览页与公共 RSSHub 实例在开发机与 xibei16g 均直连超时/503，
+// 默认停用；配代理（search 走 proxy.url 出网）或自建 RSSHub 后可启用。
 func DefaultSearchSources() []SearchSource {
 	return []SearchSource{
 		{Name: "mikan", Kind: "mikan", URL: "https://mikanime.tv/RSS/Search", Enabled: true, Priority: 50, Tags: "anime,bt,torrent"},
@@ -66,6 +68,9 @@ func DefaultSearchSources() []SearchSource {
 		{Name: "pansearch", Kind: "panhub", URL: "https://www.pansearch.me", Enabled: false, Priority: 30, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "pansearch", "pages": "1"}},
 		{Name: "ouge", Kind: "panhub", URL: "https://woog.nxog.eu.org", Enabled: true, Priority: 30, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "ouge"}},
 		{Name: "wanou", Kind: "panhub", URL: "https://woog.nxog.eu.org", Enabled: true, Priority: 25, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "wanou"}},
+		// tg-channel：2026-12-29 实测直连不可达（t.me 与公共 RSSHub 均超时/503），默认停用；配代理后可启用。
+		{Name: "tg-quanku123", Kind: "tg-channel", URL: "https://t.me/s/quanku123", Enabled: false, Priority: 25, Tags: "pan,115,quark,uc,baidu"},
+		{Name: "tg-aliyundrive", Kind: "tg-channel", URL: "https://t.me/s/Aliyundrive_Share", Enabled: false, Priority: 25, Tags: "pan,aliyun,115,quark"},
 	}
 }
 
