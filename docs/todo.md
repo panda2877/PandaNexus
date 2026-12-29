@@ -25,9 +25,9 @@
 | M-1 | ~~PanSou 启用来源基线~~ **已取消（2026-12-28）**：PanSou 停更、已搜不到资源；改为活跃开源仓库公开源清单 + 可达性实测（见 `docs/tech/br-01-resource-discovery.md`「来源实测」） | BR-1 |
 | M-2 | 115 Cookie 接口清单（转存、分片上传、目录列表） | BR-2 |
 | M-2 ✅ | 已实测（2026-12-27）：列目录 `GET webapi.115.com/files?aid=1&cid=…&show_dir=1&limit=1150`（条目含 `fid`/`cid`/`n`/`s`/`pc`）；取直链 `POST proapi.115.com/app/chrome/downurl?t=` + m115 加密 `{"pickcode":…}`，响应解密得 `url/client/oss_id/file_name/file_size`；另测 web（`webapi.115.com/files/download?pickcode=…`，≤200MB，f=3）与 android（`proapi.115.com/android/2.0/ufile/download`）。代码：`internal/netdisk/p115_files.go`，CLI：`pandanexus probe p115`。**未测**：转存（share receive）、分片上传 |
-| M-2 部分 ✅ | 已落地（2026-12-28）：`internal/transfer/p115_adapter.go` 真实实现了 `List`（逐级解析 cid）、`VerifyUpload`、`ShareFiles`（`share/snap`）、`SaveShare`（`share/receive`）、`Delete`（`rb/delete`）、`UploadFile`（极简上传 ≤5GiB）、`UploadFileMultipart`（4.0 分片/秒传，>5GiB，`internal/netdisk/p115_upload4.go`）；115 实现见 `internal/netdisk/p115_share.go` / `p115_upload.go` / `p115_upload4.go`。**已真机跑通**：跨盘全链路（夸克 28 文件 → 115，6m13s）、`probe p115 --write-upload`（4MB）、4.0 分片上传 10MiB / 700MiB / 6GiB（768 片 1h1m，2026-12-29）；**待测**：限速数值（V-4/V-6）、115 真分享链 `--write-share` |
+| M-2 部分 ✅ | 已落地（2026-12-28）：`internal/transfer/p115_adapter.go` 真实实现了 `List`（逐级解析 cid）、`VerifyUpload`、`ShareFiles`（`share/snap`）、`SaveShare`（`share/receive`）、`Delete`（`rb/delete`）、`UploadFile`（极简上传 ≤5GiB）、`UploadFileMultipart`（4.0 分片/秒传，>5GiB，`internal/netdisk/p115_upload4.go`）；115 实现见 `internal/netdisk/p115_share.go` / `p115_upload.go` / `p115_upload4.go`。**已真机跑通**：跨盘全链路（夸克 28 文件 → 115，6m13s）、`probe p115 --write-upload`（4MB）、4.0 分片上传 10MiB / 700MiB / 6GiB（768 片 1h1m，2026-12-29）；**待测**：115 真分享链 `--write-share`、V-6 风控响应真机识别（限速数值已实测见 M-4） |
 | M-3 | 夸克 Cookie 接口清单（转存、下载直链有效期） | BR-2 |
-| M-4 | 限速数值（全局间隔、并发、退避上限、分片大小 4–8MB） | BR-2 / T-2.5 |
+| M-4 ✅ | 已实测（2026-12-29，`probe p115 --rate`）：只读 1 / 2 / 4 req/s 均全部成功（延迟 ~46–264ms）；写（建目录/删目录交替）3s / 1s 间隔均全部成功；**未触发限流/风控响应**（未向更高速率试探，避免账号需人工验证）。保守默认值保留并有余量：`MinReadGapMS=1000`、`MinWriteGapMS=3000`、`ReadConcurrency=1`、`BackoffSec=60/120/240/480`；4.0 分片 `8MiB`（实测 2/88/768 片均通过）；`part_size_mb=4`（仅用于下载分片/进度） | BR-2 / T-2.5 |
 | M-5 | 现有二级分类规则配置导出 | BR-3 | 待连盒子读取；导出后直接转成 `organize_rule` JSON 导入 |
 | M-6 ✅ | 已实测（2026-12-27，BR-5 §2.3 有表）：`t`=过期时间戳，TTL 分档 15min(小文件)/1.25h(74MB)/76.7h(5.6GB)；**直链绑定取链 UA**（`f=1` 必须同 UA，换 UA 或空 UA → 403；`f=3` 还需 cookie）；不绑 IP；不需要 cookie(f=1)；支持 Range(206)；过期/UA 不符均 403。→ **V-1 前提不成立**，纯静态 `.strm` 直链方案被否决 | BR-5 |
 | M-7 | 现状 STRM 生成与神医助手依赖：MP 插件清单、`.strm` 谁生成、神医助手真实职责（是否涉续期、是否依赖 MP 插件体系、115 请求是否走代理） | BR-5 |
@@ -46,9 +46,9 @@
 | V-1 | 播放地址方案在客户端侧兼容：局域网/家外各一个客户端起播、拖动（Range）、302 Location = `.strm` 原始直链、无 header/Cookie 依赖、不经中枢代理、不转码 | 内外网均起播且 Location 原样 | 重选播放后端方案（BR-5 §11；不得私改中枢代理播放） | BR-5 |
 | V-2 | Emby 凭据链能否打通（Emby API Key 生成与验证，含库读取/会话读取/库刷新） | API 调用成功且 ServerId 与实例一致 | 改凭据注入方式 | BR-5 |
 | V-3 | 观看记录与收藏可跨实例迁移 | 进度可续、收藏可见 | 改为分项导出方案 | BR-12 |
-| V-4 | 网盘接口限速实测 | 不触发风控 | 降并发/加间隔 | BR-2 |
+| V-4 ✅ | 网盘接口限速实测 | 不触发风控（只读 4 req/s + 写 1s 间隔均无异常，2026-12-29 `probe p115 --rate`） | 降并发/加间隔（当前默认值已留余量） | BR-2 |
 | V-5 | 巡检对宿主负载影响 | 宿主不掉线 | 拉长周期 | BR-7 |
-| V-6 | 风控边界实测 | 风控响应可识别 | 收紧至极限保守 | BR-2 |
+| V-6 ⚠️ 部分 | 风控边界实测 | 分类规则已单测（429/403/405/418/590075/770004 等）但真机未触发风控响应（为不伤账号未试探边界） | 收紧至极限保守；如需验证可单独小规模超速试探 | BR-2 |
 
 ## 四、实现期才能定的数值/默认值
 
