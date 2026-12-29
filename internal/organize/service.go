@@ -105,6 +105,10 @@ type Config struct {
 	Weights   Weights // 候选打分权重（零值用 DefaultWeights）
 	Now       func() time.Time
 	Blocked   func(ctx context.Context) bool // 115 账号风控冷却中 → Scan 短路返回 ErrOrganizeBlocked
+
+	// moverAbsPathPrefix 是传给 mover 的源/目标路径要去掉的本地盘前缀（如 /opt/pandanexus/media）。
+	// 仅 115 适配器场景使用：115 内路径是云盘相对路径，不带本地前缀；空 = 不处理（本地桩/本地盘）。
+	MoverAbsPathPrefix string
 	// OnOrganized 是整理完成事件回调（BR-4 §4 触发：整理完成 → 自动刮削）。
 	// 回调内失败不影响整理结果。
 	OnOrganized func(ctx context.Context, res Result)
@@ -117,6 +121,9 @@ type Service struct {
 	mover    Mover
 	lister   Lister
 	cfg      Config
+
+	// moverAbsPathPrefix：Config.MoverAbsPathPrefix 的归一值（去尾 /）；非空时 srcMovePath 剥离该前缀。
+	moverAbsPathPrefix string
 
 	trigger chan struct{}
 
@@ -145,7 +152,7 @@ func NewService(st *store.Store, searcher Searcher, mover Mover, cfg Config) *Se
 	if mover == nil {
 		mover = LocalMover{}
 	}
-	return &Service{st: st, searcher: searcher, mover: mover, cfg: cfg, trigger: make(chan struct{}, 1)}
+	return &Service{st: st, searcher: searcher, mover: mover, cfg: cfg, moverAbsPathPrefix: strings.TrimRight(cfg.MoverAbsPathPrefix, "/"), trigger: make(chan struct{}, 1)}
 }
 
 // TriggerScan 非阻塞触发一次整理扫描（BR-2 转存完成事件主触发；队列满则丢弃，兜底仍靠 ScanLoop）。
@@ -174,7 +181,7 @@ type Result struct {
 	Score         float64
 	ElapsedMS     int64
 	// StrmRelPath 是与整理目标同路径的 .strm 相对路径（BR-4/BR-5 据此定位元数据与入库目录）。
-	StrmRelPath   string
+	StrmRelPath string
 }
 
 // Organize 执行一次整理：解析 → 匹配 → 分类 → 移动重命名 → 推进状态。
@@ -222,7 +229,7 @@ func (s *Service) organize(ctx context.Context, mediaItemID int64, srcPath strin
 		base := path.Base(strings.ReplaceAll(srcPath, "\\", "/"))
 		srcAbs := s.abs(srcPath)
 		dstAbs := filepath.Join(s.cfg.Root, filepath.FromSlash(UnmatchedDir), base)
-		skipped, mvErr := s.mover.Move(ctx, srcAbs, dstAbs)
+		skipped, mvErr := s.mover.Move(ctx, s.srcMovePath(srcAbs), s.srcMovePath(dstAbs))
 		if mvErr != nil {
 			finish(StateFailed, "move_unmatched: "+mvErr.Error())
 			return res, nil
@@ -322,7 +329,7 @@ func (s *Service) organize(ctx context.Context, mediaItemID int64, srcPath strin
 	// ---- moving ----
 	task.State = StateMoving
 	_ = s.st.UpdateOrganizeTask(ctx, task)
-	skipped, err := s.mover.Move(ctx, s.abs(srcPath), res.TargetAbsPath)
+	skipped, err := s.mover.Move(ctx, s.srcMovePath(s.abs(srcPath)), s.srcMovePath(res.TargetAbsPath))
 	if err != nil {
 		if mediaItemID > 0 {
 			_ = s.st.UpdateMediaItemState(ctx, mediaItemID, "已识别", "organize_move_failed")
@@ -363,6 +370,16 @@ func (s *Service) abs(p string) string {
 		return p
 	}
 	return filepath.Join(s.cfg.Root, filepath.FromSlash(p))
+}
+
+// srcMovePath 返回传给 mover 的源路径。
+// P115 适配器：115 内没有本地盘前缀，传相对待整理目录的原样路径（待整理/S02/xx），
+// 由 mover 内部用 inboxCID 快捷解析（service_ext.go SyncLocalInbox 记录的 rel 就是这种形态）。
+func (s *Service) srcMovePath(p string) string {
+	if s.moverAbsPathPrefix != "" && strings.HasPrefix(p, s.moverAbsPathPrefix+"/") {
+		return p[len(s.moverAbsPathPrefix)+1:]
+	}
+	return p
 }
 
 // CompareCategories 对照规则声明与实际产出的二级目录（BR-3 §6）。

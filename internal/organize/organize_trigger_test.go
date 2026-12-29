@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"pandanexus/internal/store"
 	"time"
 )
 
@@ -136,5 +138,56 @@ func TestScanBlockedReturnsErrOrganizeBlocked(t *testing.T) {
 	// 确保测试文件存在的路径符合预期（避免变量未使用并固定夹具形态）
 	if _, err := os.Stat(filepath.Join(root, "待整理", "星际穿越.2014.1080p.mkv")); err != nil {
 		t.Fatalf("fixture file stat: %v", err)
+	}
+}
+
+// recordingMover 记录 Move 收到的路径，便于断言前缀剥离。
+type recordingMover struct{ src, dst string }
+
+func (m *recordingMover) Move(_ context.Context, src, dst string) (bool, error) {
+	m.src, m.dst = src, dst
+	return false, nil
+}
+
+// MoverAbsPathPrefix：115 场景传给 mover 的源/目标必须剥离本地盘前缀（云盘相对路径）。
+func TestSrcMovePathStripsAbsPrefix(t *testing.T) {
+	svc := NewService(nil, nil, &recordingMover{}, Config{
+		Root:               "/opt/pandanexus/media",
+		MoverAbsPathPrefix: "/opt/pandanexus/media",
+	})
+	got := svc.srcMovePath("/opt/pandanexus/media/待整理/S02/天残岭/天残岭（四）.mp4")
+	if got != "待整理/S02/天残岭/天残岭（四）.mp4" {
+		t.Fatalf("剥离前缀失败: got %q", got)
+	}
+	// 未配前缀（本地桩）→ 原样
+	svc2 := NewService(nil, nil, &recordingMover{}, Config{Root: "/data/media"})
+	if p := svc2.srcMovePath("/data/media/待整理/a.mkv"); p != "/data/media/待整理/a.mkv" {
+		t.Fatalf("无前缀场景不应改动路径: got %q", p)
+	}
+	// 前缀不完整匹配（其他盘）→ 原样
+	if p := svc.srcMovePath("/data/media/待整理/a.mkv"); p != "/data/media/待整理/a.mkv" {
+		t.Fatalf("非前缀路径不应改动: got %q", p)
+	}
+}
+
+// 端到端：unmatched 流程里传给 mover 的源/目标应已剥离前缀。
+func TestOrganizeUnmatchedMoveUsesRelPathWithPrefix(t *testing.T) {
+	ctx := context.Background()
+	st, root := newEnv(t)
+	rm := &recordingMover{}
+	svc := NewService(st, &fakeSearcher{}, rm, Config{Root: root, MoverAbsPathPrefix: root})
+	itemID, _ := st.InsertMediaItem(ctx, store.MediaItem{P115Path: "待整理/完全无法解析.mkv"})
+	res, err := svc.Organize(ctx, itemID, "待整理/完全无法解析.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State != StateUnmatched {
+		t.Fatalf("state=%s reason=%s", res.State, res.Reason)
+	}
+	if rm.src != "待整理/完全无法解析.mkv" {
+		t.Fatalf("mover 源路径未剥离前缀: %q", rm.src)
+	}
+	if rm.dst != "未识别/完全无法解析.mkv" {
+		t.Fatalf("mover 目标路径未剥离前缀: %q", rm.dst)
 	}
 }

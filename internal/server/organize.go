@@ -12,6 +12,7 @@ import (
 	"pandanexus/internal/config"
 	"pandanexus/internal/httpclient"
 	"pandanexus/internal/organize"
+	"pandanexus/internal/transfer"
 )
 
 // prepareOrganize 构造整理服务（路由注册前调用，紧跟 prepareWeb 之后）。
@@ -51,17 +52,16 @@ func (s *Server) prepareOrganize() {
 	ckCancel()
 
 	// 真实环境走 115 同盘 move；cookie 缺省从凭据库读取，未绑定则报错（不能落到 LocalMover 写本地盘）。
-	mover := organize.NewP115Mover(organize.P115MoverConfig{
-		Cookies: func(ctx context.Context) (string, error) {
-			if s.cred == nil {
-				return "", errors.New("115 未绑定")
-			}
-			ck, err := s.cred.GetCookie(ctx, "p115")
-			if err != nil || strings.TrimSpace(ck) == "" {
-				return "", errors.New("115 未绑定")
-			}
-			return ck, nil
-		},
+	mover := organize.NewP115Mover(organize.P115MoverConfig{Cookies: func(ctx context.Context) (string, error) {
+		if s.cred == nil {
+			return "", errors.New("115 未绑定")
+		}
+		ck, err := s.cred.GetCookie(ctx, "p115")
+		if err != nil || strings.TrimSpace(ck) == "" {
+			return "", errors.New("115 未绑定")
+		}
+		return ck, nil
+	},
 		Pacer:       s.p115Pacer(), // 与 /netdisk 目录浏览 API 共用同一节流器
 		InboxDir:    inboxDir,
 		InboxCID:    inboxCID,
@@ -71,11 +71,14 @@ func (s *Server) prepareOrganize() {
 	})
 
 	cfg := organize.Config{
-		Root:        s.cfg.Media.Root,
-		InboxDir:    inboxDir,
-		Threshold:   oc.Threshold,
-		Blocked:     inCooldown,
-		OnOrganized: s.onOrganized,
+		Root:      s.cfg.Media.Root,
+		InboxDir:  inboxDir,
+		Threshold: oc.Threshold,
+		Blocked:   inCooldown,
+		// 115 场景：mover 内路径是云盘相对路径，剥离本地盘前缀（/opt/.../media）。
+		// 与 115 mover 选用同口径：115 凭据可用即视为 115 场景（与下方 SetLister 判定一致）。
+		MoverAbsPathPrefix: p115MoverAbsPrefix(s.cred, s.cfg.Media.Root),
+		OnOrganized:        s.onOrganized,
 	}
 	if oc.Weights != (config.OrganizeWeights{}) {
 		cfg.Weights = organize.Weights{
@@ -125,4 +128,20 @@ func (s *Server) registerOrganizeRoutes() {
 	s.mux.HandleFunc("POST /organize/scan", s.withAuth(s.handleOrganizeScanPage))
 	s.mux.HandleFunc("POST /organize/rematch", s.withAuth(s.handleOrganizeRematchPage))
 	s.mux.HandleFunc("POST /organize/rules", s.withAuth(s.handleOrganizeRulesPage))
+}
+
+// p115MoverAbsPrefix：115 场景（115 凭据可用）时返回需要从 mover 路径剥离的本地盘前缀
+// （media.root，如 /opt/pandanexus/media），使 srcMovePath 传给 P115Mover 的是云盘相对路径
+// （待整理/S02/xx）。非 115 场景（未绑定凭据，LocalLister+LocalMover）返回空 = 不剥离。
+func p115MoverAbsPrefix(cred *transfer.CredStore, mediaRoot string) string {
+	if cred == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ck, err := cred.GetCookie(ctx, "p115")
+	if err != nil || strings.TrimSpace(ck) == "" {
+		return ""
+	}
+	return strings.TrimRight(mediaRoot, "/")
 }
