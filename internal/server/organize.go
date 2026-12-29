@@ -4,11 +4,13 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"strings"
 	"time"
 
 	"pandanexus/internal/config"
+	"pandanexus/internal/httpclient"
 	"pandanexus/internal/organize"
 )
 
@@ -22,10 +24,19 @@ func (s *Server) prepareOrganize() {
 	if apiKey == "" {
 		apiKey = strings.TrimSpace(os.Getenv("TMDB_API_KEY"))
 	}
+	// BR-3.2 出网口径与 BR-4.3 对齐：配了 proxy.url 就经代理访问 TMDB（境内直连 api.themoviedb.org 不可达）；
+	// 未配代理时直连（本地开发/镜像站场景）。代理地址非法则回退直连并告警，不阻断整理启动。
+	tmdbClient, err := httpclient.New(s.cfg.Proxy.URL, 20*time.Second)
+	if err != nil {
+		log.Printf("organize: 代理配置非法（proxy.url=%q），TMDB 检索回退直连: %v", s.cfg.Proxy.URL, err)
+		tmdbClient = nil
+	}
 	searcher := organize.NewTMDBSearcher(organize.TMDBSearcherConfig{
 		APIKey:       apiKey,
 		Lang:         s.cfg.TMDB.Lang,
 		FallbackLang: s.cfg.TMDB.FallbackLang,
+		BaseURL:      s.cfg.TMDB.BaseURL,
+		Client:       tmdbClient,
 	})
 	// 115 风控冷却检查（与 BR-2 共享 account_cooldown 持久化阶梯 60s/5m/15m/30m）。
 	inCooldown := s.p115InCooldown
