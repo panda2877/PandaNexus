@@ -9,7 +9,9 @@ import (
 	"io"
 	"log"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -20,15 +22,17 @@ import (
 
 // Config 是转存服务的可调参数（BR-2 §6：115 风控保守值，非官方阈值）。
 type Config struct {
-	Backoff          []time.Duration // 失败退避序列，默认 1/2/4/8 分钟
-	MaxAttempts      int             // 最大尝试次数，默认 4
-	MinWriteInterval time.Duration   // 写操作最小间隔（单并发 + 随机抖动），默认 3s（相邻写 ≥3s）
-	MinReadGap       time.Duration   // 只读业务请求最小间隔，默认 1s（≤1 req/s）
-	ReadConcurrency  int             // 只读并发上限（列目录等），默认 1（同时在途仅 1）
-	PartSize         int             // 分片大小，默认 4MB（建议 4–8MB）
-	QuarkTempDir     string          // 夸克中转目录，默认 /pandanexus-transfer
-	P115OrganizeCID  string          // 115 待整理目录 cid（云离线 wp_path_id），默认 "0"
-	PollInterval     time.Duration   // 常驻 worker 轮询间隔，默认 30s
+	Backoff           []time.Duration // 失败退避序列，默认 1/2/4/8 分钟
+	MaxAttempts       int             // 最大尝试次数，默认 4
+	MinWriteInterval  time.Duration   // 写操作最小间隔（单并发 + 随机抖动），默认 3s（相邻写 ≥3s）
+	MinReadGap        time.Duration   // 只读业务请求最小间隔，默认 1s（≤1 req/s）
+	ReadConcurrency   int             // 只读并发上限（列目录等），默认 1（同时在途仅 1）
+	PartSize          int             // 分片大小，默认 4MB（建议 4–8MB）
+	QuarkTempDir      string          // 夸克中转目录，默认 /pandanexus-transfer
+	P115OrganizeCID   string          // 115 待整理目录 cid（云离线 wp_path_id），默认 "0"
+	StagingDir        string          // >5GiB 大文件（115 分片上传）暂存目录，默认 os.TempDir()/pandanexus-staging
+	SimpleUploadLimit int64           // 115 极简上传单请求上限，默认 5GiB（超过走 4.0 秒传/分片路径；测试可调小）
+	PollInterval      time.Duration   // 常驻 worker 轮询间隔，默认 30s
 	// StaleTransferAfter 是「执行中」任务（resolving/transferring）被判定为中断可恢复的阈值：
 	// 超过该时间没有进度落库（每下载一片会刷新 updated_at）则复位为 pending 重新执行。
 	StaleTransferAfter time.Duration
@@ -49,6 +53,8 @@ func DefaultConfig() Config {
 		PartSize:           4 << 20,
 		QuarkTempDir:       "/pandanexus-transfer",
 		P115OrganizeCID:    "0",
+		StagingDir:         filepath.Join(os.TempDir(), "pandanexus-staging"),
+		SimpleUploadLimit:  maxSimpleUploadSize,
 		PollInterval:       30 * time.Second,
 		StaleTransferAfter: 15 * time.Minute,
 		Now:                time.Now,
@@ -80,6 +86,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.P115OrganizeCID == "" {
 		c.P115OrganizeCID = d.P115OrganizeCID
+	}
+	if c.StagingDir == "" {
+		c.StagingDir = d.StagingDir
+	}
+	if c.SimpleUploadLimit <= 0 {
+		c.SimpleUploadLimit = d.SimpleUploadLimit
 	}
 	if c.PollInterval <= 0 {
 		c.PollInterval = d.PollInterval
@@ -710,8 +722,14 @@ func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, 
 	if size <= 0 {
 		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("文件大小未知，无法走 115 整文件上传: %s", sub.FilePath)}
 	}
-	if size > maxSimpleUploadSize {
-		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("文件 %d 字节超过 115 单请求上传上限 5GiB: %s", size, sub.FilePath)}
+	// >5GiB：115 极简路径（单请求 5GiB 上限）装不下，改走 4.0 正式协议（秒传预检 + OSS 分片），
+	// 需要随机读本地暂存文件以算整文件 SHA-1，所以先完整下载到 StagingDir 再上传。
+	limit := s.cfg.SimpleUploadLimit
+	if limit <= 0 {
+		limit = maxSimpleUploadSize
+	}
+	if size > limit {
+		return s.transferFileStaged(ctx, sub, targetPath, link, size)
 	}
 	totalParts := int((size + int64(s.cfg.PartSize) - 1) / int64(s.cfg.PartSize))
 	if totalParts <= 0 {
@@ -774,6 +792,85 @@ func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, 
 		return derr
 	}
 
+	var ok bool
+	if err := s.doRead(ctx, func() error {
+		var e error
+		ok, e = s.p115.VerifyUpload(ctx, targetPath, size)
+		return e
+	}); err != nil {
+		return WithAccount(err, "p115")
+	}
+	if !ok {
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("verify: 大小/完整性校验不通过 (%s, 期望 %d 字节)", targetPath, size)}
+	}
+	sub.State = "done"
+	sub.Reason = ""
+	return nil
+}
+
+// transferFileStaged 是 >5GiB 大文件的跨盘路径：夸克分片下载 → 本地暂存文件 → 115 4.0 分片上传
+// （UploadFileMultipart：秒传预检 + OSS sequential 分片 + 回调登记）→ 校验大小 → 删除暂存文件。
+func (s *Service) transferFileStaged(ctx context.Context, sub *store.TransferSubtask, targetPath string, link DownloadLink, size int64) error {
+	stagingDir := s.cfg.StagingDir
+	if stagingDir == "" {
+		stagingDir = DefaultConfig().StagingDir
+	}
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("创建暂存目录失败: %w", err)}
+	}
+	localPath := filepath.Join(stagingDir, fmt.Sprintf("task-%d-sub-%d.part", sub.TaskID, sub.ID))
+	defer os.Remove(localPath)
+
+	totalParts := int((size + int64(s.cfg.PartSize) - 1) / int64(s.cfg.PartSize))
+	if totalParts <= 0 {
+		totalParts = 1
+	}
+	if sub.TotalParts != totalParts {
+		sub.TotalParts = totalParts
+	}
+	f, err := os.OpenFile(localPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("创建暂存文件失败: %w", err)}
+	}
+	var written int64
+	for part := 0; part < totalParts; part++ {
+		lo := int64(part) * int64(s.cfg.PartSize)
+		length := int64(s.cfg.PartSize)
+		if lo+length > size {
+			length = size - lo
+		}
+		data, e := s.dl(ctx, link.URL, link.Headers, lo, length)
+		if e != nil {
+			_ = f.Close()
+			return WithAccount(e, "quark")
+		}
+		if len(data) == 0 {
+			_ = f.Close()
+			return fmt.Errorf("download: 分片 %d 返回空数据", part+1)
+		}
+		if _, e := f.Write(data); e != nil {
+			_ = f.Close()
+			return &Failure{Kind: FailUnknown, Err: fmt.Errorf("写暂存文件失败: %w", e)}
+		}
+		written += int64(len(data))
+		sub.UploadedParts = part + 1
+		if _, e := s.st.UpsertTransferSubtask(ctx, *sub); e != nil {
+			_ = f.Close()
+			return e
+		}
+	}
+	if err := f.Close(); err != nil {
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("关闭暂存文件失败: %w", err)}
+	}
+	if written != size {
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("下载大小 %d 与期望 %d 不一致", written, size)}
+	}
+	log.Printf("transfer: 暂存完成 %s（%d 字节）→ 115 分片上传", localPath, written)
+	if err := s.doWrite(ctx, func() error {
+		return s.p115.UploadFileMultipart(ctx, targetPath, localPath, size)
+	}); err != nil {
+		return WithAccount(err, "p115")
+	}
 	var ok bool
 	if err := s.doRead(ctx, func() error {
 		var e error

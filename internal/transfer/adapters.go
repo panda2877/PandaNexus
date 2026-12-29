@@ -199,8 +199,10 @@ type P115 interface {
 	// ShareFiles 取分享详情（文件清单，BR-2 §3）；未实测时返回 FailNotImplemented（降级跳过查重）。
 	ShareFiles(ctx context.Context, shareURL string) ([]ShareFile, error)
 	SaveShare(ctx context.Context, shareURL, targetDir string) error
-	// UploadFile 把完整文件内容上传到 targetPath（115 为整文件单请求，≤5GiB，不支持按片续传）。
+	// UploadFile 把完整文件内容上传到 targetPath（115 极简路径：整文件单请求，≤5GiB，不支持按片续传）。
 	UploadFile(ctx context.Context, targetPath string, size int64, r io.Reader) error
+	// UploadFileMultipart 用 115 正式上传协议（4.0 秒传预检 + OSS 分片）上传本地暂存文件（>5GiB 大文件用）。
+	UploadFileMultipart(ctx context.Context, targetPath, localPath string, size int64) error
 	VerifyUpload(ctx context.Context, targetPath string, size int64) (bool, error)
 	Delete(ctx context.Context, path string) error
 }

@@ -121,6 +121,24 @@ func (p *vP115) UploadFile(_ context.Context, targetPath string, _ int64, r io.R
 	p.parts[targetPath]++
 	return nil
 }
+func (p *vP115) UploadFileMultipart(_ context.Context, targetPath, localPath string, _ int64) error {
+	if p.failNext != nil {
+		return p.failNext
+	}
+	data, err := os.ReadFile(localPath)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.files == nil {
+		p.files = map[string][]byte{}
+		p.parts = map[string]int{}
+	}
+	p.files[targetPath] = append([]byte(nil), data...)
+	p.parts[targetPath]++
+	return nil
+}
 func (p *vP115) VerifyUpload(_ context.Context, targetPath string, size int64) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

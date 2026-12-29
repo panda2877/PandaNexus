@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -14,13 +16,13 @@ import (
 
 // runProbeP115Write 是 115 写接口的串行实测（M-2 / V-4 / V-6）：
 //
-//	1) mkdir 探针目录（/pandanexus-probe/<ts>）
-//	2) 分享详情（只读）
-//	3) 分享转存（写：share/receive）
-//	4) 核对目标目录内容（只读）
-//	5) 上传测试文件（写：分片上传，4MB）
-//	6) 核对上传结果（只读：列目录 + 大小）
-//	7) 清理：先删目录内全部内容（写：rb/delete），再删探针目录
+//  1. mkdir 探针目录（/pandanexus-probe/<ts>）
+//  2. 分享详情（只读）
+//  3. 分享转存（写：share/receive）
+//  4. 核对目标目录内容（只读）
+//  5. 上传测试文件（写：分片上传，4MB）
+//  6. 核对上传结果（只读：列目录 + 大小）
+//  7. 清理：先删目录内全部内容（写：rb/delete），再删探针目录
 //
 // 每步打印耗时。任何一步失败都会停下并**尝试清理已创建的内容**（清理失败只打印，不覆盖主错误）。
 func runProbeP115Write(ctx context.Context, p *netdisk.P115, cookie, shareURL string, uploadBytes int64) error {
@@ -162,5 +164,96 @@ func runProbeP115Write(ctx context.Context, p *netdisk.P115, cookie, shareURL st
 			return errors.New("6) 上传后目标目录里找不到 probe-upload.bin")
 		}
 	}
+	return nil
+}
+
+// runProbeP115Upload4 是 115 正式上传协议（4.0 秒传预检 + OSS 分片）的串行实测：
+// 建探针目录 → 生成随机文件落盘 → UploadFileMultipart（>8MiB 时会是多片）→ 核对目录大小 → 清理。
+func runProbeP115Upload4(ctx context.Context, p *netdisk.P115, cookie string, bytes int64) error {
+	if bytes <= 0 {
+		return errors.New("upload4: 字节数必须 > 0")
+	}
+	ts := time.Now().Format("20060102-150405")
+	probeDir := "/pandanexus-probe4-" + ts
+	t0 := time.Now()
+	cid, err := p.EnsureDir(ctx, cookie, probeDir)
+	if err != nil {
+		return fmt.Errorf("upload4: 建探针目录失败: %w", err)
+	}
+	fmt.Printf("[%s] mkdir %s → cid=%s\n", time.Since(t0).Round(time.Millisecond), probeDir, cid)
+	defer func() {
+		if err := p.DeleteFiles(context.Background(), cookie, "0", []string{cid}); err != nil {
+			fmt.Printf("cleanup 失败（探针目录 %s）: %v\n", probeDir, err)
+			return
+		}
+		fmt.Printf("cleanup: 已删探针目录 %s\n", probeDir)
+	}()
+
+	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("p115-upload4-%d.bin", time.Now().UnixNano()))
+	f, err := os.Create(tmp)
+	if err != nil {
+		return fmt.Errorf("upload4: 创建临时文件失败: %w", err)
+	}
+	defer os.Remove(tmp)
+	buf := make([]byte, 1<<20)
+	var written int64
+	for written < bytes {
+		n := int64(len(buf))
+		if written+n > bytes {
+			n = bytes - written
+		}
+		if _, err := rand.Read(buf[:n]); err != nil {
+			f.Close()
+			return err
+		}
+		if _, err := f.Write(buf[:n]); err != nil {
+			f.Close()
+			return err
+		}
+		written += n
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	src, err := netdisk.OpenFileSource(tmp)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	name := fmt.Sprintf("probe4-%d.bin", bytes)
+	t0 = time.Now()
+	parts := int((bytes + (8 << 20) - 1) / (8 << 20))
+	last := 0
+	res, err := p.UploadFileMultipart(ctx, cookie, cid, name, src, netdisk.UploadMultipartOptions{
+		OnProgress: func(done, total int) {
+			if done > last {
+				last = done
+				fmt.Printf("  [%s] 分片 %d/%d 完成\n", time.Since(t0).Round(time.Millisecond), done, total)
+			}
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("upload4: 上传失败: %w", err)
+	}
+	fmt.Printf("[%s] upload4 完成 name=%s size=%d（预计分片数 %d）pick_code=%s sha1=%s\n",
+		time.Since(t0).Round(time.Millisecond), name, bytes, parts, res.PickCode, res.SHA1)
+	t0 = time.Now()
+	entries, err := p.ListDir(ctx, cookie, cid)
+	if err != nil {
+		return fmt.Errorf("upload4: 列目录失败: %w", err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.Name == name {
+			found = true
+			if e.Size != bytes {
+				return fmt.Errorf("upload4: 大小校验不通过（远端 %d，期望 %d）", e.Size, bytes)
+			}
+		}
+	}
+	if !found {
+		return fmt.Errorf("upload4: 远端未见文件 %s", name)
+	}
+	fmt.Printf("[%s] 核对通过：列表可见且大小一致\n", time.Since(t0).Round(time.Millisecond))
 	return nil
 }

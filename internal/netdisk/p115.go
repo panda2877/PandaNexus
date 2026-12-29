@@ -40,6 +40,10 @@ type P115 struct {
 	PassBase string // 默认 https://passportapi.115.com
 	// WebBase 可覆盖 webapi base（测试用）；空则用默认 p115WebBase。
 	WebBase string
+	// UploadBase 可覆盖上传业务接口 base（测试用）；空则用默认 uploadAPIBase。
+	UploadBase string
+	// OSSBase 可覆盖 OSS 请求 base（测试用，如 http://127.0.0.1:PORT）；空则按 bucket+endpoint 拼。
+	OSSBase string
 	// OfflinePathID 是 115 云离线目标目录 id（表单 wp_path_id = 115「待整理目录」cid）。
 	// 空则回退 "0"（115 默认离线目录）。由配置 netdisk.p115_organize_cid 注入。
 	OfflinePathID string

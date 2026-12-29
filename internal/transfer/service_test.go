@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,6 +57,18 @@ func (p *fakeP115) UploadFile(_ context.Context, targetPath string, _ int64, r i
 		p.files = map[string][]byte{}
 	}
 	p.files[targetPath] = append(p.files[targetPath], data...)
+	p.uploads++
+	return nil
+}
+func (p *fakeP115) UploadFileMultipart(_ context.Context, targetPath, localPath string, size int64) error {
+	data, err := os.ReadFile(localPath)
+	if err != nil {
+		return err
+	}
+	if p.files == nil {
+		p.files = map[string][]byte{}
+	}
+	p.files[targetPath] = data
 	p.uploads++
 	return nil
 }
@@ -510,5 +523,35 @@ func TestStaleTaskRecovery(t *testing.T) {
 	got, _ := st.GetTransferTask(ctx, tk.ID)
 	if got.State != store.TransferDone {
 		t.Fatalf("超时残留任务应恢复并完成: %+v", got)
+	}
+}
+
+func TestCrossPanBigFileStagedMultipart(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{}
+	data := []byte("0123456789abcdefghij") // 20 字节；把极简上限调到 8 字节 → 走暂存 + 4.0 分片路径
+	q := &fakeQuark{files: []ShareFile{{Path: "dir/big.bin", Size: int64(len(data))}}}
+	staging := t.TempDir()
+	svc := newTestService(st, cred, p, q, sliceDownloader(data), func(c *Config) {
+		c.SimpleUploadLimit = 8
+		c.StagingDir = staging
+	})
+	tk, _, _ := svc.Submit(ctx, "https://pan.quark.cn/s/big", "/待整理", "crosspan")
+	if _, err := svc.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.GetTransferTask(ctx, tk.ID)
+	if got.State != store.TransferDone {
+		t.Fatalf("大文件跨盘应 done, got %s (%s)", got.State, got.FailureReason)
+	}
+	if string(p.files["/待整理/dir/big.bin"]) != string(data) {
+		t.Fatalf("上传内容不一致: %q", p.files["/待整理/dir/big.bin"])
+	}
+	// 暂存文件应在上传后删除。
+	left, _ := os.ReadDir(staging)
+	if len(left) != 0 {
+		t.Fatalf("暂存目录应清空: %v", left)
 	}
 }

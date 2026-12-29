@@ -35,10 +35,11 @@ func runProbeP115(args []string) error {
 	writeShare := fs.String("write-share", "", "写接口实测：先把该分享转存到探针目录（随后校验并清理）")
 	writeUpload := fs.Int64("write-upload", 0, "写接口实测：上传指定字节数的随机测试文件（如 4194304），随后校验并清理")
 	rmPath := fs.String("rm", "", "删除 115 指定绝对路径（文件或目录，进回收站）")
+	upload4 := fs.Int64("upload4", 0, "4.0 分片/秒传路径实测：上传指定字节数的随机测试文件（如 10485760），随后校验并清理")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if !*doList && *pick == "" && *writeShare == "" && *writeUpload <= 0 && *rmPath == "" {
+	if !*doList && *pick == "" && *writeShare == "" && *writeUpload <= 0 && *upload4 <= 0 && *rmPath == "" {
 		return errors.New("probe p115: 至少给 --ls / --pickcode / --write-share / --write-upload 之一")
 	}
 
@@ -120,6 +121,11 @@ func runProbeP115(args []string) error {
 	}
 	if *rmPath != "" {
 		if err := rmP115Path(ctx, p, cookie, *rmPath); err != nil {
+			return err
+		}
+	}
+	if *upload4 > 0 {
+		if err := runProbeP115Upload4(ctx, p, cookie, *upload4); err != nil {
 			return err
 		}
 	}

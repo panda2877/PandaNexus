@@ -239,6 +239,39 @@ func (a *P115Adapter) UploadFile(ctx context.Context, targetPath string, size in
 	return nil
 }
 
+// UploadFileMultipart 用 115 正式上传协议（4.0 秒传预检 + OSS 分片）上传本地暂存文件，
+// 用于超过极简路径 5GiB 上限的大文件（需要随机读 + 整文件 SHA-1 + 串行分片）。
+func (a *P115Adapter) UploadFileMultipart(ctx context.Context, targetPath, localPath string, size int64) error {
+	cookie, err := a.cookie(ctx)
+	if err != nil {
+		return err
+	}
+	clean := strings.Trim(path.Clean("/"+strings.TrimSpace(targetPath)), "/")
+	if clean == "" || clean == "." {
+		return &Failure{Kind: FailUnknown, Account: "p115", Err: errors.New("netdisk: 上传路径非法")}
+	}
+	src, err := netdisk.OpenFileSource(localPath)
+	if err != nil {
+		return &Failure{Kind: FailUnknown, Account: "p115", Err: fmt.Errorf("打开暂存文件失败: %w", err)}
+	}
+	defer src.Close()
+	if src.Size() <= 0 {
+		return &Failure{Kind: FailUnknown, Account: "p115", Err: errors.New("netdisk: 暂存文件为空")}
+	}
+	if size > 0 && src.Size() != size {
+		return &Failure{Kind: FailUnknown, Account: "p115", Err: fmt.Errorf("暂存文件大小 %d 与期望 %d 不一致", src.Size(), size)}
+	}
+	dir, base := path.Dir("/"+clean), path.Base(clean)
+	cid, err := a.cli.EnsureDir(ctx, cookie, dir)
+	if err != nil {
+		return p115Err(err)
+	}
+	if _, err := a.cli.UploadFileMultipart(ctx, cookie, cid, base, src, netdisk.UploadMultipartOptions{}); err != nil {
+		return p115Err(err)
+	}
+	return nil
+}
+
 // VerifyUpload 校验目标文件存在且大小一致（BR-2 §4 校验闭环）。
 func (a *P115Adapter) VerifyUpload(ctx context.Context, targetPath string, size int64) (bool, error) {
 	cookie, err := a.cookie(ctx)
