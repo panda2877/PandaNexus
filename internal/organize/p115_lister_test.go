@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -32,7 +34,7 @@ func TestP115ListerListByCID(t *testing.T) {
 		MinReadGap:  time.Millisecond,
 		MinWriteGap: time.Millisecond,
 	})
-	l := NewP115Lister(m, "待整理", "777")
+	l := NewP115Lister(m, "待整理", "777", 0)
 	entries, err := l.List(context.Background(), "待整理")
 	if err != nil {
 		t.Fatalf("List err: %v", err)
@@ -66,7 +68,7 @@ func TestP115ListerListResolvesFromRootWhenNoCID(t *testing.T) {
 		MinReadGap:  time.Millisecond,
 		MinWriteGap: time.Millisecond,
 	})
-	l := NewP115Lister(m, "待整理", "0")
+	l := NewP115Lister(m, "待整理", "0", 0)
 	entries, err := l.List(context.Background(), "待整理")
 	if err != nil {
 		t.Fatalf("List err: %v", err)
@@ -260,7 +262,7 @@ func TestP115RateLimit429AndStateFalseCallOnRateLimit(t *testing.T) {
 			MinWriteGap: time.Millisecond,
 			OnRateLimit: func(_ context.Context, err error) { got = append(got, err) },
 		})
-		l := NewP115Lister(m, "待整理", "321")
+		l := NewP115Lister(m, "待整理", "321", 0)
 		_, err := l.List(context.Background(), "待整理")
 		if !errors.Is(err, ErrP115RateLimited) {
 			t.Fatalf("err = %v, want ErrP115RateLimited", err)
@@ -295,7 +297,7 @@ func TestP115RateLimit429AndStateFalseCallOnRateLimit(t *testing.T) {
 			MinWriteGap: time.Millisecond,
 			OnRateLimit: func(_ context.Context, err error) { got = append(got, err) },
 		})
-		l := NewP115Lister(m, "待整理", "321")
+		l := NewP115Lister(m, "待整理", "321", 0)
 		_, err := l.List(context.Background(), "待整理")
 		if !errors.Is(err, ErrP115RateLimited) {
 			t.Fatalf("err = %v, want ErrP115RateLimited", err)
@@ -380,7 +382,7 @@ func TestP115BlockedSkipsAllRequests(t *testing.T) {
 			return nil
 		},
 	})
-	l := NewP115Lister(m, "待整理", "321")
+	l := NewP115Lister(m, "待整理", "321", 0)
 	if _, err := l.List(context.Background(), "待整理"); !errors.Is(err, ErrP115Cooling) {
 		t.Fatalf("List err = %v, want ErrP115Cooling", err)
 	}
@@ -396,3 +398,278 @@ func TestP115BlockedSkipsAllRequests(t *testing.T) {
 
 // 确保测试里可解析表单（供将来扩展断言使用）。
 var _ = url.Values{}
+
+// setupNestedInbox 模拟真实 115 待整理目录的嵌套结构：
+// 顶层只有 S02/S03/S04 等目录（无散媒体文件），媒体文件在子目录里。
+func setupNestedInbox(t *testing.T) (*fake115Server, *P115Mover) {
+	t.Helper()
+	f := newFake115Server(t)
+	inbox := f.addDir("0", "待整理")
+	inbox.id = "777"
+	s02 := f.addDir("777", "S02")
+	f.addFile(s02.id, "坑王驾到 S02E01 1080p.WEB-DL.H264.AAC.mp4", 100)
+	fs := f.addDir(s02.id, "封神")
+	f.addFile(fs.id, "xx.mkv", 100)
+	a := f.addDir(fs.id, "a")
+	f.addFile(a.id, "deep.mkv", 100)
+	b := f.addDir(a.id, "b")
+	f.addFile(b.id, "too_deep.mkv", 100)
+	s03 := f.addDir("777", "S03")
+	f.addFile(s03.id, "s03.mkv", 10)
+	f.addDir("777", "S04")
+	rec := f.addDir("777", "#recycle")
+	f.addFile(rec.id, "deleted.mkv", 10)
+	hid := f.addDir("777", ".hidden")
+	f.addFile(hid.id, "secret.mkv", 10)
+	at := f.addDir("777", "@eaDir")
+	f.addFile(at.id, "thumb.mkv", 10)
+	f.addFile("777", "notes.txt", 5)
+
+	srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+	t.Cleanup(srv.Close)
+	m := NewP115Mover(P115MoverConfig{
+		Cookie:      "UID=u; CID=c; SEID=s",
+		BaseURL:     srv.URL,
+		InboxDir:    "待整理",
+		InboxCID:    "777",
+		MinReadGap:  time.Millisecond,
+		MinWriteGap: time.Millisecond,
+	})
+	return f, m
+}
+
+func TestP115ListerRecursiveNested(t *testing.T) {
+	f, m := setupNestedInbox(t)
+
+	t.Run("depth=3 递归列出全部媒体文件", func(t *testing.T) {
+		l := NewP115Lister(m, "待整理", "777", 3)
+		entries, err := l.List(context.Background(), "待整理")
+		if err != nil {
+			t.Fatalf("List err: %v", err)
+		}
+		want := []string{
+			"待整理/S02/坑王驾到 S02E01 1080p.WEB-DL.H264.AAC.mp4",
+			"待整理/S02/封神/a/deep.mkv",
+			"待整理/S02/封神/xx.mkv",
+			"待整理/S03/s03.mkv",
+		}
+		sort.Strings(want)
+		got := make([]string, 0, len(entries))
+		for _, e := range entries {
+			got = append(got, e.Path)
+			if e.Name != path.Base(e.Path) {
+				t.Errorf("Name = %q, want base of %q", e.Name, e.Path)
+			}
+		}
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Fatalf("paths = %v, want %v", got, want)
+		}
+		// 隐藏/#recycle/@eaDir 与非媒体文件、超深文件均不应出现
+		joined := strings.Join(got, "|")
+		for _, bad := range []string{"#recycle", ".hidden", "@eaDir", "notes.txt", "too_deep.mkv"} {
+			if strings.Contains(joined, bad) {
+				t.Errorf("不应包含 %q: %v", bad, got)
+			}
+		}
+	})
+
+	t.Run("depth=1 仅一层子目录", func(t *testing.T) {
+		l := NewP115Lister(m, "待整理", "777", 1)
+		entries, err := l.List(context.Background(), "待整理")
+		if err != nil {
+			t.Fatalf("List err: %v", err)
+		}
+		want := []string{
+			"待整理/S02/坑王驾到 S02E01 1080p.WEB-DL.H264.AAC.mp4",
+			"待整理/S03/s03.mkv",
+		}
+		sort.Strings(want)
+		got := make([]string, 0, len(entries))
+		for _, e := range entries {
+			got = append(got, e.Path)
+		}
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Fatalf("paths = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("depth=0 仅顶层（真实结构顶层无媒体文件 → 空）", func(t *testing.T) {
+		before := len(f.lists)
+		l := NewP115Lister(m, "待整理", "777", 0)
+		entries, err := l.List(context.Background(), "待整理")
+		if err != nil {
+			t.Fatalf("List err: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("entries = %+v, want empty", entries)
+		}
+		// 不应下钻任何子目录
+		if len(f.lists)-before != 1 {
+			t.Fatalf("lists delta = %d, want 1 (仅顶层)", len(f.lists)-before)
+		}
+	})
+}
+
+func TestP115ListerRecursiveAbortsOnRateLimit(t *testing.T) {
+	var rateErr []error
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/files" {
+			http.NotFound(w, r)
+			return
+		}
+		cid := r.URL.Query().Get("cid")
+		w.Header().Set("Content-Type", "application/json")
+		switch cid {
+		case "777":
+			_, _ = w.Write([]byte(`{"state":true,"data":[{"fid":"0","cid":"778","pid":"777","n":"S02","s":0},{"fid":"901","cid":"777","pid":"777","n":"top.mkv","s":10}]}`))
+		case "778":
+			_, _ = w.Write([]byte(`{"state":true,"data":[{"fid":"0","cid":"779","pid":"778","n":"封神","s":0}]}`))
+		case "779":
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"state":false,"error":"too many requests"}`))
+		default:
+			_, _ = w.Write([]byte(`{"state":true,"data":[]}`))
+		}
+	}))
+	defer srv.Close()
+
+	m := NewP115Mover(P115MoverConfig{
+		Cookie:      "UID=u; CID=c; SEID=s",
+		BaseURL:     srv.URL,
+		InboxDir:    "待整理",
+		InboxCID:    "777",
+		MinReadGap:  time.Millisecond,
+		MinWriteGap: time.Millisecond,
+		OnRateLimit: func(_ context.Context, err error) { rateErr = append(rateErr, err) },
+	})
+	l := NewP115Lister(m, "待整理", "777", 3)
+	entries, err := l.List(context.Background(), "待整理")
+	if !errors.Is(err, ErrP115RateLimited) {
+		t.Fatalf("err = %v, want ErrP115RateLimited", err)
+	}
+	var rl *P115RateLimitError
+	if !errors.As(err, &rl) || rl.Op != "列目录" {
+		t.Fatalf("err = %#v, want P115RateLimitError(列目录)", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("entries = %+v, want nil/empty（中止返回，不返回部分结果）", entries)
+	}
+	if len(rateErr) != 1 {
+		t.Fatalf("OnRateLimit calls = %d, want 1", len(rateErr))
+	}
+}
+
+func TestP115ListerRecursiveAbortsWhenBlockedMidScan(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":true,"data":[{"fid":"0","cid":"778","pid":"777","n":"S02","s":0},{"fid":"901","cid":"777","pid":"777","n":"top.mkv","s":10}]}`))
+	}))
+	defer srv.Close()
+
+	m := NewP115Mover(P115MoverConfig{
+		Cookie:      "UID=u; CID=c; SEID=s",
+		BaseURL:     srv.URL,
+		InboxDir:    "待整理",
+		InboxCID:    "777",
+		MinReadGap:  time.Millisecond,
+		MinWriteGap: time.Millisecond,
+		// 首次 list 后进入冷却：下钻到 S02 前应中止整次 List
+		Blocked: func(context.Context) bool { return calls >= 1 },
+	})
+	l := NewP115Lister(m, "待整理", "777", 3)
+	entries, err := l.List(context.Background(), "待整理")
+	if !errors.Is(err, ErrP115Cooling) {
+		t.Fatalf("err = %v, want ErrP115Cooling", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("entries = %+v, want empty（不返回部分结果）", entries)
+	}
+	if calls != 1 {
+		t.Fatalf("HTTP calls = %d, want 1（冷却后不再请求）", calls)
+	}
+}
+
+func TestP115ListerSameCIDVisitedOnce(t *testing.T) {
+	counts := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/files" {
+			http.NotFound(w, r)
+			return
+		}
+		cid := r.URL.Query().Get("cid")
+		counts[cid]++
+		w.Header().Set("Content-Type", "application/json")
+		switch cid {
+		case "777":
+			_, _ = w.Write([]byte(`{"state":true,"data":[{"fid":"0","cid":"900","pid":"777","n":"A","s":0},{"fid":"0","cid":"900","pid":"777","n":"B","s":0}]}`))
+		case "900":
+			_, _ = w.Write([]byte(`{"state":true,"data":[{"fid":"901","cid":"900","pid":"900","n":"x.mkv","s":10}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"state":true,"data":[]}`))
+		}
+	}))
+	defer srv.Close()
+
+	m := NewP115Mover(P115MoverConfig{
+		Cookie:      "UID=u; CID=c; SEID=s",
+		BaseURL:     srv.URL,
+		InboxDir:    "待整理",
+		InboxCID:    "777",
+		MinReadGap:  time.Millisecond,
+		MinWriteGap: time.Millisecond,
+	})
+	l := NewP115Lister(m, "待整理", "777", 3)
+	entries, err := l.List(context.Background(), "待整理")
+	if err != nil {
+		t.Fatalf("List err: %v", err)
+	}
+	if counts["900"] != 1 {
+		t.Fatalf("cid 900 listed %d times, want 1（同 cid 去重/缓存）", counts["900"])
+	}
+	if len(entries) != 1 || entries[0].Name != "x.mkv" {
+		t.Fatalf("entries = %+v, want 1 file", entries)
+	}
+}
+
+// TestP115ListDirParsesDirCID 固定目录条目解析：目录 cid 来自 JSON 的 cid 字段（ID 即目录 cid）。
+func TestP115ListDirParsesDirCID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":true,"data":[
+			{"fid":"0","cid":"900","pid":"777","n":"S02","s":0},
+			{"fid":"0","cid":"901","pid":"777","n":"S03","is_dir":"1","s":0},
+			{"fid":"902","cid":"777","pid":"777","n":"文件.mkv","s":10},
+			{"fid":"0","cid":"904","pid":"777","n":"季","is_dir":true,"s":0}]}`))
+	}))
+	defer srv.Close()
+
+	m := NewP115Mover(P115MoverConfig{
+		Cookie:      "UID=u; CID=c; SEID=s",
+		BaseURL:     srv.URL,
+		InboxDir:    "待整理",
+		InboxCID:    "777",
+		MinReadGap:  time.Millisecond,
+		MinWriteGap: time.Millisecond,
+	})
+	entries, err := m.listByCID(context.Background(), "777")
+	if err != nil {
+		t.Fatalf("listByCID err: %v", err)
+	}
+	if len(entries) != 4 {
+		t.Fatalf("entries = %+v, want 4", entries)
+	}
+	if !entries[0].IsDir || entries[0].ID != "900" || entries[0].CID != "900" || entries[0].Name != "S02" {
+		t.Errorf("dir entry[0] = %+v, want IsDir ID/CID=900 name=S02", entries[0])
+	}
+	if !entries[1].IsDir || entries[1].ID != "901" {
+		t.Errorf("dir entry[1] = %+v, want IsDir ID=901", entries[1])
+	}
+	if entries[2].IsDir || entries[2].ID != "902" || entries[2].CID != "777" {
+		t.Errorf("file entry[2] = %+v, want file ID=902 CID=777", entries[2])
+	}
+	if !entries[3].IsDir || entries[3].ID != "904" {
+		t.Errorf("dir entry[3] = %+v, want IsDir ID=904", entries[3])
+	}
+}

@@ -177,6 +177,7 @@ type Organize struct {
 	RulesFile       string          `yaml:"rules_file" json:"rules_file"`               // 初始分类规则文件（DB 为空时播种）
 	InboxDir        string          `yaml:"inbox_dir" json:"inbox_dir"`                 // 待整理目录（相对媒体根），默认 待整理
 	ScanIntervalSec int             `yaml:"scan_interval_sec" json:"scan_interval_sec"` // 扫描待整理目录间隔（秒），默认 600
+	MaxSubdirDepth  int             `yaml:"max_subdir_depth" json:"max_subdir_depth"`   // 待整理目录递归扫描的最大子目录层级；0=仅顶层文件；默认 3
 	Weights         OrganizeWeights `yaml:"weights" json:"weights"`                     // 候选打分权重（I-1）
 }
 
@@ -221,7 +222,7 @@ func Default() Config {
 		TMDB:    TMDB{Lang: "zh-CN", FallbackLang: "en-US"},
 		Netdisk: Netdisk{P115OrganizeCID: "0"},
 		Organize: Organize{
-			Enabled: true, Threshold: 0.5, InboxDir: "待整理", ScanIntervalSec: 600,
+			Enabled: true, Threshold: 0.5, InboxDir: "待整理", ScanIntervalSec: 600, MaxSubdirDepth: 3,
 			Weights: OrganizeWeights{Exact: 1.0, Contains: 0.7, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.3},
 		},
 		Patrol: Patrol{
@@ -288,6 +289,12 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Organize.ScanIntervalSec <= 0 {
 		c.Organize.ScanIntervalSec = d.Organize.ScanIntervalSec
+	}
+	// 递归扫描深度：未写（零值 0）= 默认 3；显式写负数（如 -1）= 仅顶层文件（归一为 0）。
+	if c.Organize.MaxSubdirDepth < 0 {
+		c.Organize.MaxSubdirDepth = 0
+	} else if c.Organize.MaxSubdirDepth == 0 {
+		c.Organize.MaxSubdirDepth = d.Organize.MaxSubdirDepth
 	}
 	// 权重：全零 → 整套缺省；部分零值（如 year_mismatch=0 显式关闭）保持原值，仅在全零时回退。
 	if c.Organize.Weights == (OrganizeWeights{}) {

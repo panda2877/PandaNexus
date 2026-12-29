@@ -88,7 +88,7 @@ func (s *Server) prepareOrganize() {
 		ck, err := s.cred.GetCookie(ckCtx, "p115")
 		cancel()
 		if err == nil && strings.TrimSpace(ck) != "" {
-			s.organize.SetLister(organize.NewP115Lister(mover, inboxDir, inboxCID))
+			s.organize.SetLister(organize.NewP115Lister(mover, inboxDir, inboxCID, oc.MaxSubdirDepth))
 		}
 	}
 }

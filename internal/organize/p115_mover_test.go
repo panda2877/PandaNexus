@@ -387,3 +387,171 @@ func TestP115MoverMissingCookie(t *testing.T) {
 		t.Fatalf("err = %v, want cookie error", err)
 	}
 }
+
+// TestP115MoverNestedSourceResolvesFromInboxCID：嵌套源路径 待整理/S02/封神/xx.mkv 从 inboxCID 起步逐段下钻，
+// 不从 115 根做 findDir。
+func TestP115MoverNestedSourceResolvesFromInboxCID(t *testing.T) {
+	f := newFake115Server(t)
+	pending := f.addDir("0", "待整理")
+	pending.id = "888"
+	s02 := f.addDir("888", "S02")
+	fs := f.addDir(s02.id, "封神")
+	file := f.addFile(fs.id, "xx.mkv", 100)
+	movie := f.addDir("0", "电影")
+
+	srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+	defer srv.Close()
+
+	m := NewP115Mover(P115MoverConfig{
+		Cookie:      "UID=u; CID=c; SEID=s",
+		BaseURL:     srv.URL,
+		InboxDir:    "待整理",
+		InboxCID:    "888",
+		MinReadGap:  time.Millisecond,
+		MinWriteGap: time.Millisecond,
+	})
+	skipped, err := m.Move(context.Background(), "待整理/S02/封神/xx.mkv", "电影/out.mkv")
+	if err != nil {
+		t.Fatalf("Move err: %v", err)
+	}
+	if skipped {
+		t.Fatal("skipped = true, want false")
+	}
+	if len(f.moves) != 1 {
+		t.Fatalf("moves = %d, want 1", len(f.moves))
+	}
+	if got := f.moves[0].Get("pid"); got != movie.id {
+		t.Errorf("move pid = %q, want %q", got, movie.id)
+	}
+	if got := f.moves[0].Get("fid[0]"); got != file.id {
+		t.Errorf("move fid[0] = %q, want %q", got, file.id)
+	}
+	rootLists := 0
+	var cids []string
+	for _, q := range f.lists {
+		cids = append(cids, q.Get("cid"))
+		if q.Get("cid") == "0" {
+			rootLists++
+		}
+	}
+	// 根目录仅用于目标路径 ensureDir（电影），源路径不得从根逐级 findDir「待整理」
+	if rootLists != 1 {
+		t.Errorf("root list count = %d (%v), want 1（源路径应走 inboxCID 下钻）", rootLists, cids)
+	}
+	joined := strings.Join(cids, ",")
+	for _, want := range []string{"888", s02.id, fs.id} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("requests cids = %v, want include %s", cids, want)
+		}
+	}
+}
+
+func TestP115MoverNestedSourceMissingSegment(t *testing.T) {
+	f := newFake115Server(t)
+	pending := f.addDir("0", "待整理")
+	pending.id = "888"
+	s02 := f.addDir("888", "S02")
+	f.addFile(s02.id, "a.mkv", 10)
+	f.addDir("0", "电影")
+
+	srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+	defer srv.Close()
+
+	m := NewP115Mover(P115MoverConfig{
+		Cookie:      "UID=u; CID=c; SEID=s",
+		BaseURL:     srv.URL,
+		InboxDir:    "待整理",
+		InboxCID:    "888",
+		MinReadGap:  time.Millisecond,
+		MinWriteGap: time.Millisecond,
+	})
+	_, err := m.Move(context.Background(), "待整理/S02/不存在/xx.mkv", "电影/out.mkv")
+	if err == nil || !strings.Contains(err.Error(), "源路径不存在") {
+		t.Fatalf("err = %v, want 源路径不存在", err)
+	}
+	if len(f.moves) != 0 {
+		t.Fatalf("moves = %d, want 0", len(f.moves))
+	}
+	rootLists := 0
+	for _, q := range f.lists {
+		if q.Get("cid") == "0" {
+			rootLists++
+		}
+	}
+	if rootLists != 1 {
+		t.Errorf("root list count = %d, want 1（源路径解析不应回退根遍历）", rootLists)
+	}
+}
+
+func TestP115MoverNestedSourceFallsBackToFindDirWhenInboxCIDEmpty(t *testing.T) {
+	for _, inboxCID := range []string{"", "0"} {
+		t.Run("InboxCID="+inboxCID, func(t *testing.T) {
+			f := newFake115Server(t)
+			pending := f.addDir("0", "待整理")
+			s02 := f.addDir(pending.id, "S02")
+			file := f.addFile(s02.id, "xx.mkv", 10)
+			movie := f.addDir("0", "电影")
+
+			srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+			defer srv.Close()
+
+			m := NewP115Mover(P115MoverConfig{
+				Cookie:      "UID=u; CID=c; SEID=s",
+				BaseURL:     srv.URL,
+				InboxDir:    "待整理",
+				InboxCID:    inboxCID,
+				MinReadGap:  time.Millisecond,
+				MinWriteGap: time.Millisecond,
+			})
+			skipped, err := m.Move(context.Background(), "待整理/S02/xx.mkv", "电影/out.mkv")
+			if err != nil {
+				t.Fatalf("Move err: %v", err)
+			}
+			if skipped {
+				t.Fatal("skipped = true, want false")
+			}
+			if len(f.moves) != 1 || f.moves[0].Get("pid") != movie.id || f.moves[0].Get("fid[0]") != file.id {
+				t.Fatalf("moves = %v, want pid=%s fid=%s", f.moves, movie.id, file.id)
+			}
+			// findDir 从根解析「待整理/S02」：根会被列多次（目录解析 + findDir 逐级）
+			rootLists := 0
+			for _, q := range f.lists {
+				if q.Get("cid") == "0" {
+					rootLists++
+				}
+			}
+			if rootLists < 2 {
+				t.Errorf("root list count = %d, want >=2（应回退 findDir）", rootLists)
+			}
+		})
+	}
+}
+
+// 源目录名仅前缀相同（待整理2）不应命中 inboxCID 快捷路径。
+func TestP115MoverInboxDirPrefixBoundary(t *testing.T) {
+	f := newFake115Server(t)
+	pending := f.addDir("0", "待整理")
+	pending.id = "888"
+	other := f.addDir("0", "待整理2")
+	file := f.addFile(other.id, "xx.mkv", 10)
+	f.addDir("0", "电影")
+
+	srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+	defer srv.Close()
+
+	m := NewP115Mover(P115MoverConfig{
+		Cookie:      "UID=u; CID=c; SEID=s",
+		BaseURL:     srv.URL,
+		InboxDir:    "待整理",
+		InboxCID:    "888",
+		MinReadGap:  time.Millisecond,
+		MinWriteGap: time.Millisecond,
+	})
+	skipped, err := m.Move(context.Background(), "待整理2/xx.mkv", "电影/out.mkv")
+	if err != nil || skipped {
+		t.Fatalf("Move skipped=%v err=%v", skipped, err)
+	}
+	if len(f.moves) != 1 || f.moves[0].Get("fid[0]") != file.id {
+		t.Fatalf("moves = %v, want fid=%s", f.moves, file.id)
+	}
+}

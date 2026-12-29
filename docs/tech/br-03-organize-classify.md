@@ -11,7 +11,7 @@
 
 ## 业务约束（不可违反）
 
-- BR-3.1 识别待整理目录资源，判定类型与片名
+- BR-3.1 识别待整理目录资源，判定类型与片名（待整理目录递归扫描，最大深度 `max_subdir_depth`，默认 3；真实待整理目录为嵌套结构：`S02/剧名/文件`；空目录不清理（115 无 delete）；移动单文件 + 其附属文件）
 - BR-3.2 移动并重命名到规范目录
 - BR-3.3 剧集按季归并，识别季号与集号
 - BR-3.4 分类沿用现有二级分类策略（语种 / 国家 / 类型）
@@ -112,8 +112,9 @@
 ## 落地状态
 
 - ✅ 解析/打分/规则/扫描/移动/未识别/重匹配/幂等：`internal/organize/{parse,rules,rules_store,service,service_ext}.go` + `internal/store/p3.go`（`organize_rule` / `organize_task` / `unmatched_item`）
-- ✅ 真实适配器：`internal/organize/tmdb_searcher.go`（TMDB v3 key / v4 bearer、movie+tv 搜索、IMDb `/find`、详情补全、FallbackLang）、`internal/organize/p115_mover.go`（逐级建目录 + `files/move`、附属文件一并、已存在 skipped）、`internal/organize/p115_lister.go`（按 115 待整理目录 cid 列媒体文件）
-- ✅ 配置：`internal/config` `organize.{enabled,threshold,rules_file,inbox_dir,scan_interval_sec,weights}`
+- ✅ 待整理目录递归扫描：`P115Lister` 按 `max_subdir_depth`（默认 3，0/-1=仅顶层）DFS 下钻，`Path` 保留相对子路径、`Name` 为 base 文件名；真实待整理目录为嵌套结构（`S02/剧名/文件`），顶层无散媒体文件；移动单文件 + 其附属文件；空目录不清理（115 无 delete）
+- ✅ 真实适配器：`internal/organize/tmdb_searcher.go`（TMDB v3 key / v4 bearer、movie+tv 搜索、IMDb `/find`、详情补全、FallbackLang）、`internal/organize/p115_mover.go`（逐级建目录 + `files/move`、附属文件一并、已存在 skipped、嵌套源路径从 `inboxCID` 起步逐段按目录名下钻：`resolveSrcParentCID`）、`internal/organize/p115_lister.go`（按 115 待整理目录 cid 递归列媒体文件）
+- ✅ 配置：`internal/config` `organize.{enabled,threshold,rules_file,inbox_dir,scan_interval_sec,max_subdir_depth,weights}`
 - ✅ 与 BR-1 对齐：115 待整理目录 cid 统一用 `netdisk.p115_organize_cid`（与 BR-1 云离线提交 `wp_path_id` 共用单一事实源；默认 `"0"`，真实 cid 待填）
 - ✅ 与 BR-2 对齐：115 请求按 BR-2 口径节流（只读 ≤1 req/s 间隔 1s / 写间隔 3s + 抖动），并共享 `account_cooldown` 持久化冷却阶梯（60s/5m/15m/30m；命中风控经 `OnRateLimit` 升级冷却，冷却中 `Scan` 返回 `ErrOrganizeBlocked`）
 - ✅ 与 BR-2 对齐：转存完成事件通过 `transfer.Config.OnCompleted → organize.Service.TriggerScan()` 触发扫描（主触发），10 分钟 `ScanLoop` 仅兜底

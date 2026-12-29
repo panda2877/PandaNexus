@@ -188,7 +188,8 @@ func (f *flexString) UnmarshalJSON(b []byte) error {
 }
 
 type p115ListEntry struct {
-	ID    string
+	ID    string // 文件 fid 或目录 cid（目录条目取 JSON 的 cid 字段）
+	CID   string // 原始 JSON cid 字段（目录条目即该目录 cid；文件条目为所在目录 cid）
 	Name  string
 	IsDir bool
 	Size  int64
@@ -236,17 +237,11 @@ func (m *P115Mover) Move(ctx context.Context, src, dst string) (bool, error) {
 		}
 	}
 
-	// 4) 解析源路径（待整理目录已配置 cid 时直接按 cid，避免从根逐级 findDir）
+	// 4) 解析源路径（待整理目录已配置 cid 时从 inboxCID 起步逐段下钻，避免从根逐级 findDir）
 	srcDir, srcName := splitP115Path(srcClean)
-	var srcParentCID string
-	var found bool
-	if m.inboxCID != "" && m.inboxCID != "0" && srcDir == m.inboxDir {
-		srcParentCID, found = m.inboxCID, true
-	} else {
-		srcParentCID, found, err = m.findDir(ctx, cookie, srcDir)
-		if err != nil {
-			return false, err
-		}
+	srcParentCID, found, err := m.resolveSrcParentCID(ctx, cookie, srcDir)
+	if err != nil {
+		return false, err
 	}
 	if !found {
 		return false, fmt.Errorf("p115: 源路径不存在: %s", srcClean)
@@ -429,6 +424,40 @@ func (m *P115Mover) findDir(ctx context.Context, cookie, dir string) (cid string
 	return cid, true, nil
 }
 
+// resolveSrcParentCID 解析源文件所在父目录 cid。
+// InboxCID 非空且 != "0"，且 srcDir 等于 inboxDir 或位于其下（前缀 inboxDir + "/"）时，
+// 从 inboxCID 起步逐段用 listByCID 按目录名下钻；否则回退 findDir 从 115 根解析。
+func (m *P115Mover) resolveSrcParentCID(ctx context.Context, cookie, srcDir string) (cid string, found bool, err error) {
+	if m.inboxCID != "" && m.inboxCID != "0" &&
+		(srcDir == m.inboxDir || strings.HasPrefix(srcDir, m.inboxDir+"/")) {
+		rel := strings.TrimPrefix(srcDir, m.inboxDir)
+		rel = strings.TrimPrefix(rel, "/")
+		cid = m.inboxCID
+		for _, seg := range strings.Split(rel, "/") {
+			if seg == "" {
+				continue
+			}
+			entries, err := m.listByCID(ctx, cid)
+			if err != nil {
+				return "", false, err
+			}
+			next := ""
+			for _, e := range entries {
+				if e.IsDir && e.Name == seg {
+					next = e.ID
+					break
+				}
+			}
+			if next == "" {
+				return "", false, nil
+			}
+			cid = next
+		}
+		return cid, true, nil
+	}
+	return m.findDir(ctx, cookie, srcDir)
+}
+
 // listByCID 是无 cookie 参数的内部列目录入口（先 resolveCookie 再节流再发请求），供 P115Lister 复用。
 func (m *P115Mover) listByCID(ctx context.Context, cid string) ([]p115ListEntry, error) {
 	cookie, err := m.resolveCookie(ctx)
@@ -501,7 +530,7 @@ func (m *P115Mover) listDir(ctx context.Context, cookie, cid string) ([]p115List
 	}
 	out := make([]p115ListEntry, 0, len(env.Data))
 	for _, d := range env.Data {
-		e := p115ListEntry{ID: string(d.FID), Name: d.Name}
+		e := p115ListEntry{ID: string(d.FID), CID: string(d.CID), Name: d.Name}
 		if string(d.CID) != "" && string(d.CID) != string(d.PID) && (string(d.FID) == "" || string(d.FID) == "0") {
 			e.IsDir = true
 			e.ID = string(d.CID)
