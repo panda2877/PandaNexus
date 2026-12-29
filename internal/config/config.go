@@ -160,6 +160,9 @@ type Metadata struct {
 type Netdisk struct {
 	P115Cookie  string `yaml:"p115_cookie" json:"p115_cookie"`
 	QuarkCookie string `yaml:"quark_cookie" json:"quark_cookie"`
+	// BaiduCookie 是百度网盘 Cookie（BDUSS/STOKEN 等，百度分享→115 跨盘用；运行时以
+	// /netdisk 页面绑定的加密 Cookie 优先，config 仅作兜底）。
+	BaiduCookie string `yaml:"baidu_cookie" json:"baidu_cookie"`
 	// P115OrganizeCID 是 115「待整理目录」的 cid（115 目录 ID，即云离线提交表单的 wp_path_id）。
 	// 兜底/默认值：正常运行时在 /netdisk 页面选择目录后存入 app_setting
 	// （键 netdisk.p115.dir.download / netdisk.p115.dir.inbox，优先级 app_setting > 本值）。
@@ -206,13 +209,16 @@ type Patrol struct {
 
 // Transfer 是 BR-2 转存服务的限速 / 重试 / 分片参数（115 风控保守值，非官方阈值）。
 type Transfer struct {
-	BackoffSec      []int  `yaml:"backoff_sec" json:"backoff_sec"`             // 失败退避序列（秒），默认 60/120/240/480
-	MaxAttempts     int    `yaml:"max_attempts" json:"max_attempts"`           // 最大尝试次数，默认 4
-	MinWriteGapMS   int    `yaml:"min_write_gap_ms" json:"min_write_gap_ms"`   // 写操作最小间隔（毫秒），默认 3000
-	MinReadGapMS    int    `yaml:"min_read_gap_ms" json:"min_read_gap_ms"`     // 只读业务请求最小间隔（毫秒），默认 1000
-	ReadConcurrency int    `yaml:"read_concurrency" json:"read_concurrency"`   // 只读并发上限，默认 1
-	PartSizeMB      int    `yaml:"part_size_mb" json:"part_size_mb"`           // 分片大小（MB），默认 4
-	QuarkTempDir    string `yaml:"quark_temp_dir" json:"quark_temp_dir"`       // 夸克中转目录，默认 /pandanexus-transfer
+	BackoffSec      []int  `yaml:"backoff_sec" json:"backoff_sec"`           // 失败退避序列（秒），默认 60/120/240/480
+	MaxAttempts     int    `yaml:"max_attempts" json:"max_attempts"`         // 最大尝试次数，默认 4
+	MinWriteGapMS   int    `yaml:"min_write_gap_ms" json:"min_write_gap_ms"` // 写操作最小间隔（毫秒），默认 3000
+	MinReadGapMS    int    `yaml:"min_read_gap_ms" json:"min_read_gap_ms"`   // 只读业务请求最小间隔（毫秒），默认 1000
+	ReadConcurrency int    `yaml:"read_concurrency" json:"read_concurrency"` // 只读并发上限，默认 1
+	PartSizeMB      int    `yaml:"part_size_mb" json:"part_size_mb"`         // 分片大小（MB），默认 4
+	QuarkTempDir    string `yaml:"quark_temp_dir" json:"quark_temp_dir"`     // 夸克中转目录，默认 /pandanexus-transfer
+	// BaiduTempDir 是百度中转目录（百度分享→115 跨盘复制），默认 /pandanexus-baidu-transfer。
+	// 与夸克中转目录分开，避免批次清理时误删另一个网盘的中转文件。
+	BaiduTempDir    string `yaml:"baidu_temp_dir" json:"baidu_temp_dir"`
 	PollIntervalSec int    `yaml:"poll_interval_sec" json:"poll_interval_sec"` // worker 轮询间隔（秒），默认 30
 }
 
@@ -234,7 +240,7 @@ func Default() Config {
 		},
 		Transfer: Transfer{
 			BackoffSec: []int{60, 120, 240, 480}, MaxAttempts: 4, MinWriteGapMS: 3000, MinReadGapMS: 1000,
-			ReadConcurrency: 1, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
+			ReadConcurrency: 1, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", BaiduTempDir: "/pandanexus-baidu-transfer", PollIntervalSec: 30,
 		},
 		Search: Search{TimeoutSec: 20, HistoryDays: 90, Sources: DefaultSearchSources()},
 		Metadata: Metadata{
@@ -456,6 +462,9 @@ func (c Config) Redacted() Config {
 	}
 	if out.Netdisk.QuarkCookie != "" {
 		out.Netdisk.QuarkCookie = "***"
+	}
+	if out.Netdisk.BaiduCookie != "" {
+		out.Netdisk.BaiduCookie = "***"
 	}
 	return out
 }

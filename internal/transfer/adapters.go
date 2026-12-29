@@ -221,6 +221,13 @@ type Quark interface {
 	Delete(ctx context.Context, path string) error
 }
 
+// Baidu 是百度客户端适配器契约（BR-2，百度只做中转；与夸克同接口）。
+type Baidu interface {
+	SaveShare(ctx context.Context, shareURL, dir string) ([]ShareFile, error)
+	DownloadURL(ctx context.Context, path string) (DownloadLink, error)
+	Delete(ctx context.Context, path string) error
+}
+
 // Downloader 按字节范围拉取直链内容（BR-2 §4：分片下载 → 分片上传，不整文件入内存）。
 //
 // off 为起始偏移，length 为本次最多取多少字节（<=0 表示取到文件尾）。

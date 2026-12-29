@@ -197,6 +197,14 @@
 - **输出**：`search.Item` 新增 `AlsoInSources []string`（JSON `also_in_sources,omitempty`）；由 `annotateAlsoInSources` 在 `SearchQuery` 聚合末尾统一标注（去重，顺序跟随结果分组顺序，稳定）；不含本来源。`POST /api/v1/search` 的 `sources[].items[].also_in_sources` 直接输出该字段；SSR `/search` 每条标题下方显示小字「其他来源也有：X、Y」。
 - **单测**：`internal/search/other_sources_test.go`（同分享码 / 同 infohash / 同标题跨源命中、不同资源不误判、无分享码按归一标题、分组结构与顺序不变）、`internal/server/search_test.go`（API `also_in_sources` 字段 + SSR 提示渲染）。
 
+### 百度网盘可落地（2026-12-29 用户拍板变更）
+
+- **口径变更**：百度网盘由「只做发现」改为「可落地」，链路与夸克一致：百度分享 → 转存到自己百度账号的中转目录 → 取直链下载 → 上传 115 待整理目录（跨盘复制，见 `docs/tech/br-02-transfer-copy.md`）。
+- **链接识别**（`internal/search/links.go`）：`pan.baidu.com` / `yun.baidu.com` / `eyun.baidu.com` 分享链接分类为 `baidu`，`Landing=transfer`、`DisplayOnly=false`（其他网盘仍 `Landing=display`）；支持 `?pwd=` / `?password=` 与文本「提取码: xxxx」。
+- **手动粘贴**（`internal/server/search_api.go: doPaste`）：百度链接不再走「仅记录/仅展示」分支，改为创建 `baidu_crosspan` 任务（复用 `transfer.Service.Submit`，百度链接自动路由该 kind）；消息为「已创建百度→115 跨盘复制任务 #N」。
+- **检索页**：百度条目 `Landing=transfer` 后出现「转存」按钮（落 `/transfers` 提交表单，百度 URL 由 `Submit` 自动路由 `baidu_crosspan`）。
+- **边界（真实接口需百度 Cookie 实测）**：`internal/netdisk/baidu.go` 按百度网页版公开接口形态实现（`/share/verify`、`/share/list`、`/share/transfer`、`/api/list`、`/api/create`、`/api/download`、`/api/filemanager`、`/api/gettemplatevariable`），单测全部走 httptest 假服务（`internal/netdisk/baidu_test.go`、`internal/transfer/baidu_adapter_test.go`）；**真实端点参数/响应形态与 errno 口径需绑定百度 Cookie 后实测回填**（同 M-2/M-3 惯例）。不写死、不提交任何真实 Cookie。
+
 ### 实现边界 / 与方案的差异
 
 - 单源超时改为 `context.WithTimeout` 主动取消并记为失败（`status=timeout`）；不再保留旧的“慢源后台继续写缓存”异步语义

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"pandanexus/internal/netdisk"
 	"pandanexus/internal/ratelimit"
 	"pandanexus/internal/store"
 )
@@ -29,6 +30,7 @@ type Config struct {
 	ReadConcurrency   int             // 只读并发上限（列目录等），默认 1（同时在途仅 1）
 	PartSize          int             // 分片大小，默认 4MB（建议 4–8MB）
 	QuarkTempDir      string          // 夸克中转目录，默认 /pandanexus-transfer
+	BaiduTempDir      string          // 百度中转目录，默认 /pandanexus-baidu-transfer
 	P115OrganizeCID   string          // 115 待整理目录 cid（云离线 wp_path_id），默认 "0"
 	StagingDir        string          // >5GiB 大文件（115 分片上传）暂存目录，默认 os.TempDir()/pandanexus-staging
 	SimpleUploadLimit int64           // 115 极简上传单请求上限，默认 5GiB（超过走 4.0 秒传/分片路径；测试可调小）
@@ -52,6 +54,7 @@ func DefaultConfig() Config {
 		ReadConcurrency:    1,
 		PartSize:           4 << 20,
 		QuarkTempDir:       "/pandanexus-transfer",
+		BaiduTempDir:       "/pandanexus-baidu-transfer",
 		P115OrganizeCID:    "0",
 		StagingDir:         filepath.Join(os.TempDir(), "pandanexus-staging"),
 		SimpleUploadLimit:  maxSimpleUploadSize,
@@ -84,6 +87,9 @@ func (c *Config) applyDefaults() {
 	if c.QuarkTempDir == "" {
 		c.QuarkTempDir = d.QuarkTempDir
 	}
+	if c.BaiduTempDir == "" {
+		c.BaiduTempDir = d.BaiduTempDir
+	}
 	if c.P115OrganizeCID == "" {
 		c.P115OrganizeCID = d.P115OrganizeCID
 	}
@@ -109,6 +115,7 @@ type Service struct {
 	st    *store.Store
 	p115  P115
 	quark Quark
+	baidu Baidu
 	dl    Downloader
 	cred  *CredStore
 	cfg   Config
@@ -119,8 +126,17 @@ type Service struct {
 	readSem chan struct{}      // 只读并发上限（BR-2 §6）
 }
 
-// NewService 构造服务。
+// NewService 构造服务（不带百度适配器；百度跨盘任务按未配置失败）。
 func NewService(st *store.Store, p115 P115, quark Quark, dl Downloader, cred *CredStore, cfg Config) *Service {
+	return newServiceWithBaidu(st, p115, quark, nil, dl, cred, cfg)
+}
+
+// NewServiceWithBaidu 构造服务（带百度适配器，百度分享→115 跨盘复制用）。
+func NewServiceWithBaidu(st *store.Store, p115 P115, quark Quark, baidu Baidu, dl Downloader, cred *CredStore, cfg Config) *Service {
+	return newServiceWithBaidu(st, p115, quark, baidu, dl, cred, cfg)
+}
+
+func newServiceWithBaidu(st *store.Store, p115 P115, quark Quark, baidu Baidu, dl Downloader, cred *CredStore, cfg Config) *Service {
 	cfg.applyDefaults()
 	// 长时间退避由任务级 next_retry（Backoff）承担；这里只做单并发 + 请求间隔，
 	// 避免失败后在 worker 线程里 sleep 几分钟阻塞其他任务。
@@ -129,7 +145,7 @@ func NewService(st *store.Store, p115 P115, quark Quark, dl Downloader, cred *Cr
 		gapBase = time.Millisecond
 	}
 	return &Service{
-		st: st, p115: p115, quark: quark, dl: dl, cred: cred, cfg: cfg,
+		st: st, p115: p115, quark: quark, baidu: baidu, dl: dl, cred: cred, cfg: cfg,
 		write: ratelimit.New(ratelimit.Config{
 			MinGap:      cfg.MinWriteInterval,
 			Jitter:      0.5,
@@ -193,6 +209,7 @@ func IdemKey(shareURL, targetDir string) string {
 }
 
 // Submit 提交一个转存任务（幂等：重复提交返回既有任务，created=false）。
+// 百度分享链接自动路由到 baidu_crosspan（115 无法直接接收百度分享，只能走跨盘复制）。
 func (s *Service) Submit(ctx context.Context, shareURL, targetDir, kind string) (store.TransferTask, bool, error) {
 	if strings.TrimSpace(shareURL) == "" {
 		return store.TransferTask{}, false, errors.New("transfer: share_url 不能为空")
@@ -203,7 +220,10 @@ func (s *Service) Submit(ctx context.Context, shareURL, targetDir, kind string) 
 	if kind == "" {
 		kind = "share"
 	}
-	if kind != "share" && kind != "crosspan" {
+	if netdisk.IsBaiduShare(shareURL) {
+		kind = "baidu_crosspan"
+	}
+	if kind != "share" && kind != "crosspan" && kind != "baidu_crosspan" {
 		return store.TransferTask{}, false, fmt.Errorf("transfer: 未知任务类型 %q", kind)
 	}
 	return s.st.CreateTransferTaskIfAbsent(ctx, store.TransferTask{
@@ -299,8 +319,11 @@ func (s *Service) recoverStale(ctx context.Context) {
 
 // accountsFor 返回该任务类型涉及的账号。
 func accountsFor(kind string) []string {
-	if kind == "crosspan" {
+	switch kind {
+	case "crosspan":
 		return []string{"quark", "p115"}
+	case "baidu_crosspan":
+		return []string{"baidu", "p115"}
 	}
 	return []string{"p115"}
 }
@@ -362,9 +385,12 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 	log.Printf("transfer: 任务 %d 开始（kind=%s attempts=%d）", t.ID, t.Kind, t.Attempts)
 
 	var runErr error
-	if t.Kind == "crosspan" {
+	switch t.Kind {
+	case "crosspan":
 		runErr = s.runCrossPan(ctx, &t)
-	} else {
+	case "baidu_crosspan":
+		runErr = s.runBaiduCrossPan(ctx, &t)
+	default:
 		runErr = s.runShare(ctx, &t)
 	}
 
@@ -382,7 +408,7 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 		account := f.Account
 		if account == "" {
 			account = accountsFor(t.Kind)[0]
-			if t.Kind != "crosspan" {
+			if t.Kind != "crosspan" && t.Kind != "baidu_crosspan" {
 				account = "p115"
 			}
 		}
@@ -700,6 +726,110 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 // taskTempRel 返回任务专属中转子目录名（相对 QuarkTempDir）。
 func taskTempRel(taskID int64) string { return fmt.Sprintf("task-%d", taskID) }
 
+// runBaiduCrossPan 处理百度分享→115 跨盘复制（BR-1 百度落地，2026-12-29）。
+// 链路与夸克一致：分享转存到百度中转目录 → 逐文件取直链下载 → 上传 115 → 校验 → 清理中转目录。
+// 复用夸克链路的子任务/断点/查重/限速机制，仅中转账号换为百度。
+func (s *Service) runBaiduCrossPan(ctx context.Context, t *store.TransferTask) error {
+	if s.p115 == nil || s.baidu == nil || s.dl == nil {
+		return &Failure{Kind: FailUnknown, Err: errors.New("百度跨盘复制适配器未配置（需绑定百度 Cookie）")}
+	}
+	tempDir := s.cfg.BaiduTempDir
+	// 已有子任务（上次执行过的重试）：直接沿用清单，不重复向中转目录转存。
+	prev, err := s.st.ListTransferSubtasks(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	var files []ShareFile
+	if len(prev) > 0 {
+		for _, sub := range prev {
+			files = append(files, ShareFile{Path: sub.FilePath, Size: sub.Size})
+		}
+	} else if err := s.doWrite(ctx, func() error {
+		var e error
+		files, e = s.baidu.SaveShare(ctx, t.ShareURL, tempDir)
+		return e
+	}); err != nil {
+		return WithAccount(err, "baidu")
+	}
+	t.State = store.TransferTransferring
+	_ = s.st.UpdateTransferTask(ctx, *t)
+
+	// 115 目标目录已有项（查重：名称 + 大小）；目录不存在时视为空，上传时自动建。
+	existing := map[string]bool{}
+	if entries, lerr := s.readList(ctx, t.TargetDir); lerr == nil {
+		existing = existingIndex(entries)
+	} else if f := ClassifyError(0, "", lerr); f.Kind != FailNotImplemented && f.Kind != FailNotFound {
+		return WithAccount(lerr, "p115")
+	}
+
+	// 建立子任务（幂等：已有子任务则复用其进度）。
+	byPath := map[string]store.TransferSubtask{}
+	for _, sub := range prev {
+		byPath[sub.FilePath] = sub
+	}
+	var subs []store.TransferSubtask
+	for _, f := range files {
+		if sub, ok := byPath[f.Path]; ok {
+			sub.Size = f.Size
+			subs = append(subs, sub)
+			continue
+		}
+		totalParts := 1
+		if f.Size > 0 {
+			totalParts = int((f.Size + int64(s.cfg.PartSize) - 1) / int64(s.cfg.PartSize))
+		}
+		sub := store.TransferSubtask{TaskID: t.ID, FilePath: f.Path, Size: f.Size, TotalParts: totalParts, State: "pending"}
+		id, err := s.st.UpsertTransferSubtask(ctx, sub)
+		if err != nil {
+			return err
+		}
+		sub.ID = id
+		subs = append(subs, sub)
+	}
+
+	// 每个文件独立处理：失败只标该文件，不影响其余文件（BR-2.8）。
+	var firstErr error
+	failed := 0
+	for i := range subs {
+		sub := &subs[i]
+		if sub.State == "done" || sub.State == "skipped" {
+			continue
+		}
+		if existing[entryKey(path.Base(sub.FilePath), sub.Size)] {
+			sub.State = "skipped"
+			sub.Reason = "目标已存在，跳过"
+			if _, err := s.st.UpsertTransferSubtask(ctx, *sub); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.transferBaiduFile(ctx, sub, t.TargetDir); err != nil {
+			sub.State = "failed"
+			sub.Reason = err.Error()
+			failed++
+			log.Printf("transfer: 任务 %d 百度文件失败 %s: %v", t.ID, sub.FilePath, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+		if _, err := s.st.UpsertTransferSubtask(ctx, *sub); err != nil {
+			return err
+		}
+	}
+
+	// 批次结束清理百度中转副本（清理失败留记录，不算批次失败）。
+	if failed == 0 {
+		if derr := s.doWrite(ctx, func() error { return s.baidu.Delete(ctx, tempDir) }); derr != nil {
+			t.RawError = "清理百度中转目录失败: " + derr.Error()
+		}
+		return nil
+	}
+	if firstErr == nil {
+		firstErr = fmt.Errorf("部分文件失败（%d/%d）", failed, len(subs))
+	}
+	return &Failure{Kind: FailUnknown, Err: firstErr}
+}
+
 // joinTarget 把 115 目标目录与相对路径拼成上传目标路径。
 func joinTarget(targetDir, rel string) string {
 	rel = strings.TrimLeft(rel, "/")
@@ -707,6 +837,105 @@ func joinTarget(targetDir, rel string) string {
 		targetDir = "/" + targetDir
 	}
 	return path.Join(targetDir, rel)
+}
+
+// transferBaiduFile 把一个百度文件先按片下载、同时整文件上传到 115（百度跨盘链路，与 transferFile 同构）。
+// 下载直链与所需请求头来自百度适配器（dlink 必须带 Cookie + 浏览器 UA）。
+func (s *Service) transferBaiduFile(ctx context.Context, sub *store.TransferSubtask, targetDir string) error {
+	targetPath := joinTarget(targetDir, sub.FilePath)
+	log.Printf("transfer: 百度文件开始 %s（%d 字节）→ %s", sub.FilePath, sub.Size, targetPath)
+	link, err := s.baidu.DownloadURL(ctx, sub.FilePath)
+	if err != nil {
+		return WithAccount(err, "baidu")
+	}
+	if s.dl == nil {
+		return &Failure{Kind: FailUnknown, Err: errors.New("下载器未配置")}
+	}
+	size := sub.Size
+	if size <= 0 {
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("文件大小未知，无法走 115 整文件上传: %s", sub.FilePath)}
+	}
+	limit := s.cfg.SimpleUploadLimit
+	if limit <= 0 {
+		limit = maxSimpleUploadSize
+	}
+	if size > limit {
+		return s.transferFileStaged(ctx, sub, targetPath, link, size, "baidu")
+	}
+	totalParts := int((size + int64(s.cfg.PartSize) - 1) / int64(s.cfg.PartSize))
+	if totalParts <= 0 {
+		totalParts = 1
+	}
+	if sub.TotalParts != totalParts {
+		sub.TotalParts = totalParts
+	}
+
+	// 与 transferFile 相同的「分片下载 → 管道整文件上传 115」路径，账号归属换百度。
+	pr, pw := io.Pipe()
+	dlErr := make(chan error, 1)
+	go func() {
+		var derr error
+		defer func() {
+			if derr != nil {
+				pw.CloseWithError(derr)
+			} else {
+				pw.Close()
+			}
+			dlErr <- derr
+		}()
+		for part := 0; part < totalParts; part++ {
+			lo := int64(part) * int64(s.cfg.PartSize)
+			length := int64(s.cfg.PartSize)
+			if lo+length > size {
+				length = size - lo
+			}
+			data, e := s.dl(ctx, link.URL, link.Headers, lo, length)
+			if e != nil {
+				derr = WithAccount(e, "baidu")
+				return
+			}
+			if len(data) == 0 {
+				derr = fmt.Errorf("download: 分片 %d 返回空数据", part+1)
+				return
+			}
+			sub.UploadedParts = part + 1
+			if _, e := s.st.UpsertTransferSubtask(ctx, *sub); e != nil {
+				derr = e
+				return
+			}
+			if _, e := pw.Write(data); e != nil {
+				derr = e
+				return
+			}
+		}
+	}()
+
+	uerr := s.doWrite(ctx, func() error {
+		return s.p115.UploadFile(ctx, targetPath, size, pr)
+	})
+	_ = pr.CloseWithError(errors.New("上传已结束"))
+	derr := <-dlErr
+	if uerr != nil {
+		return WithAccount(uerr, "p115")
+	}
+	if derr != nil {
+		return derr
+	}
+
+	var ok bool
+	if err := s.doRead(ctx, func() error {
+		var e error
+		ok, e = s.p115.VerifyUpload(ctx, targetPath, size)
+		return e
+	}); err != nil {
+		return WithAccount(err, "p115")
+	}
+	if !ok {
+		return &Failure{Kind: FailUnknown, Err: fmt.Errorf("verify: 大小/完整性校验不通过 (%s, 期望 %d 字节)", targetPath, size)}
+	}
+	sub.State = "done"
+	sub.Reason = ""
+	return nil
 }
 
 // transferFile 把一个夸克文件先按片下载、同时整文件上传到 115（BR-2 §4）。
@@ -736,7 +965,7 @@ func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, 
 		limit = maxSimpleUploadSize
 	}
 	if size > limit {
-		return s.transferFileStaged(ctx, sub, targetPath, link, size)
+		return s.transferFileStaged(ctx, sub, targetPath, link, size, "quark")
 	}
 	totalParts := int((size + int64(s.cfg.PartSize) - 1) / int64(s.cfg.PartSize))
 	if totalParts <= 0 {
@@ -815,9 +1044,10 @@ func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, 
 	return nil
 }
 
-// transferFileStaged 是 >5GiB 大文件的跨盘路径：夸克分片下载 → 本地暂存文件 → 115 4.0 分片上传
+// transferFileStaged 是 >5GiB 大文件的跨盘路径：分片下载 → 本地暂存文件 → 115 4.0 分片上传
 // （UploadFileMultipart：秒传预检 + OSS sequential 分片 + 回调登记）→ 校验大小 → 删除暂存文件。
-func (s *Service) transferFileStaged(ctx context.Context, sub *store.TransferSubtask, targetPath string, link DownloadLink, size int64) error {
+// account 用于错误归属（quark / baidu）。
+func (s *Service) transferFileStaged(ctx context.Context, sub *store.TransferSubtask, targetPath string, link DownloadLink, size int64, account string) error {
 	stagingDir := s.cfg.StagingDir
 	if stagingDir == "" {
 		stagingDir = DefaultConfig().StagingDir
@@ -849,7 +1079,7 @@ func (s *Service) transferFileStaged(ctx context.Context, sub *store.TransferSub
 		data, e := s.dl(ctx, link.URL, link.Headers, lo, length)
 		if e != nil {
 			_ = f.Close()
-			return WithAccount(e, "quark")
+			return WithAccount(e, account)
 		}
 		if len(data) == 0 {
 			_ = f.Close()

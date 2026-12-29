@@ -159,7 +159,7 @@ func TestPanHubMelostAdapter(t *testing.T) {
 	}
 
 	baidu := items[1]
-	if baidu.PanType != "baidu" || baidu.Landing != LandingDisplay {
+	if baidu.PanType != "baidu" || baidu.Landing != LandingTransfer {
 		t.Errorf("baidu item class mismatch: %+v", baidu)
 	}
 	if baidu.ExtractCode != "ab12" {
@@ -305,7 +305,7 @@ func TestPanHubQuark4kAdapter(t *testing.T) {
 	}
 
 	baidu := items[1]
-	if baidu.PanType != "baidu" || baidu.Landing != LandingDisplay {
+	if baidu.PanType != "baidu" || baidu.Landing != LandingTransfer {
 		t.Errorf("baidu item class mismatch: %+v", baidu)
 	}
 	if baidu.ExtractCode != "cd34" {
@@ -415,7 +415,7 @@ func TestPanHubDyyjvAdapter(t *testing.T) {
 	}
 
 	baidu := items[1]
-	if baidu.PanType != "baidu" || baidu.Landing != LandingDisplay {
+	if baidu.PanType != "baidu" || baidu.Landing != LandingTransfer {
 		t.Errorf("baidu item class mismatch: %+v", baidu)
 	}
 	if baidu.ExtractCode != "dy12" {
@@ -797,7 +797,7 @@ func TestPanHubPansearchAdapter(t *testing.T) {
 	}
 
 	baidu := items[1]
-	if baidu.PanType != "baidu" || baidu.Landing != LandingDisplay {
+	if baidu.PanType != "baidu" || baidu.Landing != LandingTransfer {
 		t.Errorf("baidu item class mismatch: %+v", baidu)
 	}
 	if baidu.Title != "葬送的芙莉莲 4K" {
@@ -898,7 +898,7 @@ func TestPanHubNxogAdapters(t *testing.T) {
 			}
 
 			baidu := items[1]
-			if baidu.PanType != "baidu" || baidu.Landing != LandingDisplay || baidu.ExtractCode != "nb12" {
+			if baidu.PanType != "baidu" || baidu.Landing != LandingTransfer || baidu.ExtractCode != "nb12" {
 				t.Errorf("baidu item mismatch: %+v", baidu)
 			}
 
