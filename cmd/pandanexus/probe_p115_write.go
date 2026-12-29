@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -189,7 +190,11 @@ func runProbeP115Upload4(ctx context.Context, p *netdisk.P115, cookie string, by
 		fmt.Printf("cleanup: 已删探针目录 %s\n", probeDir)
 	}()
 
-	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("p115-upload4-%d.bin", time.Now().UnixNano()))
+	// /tmp 是 tmpfs（内存盘），大文件放持久盘，免得 no space left on device。
+	tmp := "/opt/pandanexus/tmp/p115-upload4-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".bin"
+	if err := os.MkdirAll(filepath.Dir(tmp), 0o750); err != nil {
+		return fmt.Errorf("upload4: 建临时目录失败: %w", err)
+	}
 	f, err := os.Create(tmp)
 	if err != nil {
 		return fmt.Errorf("upload4: 创建临时文件失败: %w", err)
