@@ -247,7 +247,7 @@ func TestUploadFileMultipartFlowAndChallenge(t *testing.T) {
 	p.WebBase = srv.URL
 	p.UploadBase = srv.URL
 	p.OSSBase = srv.URL
-	res, err := p.UploadFileMultipart(context.Background(), "UID=900001; CID=1", "777", "a.bin", &memSource{data: payload}, UploadMultipartOptions{PartSize: partSize})
+	res, err := p.UploadFileMultipart(context.Background(), "UID=900001_R2_1798368389; CID=1", "777", "a.bin", &memSource{data: payload}, UploadMultipartOptions{PartSize: partSize})
 	if err != nil {
 		t.Fatalf("UploadFileMultipart: %v", err)
 	}

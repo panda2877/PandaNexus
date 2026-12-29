@@ -140,7 +140,7 @@ func (p *P115) UploadFileMultipart(ctx context.Context, cookie, cid, name string
 	if src == nil || src.Size() <= 0 {
 		return nil, errors.New("netdisk: 上传文件大小非法")
 	}
-	uid := cookieValue(cookie, "UID")
+	uid := normalizeP115UID(cookieValue(cookie, "UID"))
 	if uid == "" {
 		return nil, errors.New("netdisk: cookie 缺少 UID")
 	}
@@ -156,8 +156,8 @@ func (p *P115) UploadFileMultipart(ctx context.Context, cookie, cid, name string
 	if err != nil {
 		return nil, err
 	}
-	if info.UserID != nil && anyString(info.UserID) != "" && anyString(info.UserID) != uid {
-		return nil, errors.New("netdisk: 115 上传账号已变化，请重新绑定")
+	if info.UserID != nil && anyString(info.UserID) != "" && normalizeP115UID(anyString(info.UserID)) != uid {
+		return nil, fmt.Errorf("netdisk: 115 上传账号已变化（cookie UID=%q，uploadinfo user_id=%q），请重新绑定", uid, anyString(info.UserID))
 	}
 	if info.UserKey == "" {
 		return nil, errors.New("netdisk: 115 上传信息缺少 userkey")
@@ -256,6 +256,17 @@ func (p *P115) UploadFileMultipart(ctx context.Context, cookie, cid, name string
 		return nil, cerr
 	}
 	return res, nil
+}
+
+// normalizeP115UID 把 cookie 里的 UID 归一为纯数字部分。
+// cookie 的 UID 可能带后缀（如 `594267360_R2_1798368389`），而 uploadinfo 的 user_id
+// 与 4.0 协议的 sig/token 计算用的是纯数字 UID；极简路径 sampleinitupload 接受带后缀原值。
+func normalizeP115UID(uid string) string {
+	uid = strings.TrimSpace(uid)
+	if i := strings.Index(uid, "_"); i > 0 {
+		return uid[:i]
+	}
+	return uid
 }
 
 // sha1OfSource 流式计算 FileSource 的整文件 SHA-1（大写 hex）。
