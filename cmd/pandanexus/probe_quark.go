@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -214,17 +215,20 @@ func runProbeQuark(args []string) error {
 			return errors.New("--e2e 需要配合 --share")
 		}
 		ad := transfer.NewQuarkAdapter(cred, cfg.Transfer.QuarkTempDir)
-		files, err := ad.SaveShare(ctx, *shareURL, cfg.Transfer.QuarkTempDir)
+		// 探测用独立子目录，清理只删它，不碰正在运行任务的中转文件。
+		rel := fmt.Sprintf("probe-%d", time.Now().Unix())
+		dir := path.Join(cfg.Transfer.QuarkTempDir, rel)
+		files, err := ad.SaveShare(ctx, *shareURL, dir)
 		if err != nil {
 			return fmt.Errorf("适配器 SaveShare: %w", err)
 		}
-		fmt.Printf("[e2e] 1/4 转存完成: 展开 %d 个文件, 中转目录=%s\n", len(files), cfg.Transfer.QuarkTempDir)
+		fmt.Printf("[e2e] 1/4 转存完成: 展开 %d 个文件, 中转目录=%s\n", len(files), dir)
 		if len(files) == 0 {
 			return errors.New("[e2e] 分享内没有文件")
 		}
 		f := files[0]
 		fmt.Printf("[e2e] 2/4 清单样例: path=%q size=%d (顶层项 %d 个)\n", f.Path, f.Size, len(files))
-		link, err := ad.DownloadURL(ctx, f.Path)
+		link, err := ad.DownloadURL(ctx, path.Join(rel, strings.TrimLeft(f.Path, "/")))
 		if err != nil {
 			return fmt.Errorf("适配器 DownloadURL: %w", err)
 		}
@@ -243,10 +247,10 @@ func runProbeQuark(args []string) error {
 		if int64(len(data)) != capN {
 			return fmt.Errorf("[e2e] 分片长度不符: got=%d want=%d", len(data), capN)
 		}
-		if err := ad.Delete(ctx, ""); err != nil {
+		if err := ad.Delete(ctx, dir); err != nil {
 			return fmt.Errorf("[e2e] 清理中转目录失败: %w", err)
 		}
-		fmt.Printf("[e2e] 4/4 清理完成（已删除整个中转目录 %s）\n", cfg.Transfer.QuarkTempDir)
+		fmt.Printf("[e2e] 4/4 清理完成（已删除本探测子目录 %s）\n", dir)
 		return nil
 	}
 

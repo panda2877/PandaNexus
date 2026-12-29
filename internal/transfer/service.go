@@ -594,7 +594,10 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 	if s.p115 == nil || s.quark == nil || s.dl == nil {
 		return &Failure{Kind: FailUnknown, Err: errors.New("跨盘复制适配器未配置")}
 	}
-	tempDir := s.cfg.QuarkTempDir
+	// 每个任务用独立中转子目录（<QuarkTempDir>/task-<id>）：清理只删自己的子目录，
+	// 不会误删并发任务的中转文件（BR-2 §4）。
+	tempRel := taskTempRel(t.ID)
+	tempDir := path.Join(s.cfg.QuarkTempDir, tempRel)
 	// 已有子任务（上次执行过的重试）：直接沿用清单，不再向夸克中转目录重复转存
 	// （否则会生成 水杉输入法(1) 之类的重复副本）。
 	prev, err := s.st.ListTransferSubtasks(ctx, t.ID)
@@ -667,7 +670,7 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 			}
 			continue
 		}
-		if err := s.transferFile(ctx, sub, t.TargetDir); err != nil {
+		if err := s.transferFile(ctx, sub, t.TargetDir, tempRel); err != nil {
 			sub.State = "failed"
 			sub.Reason = err.Error()
 			failed++
@@ -681,7 +684,7 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 		}
 	}
 
-	// 批次结束清理夸克临时副本（清理失败留记录，不算批次失败）。
+	// 批次结束清理本任务的中转子目录（只删自己，不动其他任务；清理失败留记录，不算批次失败）。
 	if failed == 0 {
 		if derr := s.doWrite(ctx, func() error { return s.quark.Delete(ctx, tempDir) }); derr != nil {
 			t.RawError = "清理夸克中转目录失败: " + derr.Error()
@@ -693,6 +696,9 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 	}
 	return &Failure{Kind: FailUnknown, Err: firstErr}
 }
+
+// taskTempRel 返回任务专属中转子目录名（相对 QuarkTempDir）。
+func taskTempRel(taskID int64) string { return fmt.Sprintf("task-%d", taskID) }
 
 // joinTarget 把 115 目标目录与相对路径拼成上传目标路径。
 func joinTarget(targetDir, rel string) string {
@@ -707,10 +713,11 @@ func joinTarget(targetDir, rel string) string {
 //
 // 115 的极简上传路径（sampleinitupload + OSS 单请求，≤5GiB）要求一次提交完整内容，
 // 所以这里用管道把下载分片和上传串起来（不整文件入内存）；下载片数落库作为进度。
-func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, targetDir string) error {
+func (s *Service) transferFile(ctx context.Context, sub *store.TransferSubtask, targetDir, tempRel string) error {
 	targetPath := joinTarget(targetDir, sub.FilePath)
 	log.Printf("transfer: 文件开始 %s（%d 字节）→ %s", sub.FilePath, sub.Size, targetPath)
-	link, err := s.quark.DownloadURL(ctx, sub.FilePath)
+	// 子任务路径相对任务中转子目录，取链时拼回 task-<id>/ 前缀。
+	link, err := s.quark.DownloadURL(ctx, path.Join(tempRel, strings.TrimLeft(sub.FilePath, "/")))
 	if err != nil {
 		return WithAccount(err, "quark")
 	}

@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -93,16 +94,20 @@ type fakeQuark struct {
 	deleted  []string
 	saves    int
 	download string
+	saveDirs []string
+	dlPaths  []string
 }
 
-func (q *fakeQuark) SaveShare(_ context.Context, _, _ string) ([]ShareFile, error) {
+func (q *fakeQuark) SaveShare(_ context.Context, _, dir string) ([]ShareFile, error) {
 	if q.saveErr != nil {
 		return nil, q.saveErr
 	}
 	q.saves++
+	q.saveDirs = append(q.saveDirs, dir)
 	return q.files, nil
 }
 func (q *fakeQuark) DownloadURL(_ context.Context, p string) (DownloadLink, error) {
+	q.dlPaths = append(q.dlPaths, p)
 	u := q.download
 	if u == "" {
 		u = "https://quark.invalid/" + p
@@ -448,6 +453,40 @@ func TestCrossPanRetryAfterDownloadFailure(t *testing.T) {
 	}
 	if q.saves != 1 {
 		t.Fatalf("重试应复用已有子任务，不重复转存夸克: %d", q.saves)
+	}
+}
+
+// TestCrossPanUsesPerTaskTempSubdir 确认每个跨盘任务用独立中转子目录（task-<id>）：
+// 转存、取链、清理都落在该子目录上，不碰中转根目录与其他任务的文件。
+func TestCrossPanUsesPerTaskTempSubdir(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{}
+	q := &fakeQuark{files: []ShareFile{{Path: "电影/片.mkv", Size: 10}}}
+	svc := newTestService(st, cred, p, q, sliceDownloader([]byte("0123456789")), nil)
+	tk, _, err := svc.Submit(ctx, "https://pan.quark.cn/s/q1", "/待整理", "crosspan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantRel := fmt.Sprintf("task-%d", tk.ID)
+	wantDir := "/pandanexus-transfer/" + wantRel
+	if len(q.saveDirs) != 1 || q.saveDirs[0] != wantDir {
+		t.Fatalf("转存应落在任务子目录 %s, 实际 %v", wantDir, q.saveDirs)
+	}
+	if len(q.dlPaths) != 1 || q.dlPaths[0] != wantRel+"/电影/片.mkv" {
+		t.Fatalf("取链路径应带任务子目录前缀, 实际 %v", q.dlPaths)
+	}
+	if len(q.deleted) != 1 || q.deleted[0] != wantDir {
+		t.Fatalf("清理只应删任务子目录 %s, 实际 %v", wantDir, q.deleted)
+	}
+	for _, d := range q.deleted {
+		if d == "/pandanexus-transfer" {
+			t.Fatalf("不应删中转根目录: %v", q.deleted)
+		}
 	}
 }
 

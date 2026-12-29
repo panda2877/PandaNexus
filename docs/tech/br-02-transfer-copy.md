@@ -195,7 +195,7 @@ pending → resolving → transferring → verifying → done
   - 观测：worker 日志含任务/文件级开始与结束（`transfer: 任务 N 开始 …` / `transfer: 文件开始 …` / `transfer: 任务 N 结束 state=… elapsed=…`）；`pandanexus transfer --url --dir --kind [--run=false]` 可不经登录态跑转存任务。
 - ~~仍待办：>5GiB 单文件（115 4.0 分片/秒传路径）~~ → 2026-12-29 已实现并真机验证（10MiB / 700MiB / 6GiB 闭环通过，见附录）。
 - ~~仍待办：限速/风控数值（V-4/V-6）压测~~ → 2026-12-29 已实测（`probe p115 --rate`，见下「M-4 限速实测」）；V-6 仅确认分类规则不真机触发。
-- 仍待办：中转目录清理为「删整个 `/pandanexus-transfer`」，并发多任务时需改为按任务子目录。
+- ~~仍待办：中转目录清理为「删整个 `/pandanexus-transfer`」~~ → 2026-12-29 已改为**每任务独立中转子目录** `<QuarkTempDir>/task-<taskID>`：`SaveShare` 转存到该子目录、`DownloadURL` 拼 `task-<id>/` 前缀取链、批次成功只 `Delete` 自己的子目录（`service.go` 的 `taskTempRel` / `runCrossPan` / `transferFile`）；`probe quark --e2e` 改用 `probe-<ts>` 子目录，不再误删中转根目录。
 
 ### M-4 / V-4 / V-6 限速实测（2026-12-29，xibei16g，`probe p115 --rate`）
 
