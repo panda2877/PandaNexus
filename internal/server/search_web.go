@@ -717,7 +717,7 @@ func init() {
   <form class="inline" method="post" action="/sources/upstream/sync"><button>立即同步</button></form>
   {{if .UpstreamNotices}}
   <table>
-    <tr><th>时间</th><th>仓库</th><th>类型</th><th>插件</th><th>标题</th><th>commit</th></tr>
+    <tr><th>时间</th><th>仓库</th><th>类型</th><th>插件</th><th>标题</th><th>commit</th><th>操作</th></tr>
     {{range .UpstreamNotices}}
     <tr>
       <td class="sub">{{.SeenAt}}</td>
@@ -726,6 +726,10 @@ func init() {
       <td>{{if .Plugin}}<code>{{.Plugin}}</code>{{else}}—{{end}}</td>
       <td>{{.Title}}</td>
       <td><code>{{.SHA}}</code></td>
+      <td>
+        {{if .Adopted}}<span class="ok">已采纳</span> {{if .AdoptedName}}<code>{{.AdoptedName}}</code>{{end}}
+        {{else}}<form class="inline" method="post" action="/sources/upstream/adopt"><input type="hidden" name="id" value="{{.ID}}"><button>采纳</button></form>{{end}}
+      </td>
     </tr>
     {{end}}
   </table>

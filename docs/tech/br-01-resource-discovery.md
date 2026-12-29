@@ -83,6 +83,7 @@
 
 - 中枢低频任务（每日 1 次）拉上述仓库的 commit atom / API，只产出「上游来源变更提示」：新增源 / 移除源 / 修复源
 - 提示落 BR-11 报告 + 通知渠道（渠道见 BR-7），**不自动改代码**
+- 人工确认后可在 `/sources` 页（或 API）点「采纳」：把提示中提到的新来源以适配器形式并入来源清单并启用；采纳结果持久化在 SQLite（`upstream_notice` 表的 `adopted/adopted_name/adopted_kind/adopted_url/adopted_at` 字段），**不改写 `config.yaml`**；重复采纳幂等
 - 理由：插件/站点解析逻辑无法直接加载；订阅上游 = 订阅「哪些源活了/死了」的线索，不是订代码
 
 **不保留 PanSou**：迁移完成后 8081 下线，不作为运行时来源适配器。
@@ -93,7 +94,7 @@
 |---|---|
 | `source` | 来源注册表：id、name、kind、enabled、status、last_ok_at、last_error、fail_count、backoff_until |
 | `search_request` / `search_result` | 检索与入库历史 |
-| `upstream_notice` | 上游变更提示：repo、sha、kind、plugin、seen_at |
+| `upstream_notice` | 上游变更提示：repo、sha、kind、plugin、seen_at；采纳字段 `adopted`、`adopted_name`、`adopted_kind`、`adopted_url`、`adopted_at` |
 
 ## 关键决策记录
 
@@ -152,7 +153,7 @@
 | HTTP API | `internal/server/search_api.go`：`POST /api/v1/search`、`GET /api/v1/search/history`、重跑、`POST /api/v1/paste`、`GET /api/v1/sources`、启停/检查、`GET /api/v1/landing-history` |
 | SSR 页面 | `internal/server/search_web.go`：`/search`、`/sources`、`/history` |
 | 配置与接线 | `internal/config/config.go`（`Search.Sources` 默认清单：mikan/animegarden/anibt/melost/quark4k/dyyjv/ouge/wanou 启用；dmhy/acgrip/nyaa/pansearch 保留停用；`search.timeout_sec` 默认 20s；`upstream.*` 见下）、`internal/server/search_api.go`（`SearchSpecs`/`SyncSources`）、`cmd/pandanexus/serve.go` |
-| 上游来源变更提示（定时同步） | `internal/server/upstream.go`（`POST /api/v1/upstream/sync`、`GET /api/v1/upstream/notices`、`POST /sources/upstream/sync`、`UpstreamLoop`）、`cmd/pandanexus/serve.go`（常驻每日同步）、`internal/server/search_web.go`（`/sources` 页「上游来源变更提示」区块） |
+| 上游来源变更提示（定时同步 + 采纳） | `internal/server/upstream.go`（`POST /api/v1/upstream/sync`、`GET /api/v1/upstream/notices`、`POST /api/v1/upstream/notices/{id}/adopt`、`POST /api/v1/upstream/adopt`、`POST /sources/upstream/sync`、`POST /sources/upstream/adopt`、`UpstreamLoop`）、`internal/store/ext.go`（`GetUpstreamNotice`/`MarkUpstreamNoticeAdopted`/`ListAdoptedUpstreamSources`）、`internal/server/search_api.go`（`mergedSearchSpecs` 合并已采纳来源）、`cmd/pandanexus/serve.go`（常驻每日同步）、`internal/server/search_web.go`（`/sources` 页「上游来源变更提示」区块含采纳按钮） |
 
 ### 上游来源变更提示（BR-1 §8，2026-12-28 补齐）
 
@@ -166,10 +167,22 @@
   - 注意：显式配置 `upstream.feeds` 会整体替换默认清单（不会把默认源合并进来）；要增删订阅源改 `upstream.feeds` 即可。
 - **调度**：`serve` 启动后若 `upstream.enabled && len(feeds)>0`，后台 goroutine `srv.UpstreamLoop(ctx)` 启动即跑一次（不阻塞 HTTP 启动），之后每 `interval_hours` 跑一次；单 feed 失败只记错误、不崩不阻塞其它 feed；`ctx` 取消（信号退出）时 goroutine 立即优雅退出。同步逻辑复用 `search.ParseUpstreamFeed` + `search.SyncUpstreamNotices`，幂等落 `upstream_notice`。
 - **API**（鉴权/中间件与现有 `/api/v1/*` 一致，未登录返回 401）：
-  - `GET /api/v1/upstream/notices?limit=N`：返回 `{"items":[{"repo","sha","kind","kind_label","plugin","title","seen_at"}],"count":N}`；`kind` 为 `added/removed/fixed`，`kind_label` 为对应中文（新增源/移除源/修复源）；默认 limit 50，上限 500。
+  - `GET /api/v1/upstream/notices?limit=N`：返回 `{"items":[{"id","repo","sha","kind","kind_label","plugin","title","seen_at","adopted","adopted_name","adopted_url","adopted_at"}],"count":N}`；`kind` 为 `added/removed/fixed`，`kind_label` 为对应中文（新增源/移除源/修复源）；默认 limit 50，上限 500。
   - `POST /api/v1/upstream/sync`：立即同步全部订阅源，返回 `{"ok","feeds","added","failed","errors"}`；部分/全部 feed 失败时 `failed>0`、`ok=false`、`errors` 列出原因，HTTP 仍 200。
 - **SSR**：`/sources` 页新增「上游来源变更提示」区块（展示最近 50 条：时间/仓库/类型/插件/标题/commit，以及上次同步时间/错误、订阅源数量、间隔），带「立即同步」表单 `POST /sources/upstream/sync`（成功后 303 回 `/sources?msg=...`）；无数据时显示「暂无上游变更提示」。
-- **边界**：提示只落库并在 `/sources` 页与 API 展示，尚未接入 BR-7 通知渠道 / BR-11 报告（见未决问题）；不自动改代码。同步为串行拉取各 feed，受 HTTP 客户端超时约束。
+- **边界**：提示自动同步只落库并在 `/sources` 页与 API 展示，尚未接入 BR-7 通知渠道 / BR-11 报告（见未决问题）；不自动改代码。同步为串行拉取各 feed，受 HTTP 客户端超时约束。
+
+### 上游提示「采纳 → 一键加来源」（BR-1 §8 收尾，2026-12-29 补齐）
+
+- **持久化**：不改 `config.yaml`。采纳结果落 SQLite `upstream_notice` 表新增列 `adopted`（0/1）、`adopted_name`、`adopted_kind`、`adopted_url`、`adopted_at`（老库 `ensureBR1Schema` 懒迁移 `ALTER TABLE` 补列）；`MarkUpstreamNoticeAdopted` 带 `WHERE adopted = 0`，返回 `changed=false` 即幂等跳过，不重复加来源、不改写已有采纳字段。
+- **检索时合并**：`internal/server/search_api.go` 的 `mergedSearchSpecs(ctx)` = `SearchSpecs(cfg)` + `store.ListAdoptedUpstreamSources(ctx)`（已采纳来源恒为启用态，`Priority=20`、`Tags=pan,115,quark,baidu,other`）；`prepareWeb` 与 `/sources` 来源清单都用它，`search.New` 聚合器因此把采纳来源注册为可用适配器；采纳时 `Server.registerAdoptedSource` 立即 `agg.Register` 进运行中聚合器，下一次检索即生效。
+- **来源推导**（`deriveAdoptedSource`）：只支持 PanHub 插件目录仓库（`repo` 含 `panhub`）的提示；提示未提到插件名（`plugin == ""`）、`kind == "removed"`（源移除变更）、非 PanHub 仓库、URL 非法 → 400 带原因。插件名用作来源名（如 `ouge2`），`kind` 走 `search.InferPanHubSite(plugin, url)` 映射到内置 PanHub 站点 kind（`melost/quark4k/dyyjv/pansearch/ouge/wanou`，可用站点名当 kind 直接建适配器）；映射不到站点时登记为 `kind=panhub`（适配器侧按未知 site 忽略，已登记但不参与检索）。`url` 可选覆盖（缺省用站点默认地址）。
+- **API**（鉴权与现有 `/api/v1/*` 一致，未登录 401）：
+  - `POST /api/v1/upstream/notices/{id}/adopt`：单条采纳，可选 JSON/form 字段 `url` 覆盖站点地址；返回 `{"ok","adopted","skipped","sources":[来源名],"errors":[]}`。id 非法 400、提示不存在 404、不可推导 400（`ok=false` + 原因）。
+  - `POST /api/v1/upstream/adopt`：批量采纳，body `{"ids":[1,2]}` 或表单 `ids=1,2`（空 ids → 400）；逐条处理，可推导的采纳、已采纳的计 `skipped`、不存在/不可推导的记 `errors`，HTTP 仍 200；重复批量幂等（第二次 `adopted=0`、`skipped=N`）。
+- **SSR**：`/sources` 页「上游来源变更提示」区块每条提示新增「操作」列：未采纳显示 `采纳` 按钮（form POST `/sources/upstream/adopt`，隐藏字段 `id`，可选 `url`）；采纳后 303 回 `/sources?msg=...`（失败 `bad=1&msg=原因`；重复采纳提示「已采纳，来源不重复添加」），该行变为「已采纳」+ 新来源名 `code`。
+- **单测**：`internal/server/upstream_adopt_test.go`（采纳幂等、落库字段、`/api/v1/sources` 启用态、采纳后真实参与 `POST /api/v1/search` 并返回条目、模拟重启后 `mergedSearchSpecs`/聚合器仍含采纳来源、错误分支、批量、SSR 按钮/跳转/已采纳态）、`internal/store/upstream_adopt_test.go`（`MarkUpstreamNoticeAdopted` 幂等/不改写、`ListAdoptedUpstreamSources`）。
+- **边界**：Prowlarr/Indexers 仓库的提示（BT 站 YAML 定义）不能直接映射到内置适配器，采纳返回 400 并说明原因；采纳来源不写进 `config.yaml`，同名来源若已在配置 `search.sources` 中，合并时按 `Name` 去重（先配置后采纳）。
 
 ### 实现边界 / 与方案的差异
 

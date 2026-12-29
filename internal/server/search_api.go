@@ -45,14 +45,40 @@ func SearchSpecs(cfg config.Config) []search.SourceSpec {
 	return specs
 }
 
-// SyncSources 在启动时把配置来源 Upsert 进 source 表，并做启停状态同步：
+// mergedSearchSpecs 返回检索来源清单：配置内的 search.sources + 已采纳的上游来源（store 持久层）。
+// 不改写 config.yaml；同名时以配置为准（配置已有该来源时不再重复并入）。
+func (s *Server) mergedSearchSpecs(ctx context.Context) []search.SourceSpec {
+	specs := SearchSpecs(s.cfg)
+	if s.st == nil {
+		return specs
+	}
+	seen := map[string]bool{}
+	for _, sp := range specs {
+		seen[sp.Name] = true
+	}
+	rows, err := s.st.ListAdoptedUpstreamSources(ctx)
+	if err != nil {
+		return specs
+	}
+	for _, n := range rows {
+		sp := adoptedSourceSpec(n)
+		if sp.Name == "" || seen[sp.Name] {
+			continue
+		}
+		seen[sp.Name] = true
+		specs = append(specs, sp)
+	}
+	return specs
+}
+
+// SyncSources 在启动时把配置来源（含已采纳的上游来源）Upsert 进 source 表，并做启停状态同步：
 // 已存在的来源保留用户手动设置过的 enabled；新来源按配置 enabled 写入。
 func (s *Server) SyncSources(ctx context.Context) error {
 	if s.st == nil {
 		return nil
 	}
 	var firstErr error
-	for _, sp := range SearchSpecs(s.cfg) {
+	for _, sp := range s.mergedSearchSpecs(ctx) {
 		enabled := sp.Enabled
 		if existing, err := s.st.GetSource(ctx, sp.Name); err == nil {
 			enabled = existing.Enabled

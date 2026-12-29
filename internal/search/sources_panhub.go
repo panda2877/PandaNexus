@@ -199,6 +199,12 @@ func newPanHubSource(meta SourceMeta, client *http.Client, spec SourceSpec, kind
 	}
 }
 
+// InferPanHubSite 导出推断站点（供采纳上游提示时把插件名/URL 映射到内置 PanHub 站点适配器）。
+// 已知站点：melost | quark4k | dyyjv | pansearch | ouge | wanou；无法匹配返回空串。
+func InferPanHubSite(name, rawURL string) string {
+	return inferPanHubSite(name, rawURL)
+}
+
 func inferPanHubSite(name, rawURL string) string {
 	hay := strings.ToLower(strings.TrimSpace(name) + " " + strings.TrimSpace(rawURL))
 	switch {
