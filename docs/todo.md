@@ -9,7 +9,7 @@
 
 | # | 待办 | 相关 | 说明 |
 |---|---|---|---|
-| U-1 | 注册 **TMDB API Key** | BR-4 | 刮削主源凭据，拿到后填入中枢配置 |
+| U-1 | 注册 **TMDB API Key** | BR-4 | 刮削主源凭据，拿到后填入中枢配置（代码已就绪；未配置时刮削服务不启动，页面与接口仍可用） |
 | U-2 | 回内网采集现网配置 | BR-1/2/3/8 | 115 Cookie、夸克 Cookie、二级分类规则导出、OpenClash 订阅地址与规则集（原「PanSou 启用频道与插件清单」已不需要，M-1 取消） |
 | U-3 | 提供代理订阅地址与规则集来源 | BR-8/12 | 缺技术信息 4，迁移时用 |
 | U-4 | 定迁移窗口具体时间 | BR-12 | 低峰时段，可接受 1–2 小时停机 |
@@ -76,6 +76,7 @@
 - **已完成（2026-12-29，BR-1 收尾部署验证）**：三路收尾合入主干（115 离线目录 `netdisk.p115_organize_cid` / 上游提示 `upstream.*` 定时同步+API+`/sources` 展示 / PanHub ouge/wanou 启用、pansearch 停用）后部署 xibei16g 验证：`/healthz`=ok、`/api/v1/health` db=ok、`/sources` 303 跳登录、`/api/v1/upstream/notices` 401（鉴权正常）；启动日志确认「检索来源已配置 12 个」「上游来源变更提示同步已启用（每 24 小时，2 个订阅源）」。铁律已固化到项目 AGENTS.md：默认在 xibei16g 部署验证，用户声明前不提盒子。
 - **已完成（2026-12-28）**：BR-1 需求细化定稿（`docs/requirements/br-01-resource-discovery.md`）；落地实现合入（三路并行：检索核心/存储+115 云离线/HTTP API+SSR 页面+接线，merge `5c485ec` / `cc154f7` / `7b8d8c3`），`go build/vet/test ./...` 全过，`pandanexus verify` 88 项 PASS；代码位置与边界见 `docs/tech/br-01-resource-discovery.md` 的「实现落地」
 - **已完成（2026-12-28，BR-1 真实接口回填 + 收尾）**：来源实测与适配器收口（AnimeGarden `/resources`、AniBT `/rss/magnets.xml`、PanHub 站点 melost/quark4k/dyyjv/ouge/wanou 启用；ouge/wanou 同一上游 `woog.nxog.eu.org`；pansearch 适配器已实现但 2026-12-28 补测 DNS 失败/超时保留停用；dmhy/acgrip/nyaa 超时保留停用；单源超时默认 20s 可配）；115 云离线真实端点联调并修正（`115.com/web/lixian/` `add_task_url` / `task_lists`，任务 ID=`info_hash`，错误取 `error_msg`/`errcode`）；`.torrent` 直链可直接提交，115 网页版无种子文件上传接口（`OfflineAddTorrent` 明确报错）；云离线目标目录 `wp_path_id` 接入配置 `netdisk.p115_organize_cid`（115 待整理目录 cid，单一事实源；默认 `"0"`，真实环境需填待整理目录 cid）；上游来源变更提示接入 `serve` 定时同步 + API + `/sources` 展示（`upstream.*` 配置，默认每日同步 PanHub 插件目录与 Prowlarr/Indexers）
+- **已完成（2026-12-29，BR-4 元数据刮削落地）**：`internal/metadata` 从「本地桩」补成真实实现——真实 TMDB 刮削器（v3 api_key / v4 Bearer，按 tmdb_id 取详情 + 下载海报/背景图字节，连续失败达阈值判 `ErrNetwork`）、统一出网 client（`proxy.url` 显式代理，非法代理不静默直连）、队列 worker（串行 + `internal/ratelimit` 单并发抖动 + 失败退避，出网不可达整队挂起并只告警一次、恢复后自动续跑）、缺失标记与清除、字段级锁定、命中率统计（BR-A4）、`.strm` 同目录落地（剧集分集 nfo 落 `Season NN/`）；BR-3 整理完成新增 `OnOrganized` 钩子 → 自动入队刮削，并回填 `media_item.strm_rel_path`；新增 `/api/v1/metadata/*` 与 `/metadata` SSR 页面（概览/条目/缺失/锁定/重刮/统计）；新增 `metadata` 配置段。`pandanexus verify` 93 项全 PASS（BR-4 相关 13 项）。详见 [tech/br-04-metadata-scraping.md](tech/br-04-metadata-scraping.md)「实现落地」
 - **进盒子后**：V-1 / V-2 / M-6 / M-7 / M-8 连内网实测并回填 BR-5（尤其 M-6 定续期分支、M-7 核神医助手职责）
 - 其后：U-1（TMDB Key）、U-2（内网采集）、U-6（分类规则口径）
 

@@ -7,6 +7,7 @@
 | 相关议题 | T-3.4 TMDB 接入、T-1.3 代理网络形态、T-2.5 限速 |
 | 总架构 | [architecture.md](architecture.md)（§4 `media_item` 主干实体） |
 | 前置验证 | 无（依赖代理出网可用；需注册 TMDB API Key） |
+| 实现状态 | 代码已落地（2026-12-29），线上实测待 TMDB Key 与代理 |
 | 阻塞于 | — |
 
 ## 业务约束（不可违反）
@@ -103,10 +104,57 @@
 | 锁定粒度 | 整条锁定 / 字段级 | **字段级** | 用户决定，可解释性强 |
 | 出网不可达 | 重试到死 / 挂起 | **立即挂起队列 + 告警一次，恢复自动续跑** | 用户决定；不写空元数据 |
 
+## 实现落地（2026-12-29）
+
+### 代码位置
+
+| 内容 | 位置 |
+|---|---|
+| 真实 TMDB 刮削器（详情 + 图片字节 + 错误分类） | `internal/metadata/tmdb.go` |
+| 抓取接口与语言回退 | `internal/metadata/scraper.go` |
+| 落地（原子写 + 幂等 + 季目录分集 nfo） | `internal/metadata/writer.go` |
+| 刮削服务（队列 worker、挂起/恢复、缺失标记、字段锁定、统计） | `internal/metadata/service.go` |
+| 统一出网 client（代理构造，非法代理直接报错不静默直连） | `internal/httpclient/client.go` |
+| DB 查询与统计 | `internal/store/p3_metadata.go` |
+| 接线 / REST API / SSR 页面 | `internal/server/metadata.go`、`metadata_api.go`、`metadata_web.go` |
+| 整理完成事件钩子（自动刮削触发） | `internal/organize/service.go`（`Config.OnOrganized`） |
+| 配置 | `internal/config/config.go`（`metadata` 段）、`deploy/config.example.yaml` |
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/metadata/overview` | 概览：已刮削/已整理、命中率（BR-A4）、缺失数、队列长度、平均耗时 |
+| GET | `/api/v1/metadata/items` | 条目列表（+ 最近刮削状态 + 锁定字段） |
+| GET | `/api/v1/metadata/tasks` | 最近刮削任务 |
+| GET | `/api/v1/metadata/missing` | 缺失元数据清单（BR-4.4） |
+| GET | `/api/v1/metadata/locks` | 条目锁定字段明细（字段/人工值/原始值） |
+| PUT | `/api/v1/metadata/locks` | 写入字段级锁定（BR-4.5），可选 `rescrape` 立即重刮 |
+| DELETE | `/api/v1/metadata/locks` | 解除锁定 |
+| POST | `/api/v1/metadata/scrape` | 立即刮削一个条目（同步返回落地结果） |
+| POST | `/api/v1/metadata/scrape-all` | 全部可刮削条目入队（异步串行） |
+| GET | `/metadata` | SSR 页面：概览 / 条目 / 缺失 / 任务 / 人工修正表单 |
+
+### 与原方案的差异（落地时的决定）
+
+1. **剧集分集 nfo 落在 `Season NN/` 目录**（与 `.strm` 同目录），`tvshow.nfo`/海报落在剧集根目录。原方案只列了文件名，未定层级；按 Emby 惯例与 `.strm` 同构落地。
+2. **状态推进只允许「已整理 → 已刮削」**：状态机逐级单向推进，刮削不越级把「待识别」直接顶成「已刮削」。
+3. **落盘成功后清除该条目的 `metadata_missing`**：缺失标记只反映当前事实，避免陈旧的缺失记录长期挂着。
+4. **限速按 BR-R1 更保守执行**：复用 `internal/ratelimit` 的单并发 + 间隔抖动 + 失败退避（方案写的是 2 并发，实测前取单并发）。
+5. **代理是显式前提**：`proxy.url` 为空即直连（仅本地开发可用）；代理地址非法则刮削服务不启动，不静默降级直连。
+6. **`scrape_stat.endpoint` 记真实端点**（如 `movie/157336`、`tv/1399/season/1/episode/3`），修正了原先把 `"tmdb"` 落进 endpoint 字段的问题。
+7. **挂起期间的队列在内存**：进程重启后队列不恢复（待刮条目可由「全部重刮」重新入队），DB 里只留任务与缺失记录。
+
+### 实测状态
+
+- 离线验收：`pandanexus verify` 93 项全 PASS（BR-4 相关 13 项，含真实 TMDB 客户端对假 TMDB 服务抓取落盘、连续失败判 `ErrNetwork` 并挂起、缺失标记、命中率统计）。
+- 线上实测：**待 TMDB API Key 与代理地址确认后进行**（xibei16g 已部署本页所述能力，Key 未配置时服务不启动、页面与接口可用）。
+
 ## 未决问题
 
 - [ ] TMDB API Key 实际值（用户注册后提供）
-- [ ] 刮削并发与间隔数值（实测后调）
+- [ ] 线上代理地址与凭据（xibei16g 出网 TMDB 需要代理）
+- [ ] 刮削并发与间隔数值（实测后调；当前单并发 + 800ms±50%）
 - [ ] 可选落地项（logo / 演员头像 / 剧照）是否开启
 
 ## 风险
