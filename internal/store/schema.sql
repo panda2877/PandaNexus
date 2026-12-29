@@ -460,3 +460,10 @@ CREATE TABLE IF NOT EXISTS retention_policy (
     max_bytes    INTEGER NOT NULL DEFAULT 209715200,
     updated_at   TEXT    NOT NULL
 );
+
+-- ===== 115 目录纳管（LitePan/OpenList 模式）：运行时键值设置 =====
+CREATE TABLE IF NOT EXISTS app_setting (
+    key        TEXT PRIMARY KEY,
+    value      TEXT    NOT NULL DEFAULT '',
+    updated_at TEXT    NOT NULL DEFAULT ''
+);

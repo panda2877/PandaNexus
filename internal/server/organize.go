@@ -4,14 +4,12 @@ package server
 import (
 	"context"
 	"errors"
-	"log"
 	"os"
 	"strings"
 	"time"
 
 	"pandanexus/internal/config"
 	"pandanexus/internal/organize"
-	"pandanexus/internal/transfer"
 )
 
 // prepareOrganize 构造整理服务（路由注册前调用，紧跟 prepareWeb 之后）。
@@ -30,43 +28,16 @@ func (s *Server) prepareOrganize() {
 		FallbackLang: s.cfg.TMDB.FallbackLang,
 	})
 	// 115 风控冷却检查（与 BR-2 共享 account_cooldown 持久化阶梯 60s/5m/15m/30m）。
-	inCooldown := func(ctx context.Context) bool {
-		if s.st == nil {
-			return false
-		}
-		_, until, err := s.st.GetAccountCooldown(ctx, "p115")
-		return err == nil && !until.IsZero() && time.Now().Before(until)
-	}
+	inCooldown := s.p115InCooldown
 	// 命中 115 风控特征：升级账号冷却档位，并标记凭据 rate_limited。
-	onRateLimit := func(ctx context.Context, rlErr error) {
-		if s.st != nil {
-			lvl, _, _ := s.st.GetAccountCooldown(ctx, "p115")
-			next := lvl + 1
-			if next > len(transfer.RateLimitCooldown) {
-				next = len(transfer.RateLimitCooldown)
-			}
-			until := time.Now().Add(transfer.CooldownFor(next))
-			_ = s.st.SetAccountCooldown(ctx, "p115", next, until)
-			if s.cred != nil {
-				_ = s.cred.SetStatus(ctx, "p115", "rate_limited")
-			}
-			log.Printf("organize: 115 触发风控（%v），升级冷却第 %d 档至 %s", rlErr, next, until.Format(time.RFC3339))
-		}
-	}
-	readGap := time.Duration(s.cfg.Transfer.MinReadGapMS) * time.Millisecond
-	if readGap <= 0 {
-		readGap = time.Second
-	}
-	writeGap := time.Duration(s.cfg.Transfer.MinWriteGapMS) * time.Millisecond
-	if writeGap <= 0 {
-		writeGap = 3 * time.Second
-	}
+	onRateLimit := s.p115OnRateLimit
 	oc := s.cfg.Organize
-	inboxDir := strings.TrimSpace(oc.InboxDir)
-	if inboxDir == "" {
-		inboxDir = "待整理"
-	}
-	inboxCID := strings.TrimSpace(s.cfg.Netdisk.P115OrganizeCID)
+	inboxDir := s.p115InboxDirName()
+	// 待整理目录 cid：app_setting（/netdisk 页面选择）优先，config 兜底。
+	ckCtx, ckCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	inboxCID := s.p115InboxCID(ckCtx)
+	libraryCID := s.p115LibraryCID(ckCtx)
+	ckCancel()
 
 	// 真实环境走 115 同盘 move；cookie 缺省从凭据库读取，未绑定则报错（不能落到 LocalMover 写本地盘）。
 	mover := organize.NewP115Mover(organize.P115MoverConfig{
@@ -80,10 +51,10 @@ func (s *Server) prepareOrganize() {
 			}
 			return ck, nil
 		},
-		MinReadGap:  readGap,
-		MinWriteGap: writeGap,
+		Pacer:       s.p115Pacer(), // 与 /netdisk 目录浏览 API 共用同一节流器
 		InboxDir:    inboxDir,
 		InboxCID:    inboxCID,
+		LibraryCID:  libraryCID,
 		Blocked:     inCooldown,
 		OnRateLimit: onRateLimit,
 	})

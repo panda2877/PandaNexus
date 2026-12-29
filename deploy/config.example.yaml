@@ -74,7 +74,7 @@ metadata:                     # BR-4 元数据刮削（nfo + 图片落 media.roo
 netdisk:
   p115_cookie: ""
   quark_cookie: ""
-  p115_organize_cid: "0"      # 115「待整理目录」cid（目录 ID）：云离线 wp_path_id 与 BR-3 待整理目录的单一事实源；"0" = 115 默认离线目录，真实环境需填待整理目录的 cid
+  p115_organize_cid: "0"      # 兑底，建议在 /netdisk 页面选择目录后存入 app_setting（云离线 wp_path_id 与 BR-3 待整理目录）；"0" = 115 默认离线目录
 
 organize:
   # 115 请求沿用 transfer.min_read_gap_ms / transfer.min_write_gap_ms 节流（读 1s / 写 3s + 抖动），

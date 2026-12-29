@@ -126,3 +126,20 @@
 - 分类规则细节遗漏形成长期隐性缺陷（靠可配置 + 对比视图）
 - 移动/重命名需可重试、可回滚（move 语义，失败可恢复原位）
 - 文件名解析失败率高会导致大量进未识别（靠人工匹配入口兜住）
+
+## 目录选择（LitePan/OpenList 模式，2026-12-28）
+
+> 待整理 / 已整理目录的来源从「手填 config」升级为「/netdisk 页面界面选目录」，对齐 LitePan/OpenList 的凭据纳管 + 界面选目录模式。云下载目录见 [br-01](br-01-resource-discovery.md)。
+
+- **三个目录槽位**（`/netdisk` 页「115 目录选择」区块，SSR + 渐进 JS，无前端框架）：
+  1. **云下载目录**：BR-1 云离线提交 `wp_path_id`（键 `netdisk.p115.dir.download`）
+  2. **待整理目录**：BR-3 扫描入口 `organize.inbox_dir` + 目录 cid（键 `netdisk.p115.dir.inbox`）
+  3. **已整理目录**：BR-3 移动产出的媒体库根（键 `netdisk.p115.dir.library`，新增语义；config 不加字段）
+- **持久化**：`app_setting` 表，值为 JSON `{"cid":"…","path":"…"}`；读写 helper 在 `internal/server/p115_dirs_settings.go`
+- **兜底顺序**：`app_setting` > config 兜底（`netdisk.p115_organize_cid` / `organize.inbox_dir`，后者保留为目录名语义）；已整理目录取不到则回退「从 115 根解析 targetDir」（行为与旧版一致）
+- **目录浏览 API**：`GET /api/v1/netdisk/p115/dirs?parent_cid=<cid>` → `{state, cid, items:[{cid,name,has_children}]}`；复用 `internal/netdisk` 的 `ListDir`，只返回目录条目、按 name 升序；`has_children` 懒加载恒为 true（空目录点进去自然收敛，真实口径待真机校准）；无凭据 / 冷却 / 风控均 HTTP 200 + `state:false`
+- **选定目录持久化 API**：`POST /netdisk/p115/dir`（form：`slot=download|inbox|library` + `cid` + `path`）→ 存 `app_setting` → 303 回 `/netdisk?msg=…`
+- **节流共享（关键）**：读节流从 `p115_mover.go` 抽为 `internal/organize/p115_pace.go` 的 `Pacer`（读/写最小间隔 + 抖动，语义与原来完全一致）；`P115Mover` 与目录浏览 API **共用同一实例**（server 侧 `internal/server/p115_throttle.go` 的 `p115Pacer()`），否则两个入口各自节流会击穿
+- **冷却接线**：`internal/server/p115_throttle.go` 的 `p115InCooldown` / `p115OnRateLimit`（升级 `account_cooldown` 档位 + 凭据标 `rate_limited`），`organize.go` 构造 mover 与目录浏览 API 共用
+- **已整理目录接线**：`P115MoverConfig` 新增 `LibraryCID` / `LibraryDir`——非空且 ≠ "0" 时 `Move` 的 targetDir 相对媒体库根逐级 ensureDir（先解析库根）；未配置时行为不变。server 构造 mover 时读 `app_setting: netdisk.p115.dir.library`，`InboxCID` 同样改为 app_setting 优先、config 兜底
+- **实现位置**：API/页面 `internal/server/netdisk_dirs.go`；mover `internal/organize/p115_mover.go`（`libraryRootCID` / `ensureDirFrom`）；测试 `internal/organize/p115_mover_library_test.go`、`internal/organize/p115_pace_test.go`、`internal/server/netdisk_dirs_test.go`

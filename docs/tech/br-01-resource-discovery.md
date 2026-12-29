@@ -194,3 +194,17 @@
 ### 仍需真实环境验证
 
 - 115 待整理目录 cid：需在真实环境创建待整理目录后，将其 cid 填入 `netdisk.p115_organize_cid`（未填时仍走 115 默认离线目录 `0`）；带自定义 cid 的 `wp_path_id` 提交尚未在真实 115 账号实测。
+
+### 目录选择（LitePan/OpenList 模式，2026-12-28）
+
+> 云下载目录（云离线提交的 `wp_path_id`）来源从「手填 config」升级为「/netdisk 页面界面选目录」，对齐 LitePan/OpenList 的凭据纳管 + 界面选目录模式。
+
+- **三个目录槽位**（均可在 `/netdisk` 页「115 目录选择」区块选择）：
+  1. **云下载目录**：BR-1 云离线提交 `wp_path_id`（本节）
+  2. **待整理目录**：BR-3 扫描入口（见 [br-03](br-03-organize-classify.md)）
+  3. **已整理目录**：BR-3 移动产出的媒体库根（见 [br-03](br-03-organize-classify.md)）
+- **持久化**：`app_setting` 表（`internal/store/ext.go` 的 `GetSetting`/`SetSetting`），键 `netdisk.p115.dir.download` / `netdisk.p115.dir.inbox` / `netdisk.p115.dir.library`，值为 JSON `{"cid":"…","path":"…"}`
+- **兜底顺序**：`app_setting` 优先 → config `netdisk.p115_organize_cid` 兜底 → 默认 `"0"`（115 默认离线目录）。config.yaml 不新增键。
+- **API**：`GET /api/v1/netdisk/p115/dirs?parent_cid=<cid>`（只读目录浏览，懒加载子目录；无凭据/冷却/风控均 HTTP 200 + `state:false` + `error`），实现 `internal/server/netdisk_dirs.go`
+- **节流与冷却**：与 BR-3 整理共享同一 `organize.Pacer` 实例（读/写间隔 + 抖动）与 `account_cooldown` 阶梯（见 `internal/server/p115_throttle.go`）
+- **BR-1 链路改动**：仅目录值来源——`internal/server/web.go` `prepareWeb` 构造 `transfer.Config` 时先查 `app_setting`（`netdisk.p115.dir.download`），取不到用 config 兜底；`internal/transfer/offline.go` 与 `internal/netdisk/p115_offline.go` 本身不动。

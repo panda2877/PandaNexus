@@ -1436,3 +1436,20 @@ func stringsJoin(parts []string, sep string) string {
 	}
 	return out
 }
+
+// ---------- app_setting（运行时键值设置，115 目录纳管等） ----------
+
+// GetSetting 读取一条键值设置；不存在返回 sql.ErrNoRows。
+func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM app_setting WHERE key = ?`, key).Scan(&v)
+	return v, err
+}
+
+// SetSetting 写入（upsert）一条键值设置。
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO app_setting (key, value, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, value, nowRFC())
+	return err
+}

@@ -153,8 +153,9 @@ type Netdisk struct {
 	P115Cookie  string `yaml:"p115_cookie" json:"p115_cookie"`
 	QuarkCookie string `yaml:"quark_cookie" json:"quark_cookie"`
 	// P115OrganizeCID 是 115「待整理目录」的 cid（115 目录 ID，即云离线提交表单的 wp_path_id）。
-	// 单一事实源：BR-1 云离线提交的目标目录、BR-3 的待整理目录均以此为准。
-	// 默认 "0"（115 默认离线目录）；真实环境需填 115 网页版待整理目录 URL 里的 cid 值。
+	// 兜底/默认值：正常运行时在 /netdisk 页面选择目录后存入 app_setting
+	// （键 netdisk.p115.dir.download / netdisk.p115.dir.inbox，优先级 app_setting > 本值）。
+	// 默认 "0"（115 默认离线目录）。
 	P115OrganizeCID string `yaml:"p115_organize_cid" json:"p115_organize_cid"`
 }
 

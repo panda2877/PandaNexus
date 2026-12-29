@@ -96,3 +96,24 @@ VALUES ('旧关键字', '旧关键字', '2024-01-01T00:00:00Z', 10, 1, 1, '');
 		t.Fatalf("旧库升级后插入失败: %v", err)
 	}
 }
+
+func TestSettingGetSet(t *testing.T) {
+	st, ctx := newTestStore(t)
+	if _, err := st.GetSetting(ctx, "netdisk.p115.dir.inbox"); err == nil {
+		t.Fatal("missing key should error")
+	}
+	if err := st.SetSetting(ctx, "netdisk.p115.dir.inbox", `{"cid":"201","path":"/媒体库"}`); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	v, err := st.GetSetting(ctx, "netdisk.p115.dir.inbox")
+	if err != nil || v != `{"cid":"201","path":"/媒体库"}` {
+		t.Fatalf("get = %q err=%v", v, err)
+	}
+	// upsert 覆盖
+	if err := st.SetSetting(ctx, "netdisk.p115.dir.inbox", `{"cid":"999","path":"/新"}`); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if v, _ := st.GetSetting(ctx, "netdisk.p115.dir.inbox"); v != `{"cid":"999","path":"/新"}` {
+		t.Fatalf("after upsert = %q", v)
+	}
+}

@@ -718,6 +718,11 @@ func (s *Server) prepareWeb() {
 		}
 		quark := transfer.NewQuarkAdapter(s.cred, s.cfg.Transfer.QuarkTempDir)
 		tcfg := transfer.FromConfig(s.cfg.Transfer, s.cfg.Netdisk)
+		// BR-1 云下载目录：app_setting（/netdisk 页面选择的 netdisk.p115.dir.download）优先，config 兜底。
+		if ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second); cancel != nil {
+			tcfg.P115OrganizeCID = s.p115DownloadCID(ctx)
+			cancel()
+		}
 		// BR-3 主触发：转存完成事件 → 整理扫描（prepareWeb 时 s.organize 可能尚未构造，调用时再取）。
 		tcfg.OnCompleted = func(ctx context.Context, t store.TransferTask) {
 			if o := s.Organize(); o != nil {

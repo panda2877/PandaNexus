@@ -57,6 +57,10 @@ type Server struct {
 	sourceMu      sync.Mutex
 	sourceChecked map[string]time.Time
 
+	// 115 目录浏览共享节流器（与 organize mover 共用同一实例，见 p115_throttle.go）。
+	p115PacerMu   sync.Mutex
+	p115PacerInst *organize.Pacer
+
 	// BR-1 §8 上游来源变更提示同步状态（内存态，展示用）。
 	upstreamMu       sync.Mutex
 	upstreamLastSync time.Time
@@ -135,6 +139,9 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("GET /netdisk/p115/qr/status", s.withAuth(s.handleP115QRStatus))
 	s.mux.HandleFunc("POST /netdisk/p115/unbind", s.withAuth(s.handleP115Unbind))
 	s.mux.HandleFunc("POST /netdisk/p115/check", s.withAuth(s.handleP115Check))
+	// 115 目录纳管（LitePan/OpenList 模式）：目录浏览 API（只读）+ /netdisk 页目录选择。
+	s.mux.HandleFunc("GET /api/v1/netdisk/p115/dirs", s.withAuth(s.handleAPIOp115Dirs))
+	s.mux.HandleFunc("POST /netdisk/p115/dir", s.withAuth(s.handleP115DirPick))
 	// 夸克绑定（BR-2 §2：夸克只做中转）。
 	s.mux.HandleFunc("POST /netdisk/quark/cookie", s.withAuth(s.handleQuarkCookieBind))
 	s.mux.HandleFunc("POST /netdisk/quark/unbind", s.withAuth(s.handleQuarkUnbind))

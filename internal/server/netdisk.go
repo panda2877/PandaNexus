@@ -30,6 +30,19 @@ type netdiskView struct {
 	QuarkBound  bool
 	QuarkStatus string
 	Err         string
+	// 115 目录纳管（LitePan/OpenList 模式）：三个槽位当前选定值与 config 兜底展示。
+	Msg      string
+	DirSlots []p115DirSlotView
+}
+
+// p115DirSlotView 是 /netdisk 页一个目录槽位的展示状态。
+type p115DirSlotView struct {
+	Slot     string // download|inbox|library
+	Label    string
+	Set      bool // app_setting 已选定
+	CID      string
+	Path     string
+	Fallback string // 未选定时的兜底说明（config 值或行为说明）
 }
 
 func (s *Server) handleNetdiskPage(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +50,7 @@ func (s *Server) handleNetdiskPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) netdiskView(r *http.Request) netdiskView {
-	v := netdiskView{P115Status: "unbound"}
+	v := netdiskView{P115Status: "unbound", Msg: strings.TrimSpace(r.URL.Query().Get("msg"))}
 	if s.cred == nil {
 		v.Err = "凭据存储不可用"
 		return v
@@ -60,7 +73,25 @@ func (s *Server) netdiskView(r *http.Request) netdiskView {
 			v.QuarkStatus = c.Status
 		}
 	}
+	// 目录纳管：读 app_setting 三个槽位 + config 兜底展示。
+	v.DirSlots = s.p115DirSlotViews(r.Context())
 	return v
+}
+
+// p115DirSlotViews 组装三个槽位的展示状态（app_setting 已选值 / config 兜底说明）。
+func (s *Server) p115DirSlotViews(ctx context.Context) []p115DirSlotView {
+	cfgCID := strings.TrimSpace(s.cfg.Netdisk.P115OrganizeCID)
+	slots := []p115DirSlotView{
+		{Slot: p115SlotDownload, Label: "云下载目录", Fallback: "未选择 · config 兜底 cid " + cfgCID},
+		{Slot: p115SlotInbox, Label: "待整理目录", Fallback: "未选择 · config 兜底 cid " + cfgCID},
+		{Slot: p115SlotLibrary, Label: "已整理目录", Fallback: "未选择 · 整理产出将落在 115 根目录下"},
+	}
+	for i := range slots {
+		if cid, path, ok := s.p115DirSetting(ctx, slots[i].Slot); ok {
+			slots[i].Set, slots[i].CID, slots[i].Path = true, cid, path
+		}
+	}
+	return slots
 }
 
 // userIDOf 从 UID 值（形如 12345678_A1_xxxxxxxx）里取出用户号。
@@ -269,6 +300,38 @@ func init() {
 </div>
 
 <div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">115 目录选择</h3>
+  {{if .Msg}}<p class="sub">{{.Msg}}</p>{{end}}
+  {{if not .P115Bound}}
+    <p class="warn">未绑定 115 凭据：请先扫码绑定上方「115 网盘」。未绑定时目录选择不可用，本地开发可继续使用 config 兜底值。</p>
+  {{end}}
+  <p class="sub">在 115 目录树里点选目录后保存；选定值优先于 config.yaml（config 仅作兜底）。改动会影响：云离线提交目标（云下载）、整理扫描入口（待整理）、整理产出根（已整理）。</p>
+  <table style="margin-top:8px">
+    <thead><tr><th>槽位</th><th>当前选定</th><th></th></tr></thead>
+    <tbody>
+      {{range .DirSlots}}
+      <tr>
+        <td>{{.Label}}</td>
+        <td>{{if .Set}}<span class="ok">{{.Path}}</span>（cid {{.CID}}）{{else}}<span class="warn">{{.Fallback}}</span>{{end}}</td>
+        <td><button onclick="openDirPicker('{{.Slot}}')">选择</button></td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  <div id="dir-picker" style="display:none;margin-top:12px;border:1px solid var(--border,#333);border-radius:8px;padding:10px">
+    <div>
+      <span id="dir-crumbs" class="sub"></span>
+      <button onclick="closeDirPicker()">关闭</button>
+    </div>
+    <div id="dir-list" style="margin-top:8px;max-height:260px;overflow:auto"></div>
+    <div style="margin-top:8px">
+      <button onclick="pickCurrent()">选这个目录</button>
+      <span id="dir-picker-msg" class="sub"></span>
+    </div>
+  </div>
+</div>
+
+<div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">夸克网盘</h3>
   {{if .QuarkBound}}
     <p>状态：{{if eq .QuarkStatus "ok"}}<span class="ok">已绑定</span>{{else if eq .QuarkStatus "auth_invalid"}}<span class="bad">凭据已失效，请重新绑定 Cookie</span>{{else if eq .QuarkStatus "rate_limited"}}<span class="warn">被风控限流</span>{{else}}<span class="warn">{{.QuarkStatus}}</span>{{end}}</p>
@@ -285,6 +348,81 @@ func init() {
 <script>
 let pollTimer = null;
 let currentUID = null;
+
+// ---- 115 目录选择器（懒加载目录树，fetch 只读 API）----
+let dirSlot = null;          // 当前选择的槽位 download|inbox|library
+let dirStack = [];           // 面包屑栈 [{cid,name}]
+
+async function openDirPicker(slot) {
+  dirSlot = slot;
+  dirStack = [{cid:'0', name:'根目录'}];
+  document.getElementById('dir-picker').style.display = 'block';
+  document.getElementById('dir-picker-msg').textContent = '';
+  await loadDirLevel('0');
+}
+
+function closeDirPicker() {
+  document.getElementById('dir-picker').style.display = 'none';
+  dirSlot = null;
+}
+
+async function loadDirLevel(cid) {
+  const list = document.getElementById('dir-list');
+  const msg = document.getElementById('dir-picker-msg');
+  msg.textContent = '加载中…';
+  list.innerHTML = '';
+  renderCrumbs();
+  try {
+    const r = await fetch('/api/v1/netdisk/p115/dirs?parent_cid=' + encodeURIComponent(cid));
+    const j = await r.json();
+    if (!j.state) { msg.textContent = '加载失败: ' + (j.error || '未知错误'); return; }
+    msg.textContent = '';
+    if (!j.items || j.items.length === 0) {
+      list.innerHTML = '<p class="sub">（空目录）</p>';
+      return;
+    }
+    for (const it of j.items) {
+      const row = document.createElement('div');
+      const a = document.createElement('a');
+      a.href = '#';
+      a.textContent = '📁 ' + it.name;
+      a.onclick = () => { dirStack.push({cid: it.cid, name: it.name}); loadDirLevel(it.cid); return false; };
+      row.appendChild(a);
+      list.appendChild(row);
+    }
+  } catch (e) { msg.textContent = '请求失败: ' + e; }
+}
+
+function renderCrumbs() {
+  const el = document.getElementById('dir-crumbs');
+  el.innerHTML = '';
+  dirStack.forEach((c, i) => {
+    if (i > 0) el.appendChild(document.createTextNode(' / '));
+    const a = document.createElement('a');
+    a.href = '#';
+    a.textContent = c.name;
+    a.onclick = () => { dirStack = dirStack.slice(0, i + 1); loadDirLevel(c.cid); return false; };
+    el.appendChild(a);
+  });
+}
+
+function pickCurrent() {
+  if (!dirSlot || dirStack.length === 0) return;
+  const cur = dirStack[dirStack.length - 1];
+  // path 去掉「根目录」前缀（根目录无意义，直接用「/」+ 层级名）
+  const names = dirStack.map(c => c.name).slice(1);
+  const path = '/' + names.join('/');
+  const f = document.createElement('form');
+  f.method = 'post';
+  f.action = '/netdisk/p115/dir';
+  for (const [k, v] of [['slot', dirSlot], ['cid', cur.cid], ['path', path]]) {
+    const i = document.createElement('input');
+    i.type = 'hidden'; i.name = k; i.value = v;
+    f.appendChild(i);
+  }
+  document.body.appendChild(f);
+  f.submit();
+}
 
 async function startQR() {
   clearInterval(pollTimer);

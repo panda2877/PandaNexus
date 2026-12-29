@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -51,8 +49,11 @@ type P115MoverConfig struct {
 	Sleep       func(ctx context.Context, d time.Duration) error // 默认 ctx-aware sleep（测试注入）
 	InboxDir    string                                           // 待整理目录名（相对 115 根），默认 "待整理"
 	InboxCID    string                                           // 待整理目录 cid（非空且 != "0" 时直接按 cid 解析）
+	LibraryDir  string                                           // 媒体库根目录名（相对 115 根）；空 = 从 115 根解析 targetDir（行为不变）
+	LibraryCID  string                                           // 媒体库根目录 cid（非空且 != "0" 时优先于 LibraryDir；targetDir 相对库根解析）
 	Blocked     func(ctx context.Context) bool                   // 账号冷却中 → 不发请求，直接返回 ErrP115Cooling
 	OnRateLimit func(ctx context.Context, err error)             // 命中风控特征时回调（由上层写 account_cooldown）
+	Pacer       *Pacer                                           // 可选共享节流器（server 侧与目录浏览 API 共用同一实例）；nil 则按 MinReadGap/MinWriteGap/Jitter 新建
 }
 
 // P115Mover 通过 115 webapi 实现 organize.Mover（同盘移动 + 逐级建目录）。
@@ -62,19 +63,14 @@ type P115Mover struct {
 	baseURL string
 	client  *http.Client
 
-	minReadGap  time.Duration
-	minWriteGap time.Duration
-	jitter      float64
-	now         func() time.Time
-	sleep       func(ctx context.Context, d time.Duration) error
 	inboxDir    string
 	inboxCID    string
+	libraryDir  string
+	libraryCID  string
 	blocked     func(ctx context.Context) bool
 	onRateLimit func(ctx context.Context, err error)
 
-	throttleMu sync.Mutex
-	lastRead   time.Time
-	lastWrite  time.Time
+	pacer *Pacer
 }
 
 const (
@@ -98,29 +94,6 @@ func NewP115Mover(cfg P115MoverConfig) *P115Mover {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	minRead := cfg.MinReadGap
-	if minRead <= 0 {
-		minRead = time.Second
-	}
-	minWrite := cfg.MinWriteGap
-	if minWrite <= 0 {
-		minWrite = 3 * time.Second
-	}
-	jitter := cfg.Jitter
-	if jitter <= 0 {
-		jitter = 0.5
-	}
-	if jitter > 0.5 {
-		jitter = 0.5
-	}
-	now := cfg.Now
-	if now == nil {
-		now = time.Now
-	}
-	sleep := cfg.Sleep
-	if sleep == nil {
-		sleep = sleepWithContext
-	}
 	inboxDir := strings.TrimSpace(cfg.InboxDir)
 	if inboxDir == "" {
 		inboxDir = "待整理"
@@ -128,20 +101,22 @@ func NewP115Mover(cfg P115MoverConfig) *P115Mover {
 	if clean, err := cleanP115Path(inboxDir); err == nil {
 		inboxDir = clean
 	}
+	pacer := cfg.Pacer
+	if pacer == nil {
+		pacer = NewPacer(PacerConfig{MinReadGap: cfg.MinReadGap, MinWriteGap: cfg.MinWriteGap, Jitter: cfg.Jitter, Now: cfg.Now, Sleep: cfg.Sleep})
+	}
 	return &P115Mover{
 		cookie:      strings.TrimSpace(cfg.Cookie),
 		cookies:     cfg.Cookies,
 		baseURL:     base,
 		client:      client,
-		minReadGap:  minRead,
-		minWriteGap: minWrite,
-		jitter:      jitter,
-		now:         now,
-		sleep:       sleep,
 		inboxDir:    inboxDir,
 		inboxCID:    strings.TrimSpace(cfg.InboxCID),
+		libraryDir:  strings.TrimSpace(cfg.LibraryDir),
+		libraryCID:  strings.TrimSpace(cfg.LibraryCID),
 		blocked:     cfg.Blocked,
 		onRateLimit: cfg.OnRateLimit,
+		pacer:       pacer,
 	}
 }
 
@@ -160,35 +135,9 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 }
 
 // wait 在发请求前按读/写类别等待最小间隔 + 抖动（首请求不等待）。
-// 持锁串行化同一 mover 的所有请求，避免并发写触发风控。
+// 节流逻辑在 Pacer（见 p115_pace.go）：P115Mover 与 /netdisk 目录浏览 API 共用同一实例。
 func (m *P115Mover) wait(ctx context.Context, write bool) error {
-	gap := m.minReadGap
-	if write {
-		gap = m.minWriteGap
-	}
-	if gap <= 0 {
-		return nil
-	}
-	m.throttleMu.Lock()
-	defer m.throttleMu.Unlock()
-	last := &m.lastRead
-	if write {
-		last = &m.lastWrite
-	}
-	if !last.IsZero() {
-		want := time.Duration(float64(gap) * (1 + m.jitter*rand.Float64()))
-		wait := want - m.now().Sub(*last)
-		if wait > 0 {
-			if err := m.sleep(ctx, wait); err != nil {
-				return err
-			}
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	*last = m.now()
-	return nil
+	return m.pacer.Wait(ctx, write)
 }
 
 func (m *P115Mover) checkBlocked(ctx context.Context) error {
@@ -264,14 +213,19 @@ func (m *P115Mover) Move(ctx context.Context, src, dst string) (bool, error) {
 		return false, err
 	}
 
-	// 1) 逐级解析/创建目标父目录
+	// 1) 解析媒体库根（配置了 LibraryCID/LibraryDir 时，targetDir 相对库根解析；否则从 115 根）
+	rootCID, err := m.libraryRootCID(ctx, cookie)
+	if err != nil {
+		return false, err
+	}
+	// 2) 逐级解析/创建目标父目录
 	dstDir, dstName := splitP115Path(dstClean)
-	dstParentCID, err := m.ensureDir(ctx, cookie, dstDir)
+	dstParentCID, err := m.ensureDirFrom(ctx, cookie, rootCID, dstDir)
 	if err != nil {
 		return false, err
 	}
 
-	// 2) 幂等：目标目录里已存在同名条目 → skipped
+	// 3) 幂等：目标目录里已存在同名条目 → skipped
 	dstEntries, err := m.listDir(ctx, cookie, dstParentCID)
 	if err != nil {
 		return false, err
@@ -282,7 +236,7 @@ func (m *P115Mover) Move(ctx context.Context, src, dst string) (bool, error) {
 		}
 	}
 
-	// 3) 解析源路径（待整理目录已配置 cid 时直接按 cid，避免从根逐级 findDir）
+	// 4) 解析源路径（待整理目录已配置 cid 时直接按 cid，避免从根逐级 findDir）
 	srcDir, srcName := splitP115Path(srcClean)
 	var srcParentCID string
 	var found bool
@@ -312,7 +266,7 @@ func (m *P115Mover) Move(ctx context.Context, src, dst string) (bool, error) {
 		return false, fmt.Errorf("p115: 源路径不存在: %s", srcClean)
 	}
 
-	// 4) 组装 move 表单
+	// 5) 组装 move 表单
 	form := url.Values{}
 	form.Set("pid", dstParentCID)
 	if mainEntry.IsDir {
@@ -326,7 +280,7 @@ func (m *P115Mover) Move(ctx context.Context, src, dst string) (bool, error) {
 		}
 	}
 
-	// 5) 发 move 请求
+	// 6) 发 move 请求
 	if err := m.move(ctx, cookie, form); err != nil {
 		return false, err
 	}
@@ -369,9 +323,35 @@ func splitP115Path(p string) (dir, name string) {
 	return dir, name
 }
 
-// ensureDir 逐级解析 dst 父目录，不存在则创建；返回最终 cid（根为 "0"）。
+// ensureDir 逐级解析 dst 父目录（从 115 根开始），不存在则创建；返回最终 cid（根为 "0"）。
 func (m *P115Mover) ensureDir(ctx context.Context, cookie, dir string) (string, error) {
-	cid := "0"
+	return m.ensureDirFrom(ctx, cookie, "0", dir)
+}
+
+// libraryRootCID 解析媒体库根 cid：LibraryCID 直接生效；否则按 LibraryDir 从根只读解析（不存在报错）；都未配置则返回 "0"。
+func (m *P115Mover) libraryRootCID(ctx context.Context, cookie string) (string, error) {
+	if m.libraryCID != "" && m.libraryCID != "0" {
+		return m.libraryCID, nil
+	}
+	if m.libraryDir != "" {
+		cid, found, err := m.findDir(ctx, cookie, m.libraryDir)
+		if err != nil {
+			return "", err
+		}
+		if !found {
+			return "", fmt.Errorf("p115: 媒体库根目录不存在: %s", m.libraryDir)
+		}
+		return cid, nil
+	}
+	return "0", nil
+}
+
+// ensureDirFrom 从 startCID 开始逐级解析 dir，不存在则创建；返回最终 cid（startCID 为空视为 "0"）。
+func (m *P115Mover) ensureDirFrom(ctx context.Context, cookie, startCID, dir string) (string, error) {
+	cid := startCID
+	if cid == "" {
+		cid = "0"
+	}
 	if dir == "" || dir == "." {
 		return cid, nil
 	}
