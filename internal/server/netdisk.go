@@ -29,6 +29,8 @@ type netdiskView struct {
 	P115Since   string
 	QuarkBound  bool
 	QuarkStatus string
+	BaiduBound  bool
+	BaiduStatus string
 	Err         string
 	// 115 目录纳管（LitePan/OpenList 模式）：三个槽位当前选定值与 config 兜底展示。
 	Msg      string
@@ -71,6 +73,9 @@ func (s *Server) netdiskView(r *http.Request) netdiskView {
 		case "quark":
 			v.QuarkBound = true
 			v.QuarkStatus = c.Status
+		case "baidu":
+			v.BaiduBound = true
+			v.BaiduStatus = c.Status
 		}
 	}
 	// 目录纳管：读 app_setting 三个槽位 + config 兜底展示。
@@ -235,6 +240,34 @@ func (s *Server) handleQuarkUnbind(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/netdisk", http.StatusSeeOther)
 }
 
+// POST /netdisk/baidu/cookie — 绑定百度 Cookie（BR-1 百度落地：只做中转，跨盘复制用）。
+func (s *Server) handleBaiduCookieBind(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	cookie := strings.TrimSpace(r.FormValue("cookie"))
+	if s.cred == nil || s.st == nil {
+		http.Error(w, "凭据存储不可用", http.StatusServiceUnavailable)
+		return
+	}
+	if cookie == "" {
+		http.Redirect(w, r, "/netdisk", http.StatusSeeOther)
+		return
+	}
+	if err := s.cred.SetCookie(r.Context(), "baidu", cookie); err != nil {
+		http.Error(w, "保存失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_ = s.cred.SetStatus(r.Context(), "baidu", "ok")
+	http.Redirect(w, r, "/netdisk", http.StatusSeeOther)
+}
+
+// POST /netdisk/baidu/unbind — 解绑百度。
+func (s *Server) handleBaiduUnbind(w http.ResponseWriter, r *http.Request) {
+	if s.st != nil {
+		_ = s.st.DeleteCredential(r.Context(), "baidu")
+	}
+	http.Redirect(w, r, "/netdisk", http.StatusSeeOther)
+}
+
 // POST /netdisk/p115/check — 用 check/sso 验活（JSON）。
 func (s *Server) handleP115Check(w http.ResponseWriter, r *http.Request) {
 	if s.cred == nil {
@@ -342,6 +375,20 @@ func init() {
   <form method="post" action="/netdisk/quark/cookie" style="margin-top:10px">
     <p class="sub">粘贴夸克 Cookie（仅加密保存在本机，不落日志/报告）</p>
     <p><input type="text" name="cookie" placeholder="__pus=...; __puus=..." style="width:80%" required> <button>保存</button></p>
+  </form>
+</div>
+
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">百度网盘</h3>
+  {{if .BaiduBound}}
+    <p>状态：{{if eq .BaiduStatus "ok"}}<span class="ok">已绑定</span>{{else if eq .BaiduStatus "auth_invalid"}}<span class="bad">凭据已失效，请重新绑定 Cookie</span>{{else if eq .BaiduStatus "rate_limited"}}<span class="warn">被风控限流</span>{{else}}<span class="warn">{{.BaiduStatus}}</span>{{end}}</p>
+    <form class="inline" method="post" action="/netdisk/baidu/unbind" onsubmit="return confirm('确认解绑百度？')"><button>解绑</button></form>
+  {{else}}
+    <p>状态：<span class="warn">未绑定</span> <span class="sub">（百度只做中转：分享转存到自己账号后取直链下载，不作为可播放源）</span></p>
+  {{end}}
+  <form method="post" action="/netdisk/baidu/cookie" style="margin-top:10px">
+    <p class="sub">粘贴百度 Cookie（BDUSS 必需，STOKEN 建议一并带上；仅加密保存在本机，不落日志/报告）</p>
+    <p><input type="text" name="cookie" placeholder="BDUSS=...; STOKEN=..." style="width:80%" required> <button>保存</button></p>
   </form>
 </div>
 

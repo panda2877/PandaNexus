@@ -13,7 +13,7 @@ import (
 func TestLoadDefaultsAndRedact(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(p, []byte("server:\n  addr: 0.0.0.0:9000\nnetdisk:\n  p115_cookie: SECRET115\n  quark_cookie: SECRETQ\ntmdb:\n  api_key: SECRETTMDB\nemby:\n  api_key: SECRETEMBY\nproxy:\n  url: http://u:p@127.0.0.1:7890\n"), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte("server:\n  addr: 0.0.0.0:9000\nnetdisk:\n  p115_cookie: SECRET115\n  quark_cookie: SECRETQ\n  baidu_cookie: SECRETB\ntmdb:\n  api_key: SECRETTMDB\nemby:\n  api_key: SECRETEMBY\nproxy:\n  url: http://u:p@127.0.0.1:7890\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(p)
@@ -30,7 +30,7 @@ func TestLoadDefaultsAndRedact(t *testing.T) {
 		t.Errorf("defaults: %+v %+v", c.Organize, c.TMDB)
 	}
 	r := c.Redacted()
-	for _, s := range []string{r.Netdisk.P115Cookie, r.Netdisk.QuarkCookie, r.TMDB.APIKey, r.Emby.APIKey, r.Proxy.URL} {
+	for _, s := range []string{r.Netdisk.P115Cookie, r.Netdisk.QuarkCookie, r.Netdisk.BaiduCookie, r.TMDB.APIKey, r.Emby.APIKey, r.Proxy.URL} {
 		if s != "***" {
 			t.Errorf("not redacted: %q", s)
 		}

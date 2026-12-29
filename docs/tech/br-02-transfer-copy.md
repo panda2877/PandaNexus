@@ -31,9 +31,10 @@
 
 ### 2. 接口层（隔离业务与接口变更）
 
-- 两个客户端适配器：`p115`、`quark`；接口改版只改适配器，业务层不动。
+- 三个客户端适配器：`p115`、`quark`、`baidu`（百度 2026-12-29 起可落地，只做中转）；接口改版只改适配器，业务层不动。
 - `p115` 需要的能力：目录列表、创建目录、**接收分享并转存到指定目录**、文件分片上传、删除、任务状态查询、**获取文件播放直链**（供 BR-5 `.strm` 生成与续期；端点与所需文件标识由 M-2 / M-6 实测确认）。
 - `quark` 需要的能力：转存分享到指定目录、目录列表、**获取下载直链**、删除。
+- `baidu` 需要的能力：校验提取码、分享列表、转存分享到指定目录、目录列表/建目录、**获取下载直链**、删除（`internal/netdisk/baidu.go`）。
 - 全部走 Cookie 的 Web 端接口，具体端点与参数在实测阶段确认（见未决问题）。
 
 ### 3. 分享转存到 115（BR-2.3）
@@ -65,6 +66,20 @@
 
 - **断点续传**：下载分片进度落库（`uploaded_parts`）；115 极简上传路径（≤5GiB，单请求提交完整内容）不支持按片续传，重试时整文件重传（见结论 D-8）。
 - 夸克侧只做中转，不作为可播放源（未决业务问题 5 已定），media 索引只在 115。
+
+### 4.1 百度→115 跨盘复制（2026-12-29）
+
+与夸克链路同构（复用子任务/断点/查重/限速/冷却）：
+
+```
+百度分享（含提取码）→ 校验提取码（/share/verify → randsk/BDCLND）→ 转存到百度中转目录（transfer.baidu_temp_dir）
+  → 遍历分享清单 → 每个文件独立子任务：取直链（/api/download → dlink，带 Cookie + UA + Referer 下载）→ 分片下载 → 管道整文件上传 115 → 校验大小
+  批次 done 后清理百度侧中转目录（清理失败留记录，不算批次失败）
+```
+
+- 任务 kind = `baidu_crosspan`（`Submit` 对百度分享链接自动路由；`accountsFor` 返回 `baidu` + `p115`，百度凭据失效/风控只停百度侧任务）。
+- 风控处理：HTTP 429/403 与业务 errno `-70`（操作频繁）/`-62`（需滑块）→ `rate_limited`（冷却阶梯 60s/5m/15m/30m）；errno `-6`/`111` → `auth_invalid`；errno `12`（目标已存在）→ `conflict`（跳过）；errno `105`/`-9`（链接/提取码错误）→ `not_found`。
+- **边界（真实接口需百度 Cookie 实测）**：`internal/netdisk/baidu.go` 按百度网页版公开接口形态实现，单测走 httptest 假服务；**真实端点参数、响应字段、dlink 下载要求与 errno 口径需绑定百度 Cookie 后实测回填**。Cookie 由 `/netdisk` 页面加密绑定（`credential` 表 `baidu`），不写死、不提交。
 
 ### 5. 幂等（BR-2.5 / BR-R2）
 
@@ -154,6 +169,10 @@ pending → resolving → transferring → verifying → done
 | 115 适配器：`List`（路径逐级解析 cid）、`VerifyUpload`（目录列表比对大小） | ✅ 真实实现 | `internal/transfer/p115_adapter.go` |
 | 115 适配器：`ShareFiles` / `SaveShare`（share/receive） / `UploadFile`（极简上传 ≤5GiB） / `Delete` | ✅ 真实实现（M-2 已实测回填；`SaveShare` 待真分享链接实测） | 同上 + `internal/netdisk/p115_share.go`、`p115_upload.go` |
 | 夸克适配器：转存 / 直链 / 删除 | ✅ 真实实现（M-3 已实测回填） | `internal/transfer/quark_adapter.go` |
+| 百度适配器：转存 / 直链 / 删除（与夸克同接口 `Baidu`） | ✅ 实现（假服务单测通过）；⚠️ **真实接口需百度 Cookie 实测回填** | `internal/transfer/baidu_adapter.go`、`internal/netdisk/baidu.go` |
+| 百度→115 跨盘复制任务（`baidu_crosspan`，百度中转目录 `transfer.baidu_temp_dir`，429/403 与 errno -70/-62/-6 风控/鉴权识别） | ✅ | `internal/transfer/service.go: runBaiduCrossPan/transferBaiduFile`、`internal/transfer/baidu_adapter.go: baiduErr` |
+| 页面：百度 Cookie 绑定/解绑/状态 | ✅ | `internal/server/netdisk.go`（`POST /netdisk/baidu/cookie`、`/netdisk/baidu/unbind`） |
+| 配置：`netdisk.baidu_cookie`（脱敏）与 `transfer.baidu_temp_dir` | ✅ | `internal/config/config.go`、`internal/transfer/config.go`、`deploy/config.example.yaml` |
 | 配置项 `transfer.*`（退避/重试/写间隔/只读间隔/只读并发/分片/中转目录/轮询）与 `netdisk.p115_organize_cid`（115 待整理目录 cid，云离线 `wp_path_id` 单一事实源，默认 `"0"`） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
 | serve 常驻 worker 接线 | ✅ | `cmd/pandanexus/serve.go`、`internal/server/web.go: prepareWeb` |
 | 页面：转存任务（类型选择、尝试次数、耗时、子任务进度/原因） | ✅ | `internal/server/web.go` |
@@ -221,6 +240,7 @@ pending → resolving → transferring → verifying → done
 - ~~**M-3**：夸克转存 / 下载直链（含有效期）/ 删除接口~~ → 2026-12-28 已实测回填（`quark_adapter.go`）。
 - ~~**M-4 / V-4**：限速数值（写间隔、退避序列、分片大小、只读并发）~~ → 2026-12-29 已实测（保守默认值保留余量）。**V-6 仅部分**：风控响应分类未真机验证（未试探边界）。
 - **可选**：目录型跨盘（当前按 `ShareFiles` 返回的文件清单逐个处理，目录为扁平路径，无独立目录子任务）；夜间窗口。
+- **百度真机实测（M-BD）**：`internal/netdisk/baidu.go` 的 `/share/verify`、`/share/list`、`/share/transfer`、`/api/list`、`/api/create`、`/api/download`、`/api/filemanager`、`/api/gettemplatevariable` 端点与 errno 口径需绑定百度 Cookie 后真机实测回填（当前仅 httptest 假服务单测）；含一次百度分享 → 115 跨盘全链路验收。
 
 ### 附录：115 分片 / 秒传（4.0 路径）真机验证（2026-12-29，xibei16g）
 
