@@ -198,10 +198,18 @@ func (s *Service) Check(ctx context.Context) (Report, error) {
 				}
 			}
 		} else if v == VerdictOK {
-			if prev == VerdictViolated && s.alerter != nil {
+			// 恢复：只要本轮判定为 ok 就尝试关闭告警——
+			// 不能要求 prev 恰好是 violated（状态可能被别处改写，那样告警会永远挂着）。
+			// Manager.Resolve 内部会判断告警是否真的处于 open，无副作用。
+			if s.alerter != nil {
 				_, _ = s.alerter.Resolve(ctx, "invariant:"+inv, "不变量恢复 "+inv, "校验通过，取值来源见报告")
 			}
-			_ = s.st.UpsertInvariantState(ctx, inv, VerdictOK, rep.At)
+			// 保留首次发生时间（判定 ok 时不要用本轮时间覆盖 first_seen_at）。
+			firstSeen := prevSince
+			if firstSeen == "" {
+				firstSeen = rep.At
+			}
+			_ = s.st.UpsertInvariantState(ctx, inv, VerdictOK, firstSeen)
 		} else {
 			_ = s.st.UpsertInvariantState(ctx, inv, VerdictNoSignal, prevSince)
 		}

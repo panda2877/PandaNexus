@@ -9,6 +9,8 @@ import (
 
 	"pandanexus/internal/config"
 	"pandanexus/internal/guard"
+	"pandanexus/internal/health"
+	"pandanexus/internal/httpclient"
 	"pandanexus/internal/store"
 )
 
@@ -124,8 +126,17 @@ func runGuardCheck(args []string) error {
 		base = "http://127.0.0.1:8096"
 	}
 	insp := guard.NewEmbyInspector(base, cfg.Emby.APIKey, 20*time.Second)
+	// INV-3：与中枢一致，经代理探测（否则会把「没配代理」误判成破坏）。
+	if pc, perr := httpclient.New(cfg.Proxy.URL, 15*time.Second); perr == nil {
+		insp.ProxyClient = pc
+	}
+	insp.ProxyProbeKey = cfg.TMDB.APIKey
+	if b := strings.TrimRight(strings.TrimSpace(cfg.TMDB.BaseURL), "/"); b != "" {
+		insp.ProxyProbeURL = b + "/configuration"
+	}
 	entry := "http://127.0.0.1:8080/emby"
-	svc := guard.NewService(st, insp, nil, entry, base)
+	// 告警状态与中枢保持一致（CLI 校验也会落 invariant_state / 关闭已恢复的告警）。
+	svc := guard.NewService(st, insp, health.NewManager(st, nil), entry, base)
 	rep, err := svc.Check(ctx)
 	if err != nil {
 		return err
