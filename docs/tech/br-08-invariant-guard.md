@@ -84,7 +84,7 @@
 
 - [x] Emby 实际 API 与字段名（库选项、UserPolicy、ServerId）→ **已只读实测**，见 [br-08-emby-api-probe.md](br-08-emby-api-probe.md)（库选项 `LibraryOptions.TypeOptions[].MetadataFetchers/ImageFetchers` + `MetadataSavers`；UserPolicy 6 个转码开关；`/System/Info/Public` 的 `Id`）
 - [x] 系统转码设置的读取入口（是否可从 API 读到）→ **可读**：`GET /System/Configuration/encoding`（具名配置；`/System/Configuration` 本身无转码段），但**无系统级「禁止转码」总开关**，决定信号在 UserPolicy（详见 probe 文档 §3）
-- [x] 运行期转码证据面（`GET /Sessions` 的 `TranscodingInfo`）→ **已实现**（`EmbyInspector.TranscodeSignals` 扩展读取 `/Sessions`，与 UserPolicy 静态开关同属 INV-2）；**真实播放样本待抓到后补录**（当前样例按 Emby 4.10 `/openapi.json` 的 `SessionInfo.TranscodingInfo` schema 构造，已在单测与离线 verify 覆盖）
+- [x] 运行期转码证据面（`GET /Sessions` 的 `TranscodingInfo`）→ **已实现**（`EmbyInspector.TranscodeSignals` 扩展读取 `/Sessions`，与 UserPolicy 静态开关同属 INV-2）；**真实 DirectPlay 会话样本已采集**（见下文「运行期会话样本」，含 `NowPlayingItem`/`PlayState`、无 `TranscodingInfo`）；`TranscodingInfo` 真实转码样本仍需一次实际转码才能采到（不主动触发），当前字段形状按 Emby 4.10 `/openapi.json` 的 `SessionInfo.TranscodingInfo` schema 构造并已由单测与离线 verify 覆盖
 - [x] INV-2 初始化写入 → **已执行**（2026-12-30，用户授权后由 `pandanexus guard init --apply --with-transcode` 执行 10 项开关，落 `emby_sync_audit` 10 行；校验复核 INV-1~4 全 ok）
 
 ## 实现落地（2026-12-30）
@@ -173,6 +173,16 @@
 - **演练期观察**：部署重启瞬间（`13:56:00Z`）gateway 启动报 `database is locked (5)`（SQLITE_BUSY），systemd 于 `13:56:02Z` 自动拉起，该轮 INV-4 记 `no_signal`（不判破坏），下一轮 `13:57:00Z` 恢复 `ok`；与部署记录提到的 V-5d 属同一类竞态（主干已随后由 `f581dc6` 在 `internal/store/store.go` 将 `busy_timeout` 前置并加锁冲突短重试）。
 - **验收对照**：BR-8.1/8.2（INV-1/INV-2 判定）由真实 Emby Inspector + 离线断言覆盖，INV-2 另有本次单开关翻转端到端演练；BR-8.3（INV-4 入口同实例）每轮实测 ok；BR-8.4（INV-3 经代理出网）实测可达并连续 2 次失败才判破坏；BR-8.5 每次判定落 `invariant_check` 的 `api/field_path/value/read_at`；BR-8.6 初始化写入落 `emby_sync_audit` 10 行；BR-8.7 告警 `level=critical`（演练已见 `alert_state` critical open→resolved）。
 - **验收替代说明**：需求原文以「手动打开 Emby 的刮削开关」为例，演练改用 INV-2 转码开关单布尔翻转 —— 真开刮削开关会让 Emby 实际刮削并可能触发 115 风控（INV-1 本身要防的后果），而两者共用同一守护循环、留证与告警路径，故以 INV-2 代表端到端时延验收。
+
+### 运行期会话样本（真实 DirectPlay 上报，2026-12-30）
+
+- **采集方式**：通过现有 `SenPlayer` 会话（`Client=SenPlayer`/`DeviceName=Mac`，用户 `panda`）的令牌，调用 Emby 客户端上报接口 `POST /Sessions/Playing`（`PlayMethod=DirectPlay`）与 `/Sessions/Playing/Progress`（每 10s 一次，保持会话活跃 80s）；未开转码开关、未实际拉流，会话 JSON 由 Emby 服务端生成。
+- **样本关键字段**（`GET /Sessions` 返回值，`RemoteEndPoint`/`Path` 等敏感项不落档）：
+  - 会话对象含 `NowPlayingItem`（真实条目「扬名立万」，`Id=7`，`Container=mkv`，`MediaStreams` 含 h264 视频 + aac 音频）；
+  - `PlayState` 含 `PlayMethod=DirectPlay`、`MediaSourceId=mediasource_7`、`PositionTicks`、`VolumeLevel=100`、`CanSeek=true`；
+  - 存在 `NowPlayingItem` 时 **没有** `TranscodingInfo` 键（直连播放不等同转码）。
+- **守护实测**：活跃 DirectPlay 会话跨越 `14:20:04Z` 校验轮次，`invariant_check` 该轮 `INV-2 / Sessions / none / ok`，`invariant_state` 保持 `ok` ⇒ 直连播放不误报。
+- **其余键**：`Client` / `DeviceId` / `DeviceName` / `UserId` / `UserName` / `ApplicationVersion` / `LastActivityDate` / `PlayableMediaTypes` / `SupportedCommands` / `SupportsRemoteControl` 等与前期只读探测一致。
 
 ### 接口
 
