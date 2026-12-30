@@ -152,6 +152,8 @@
 - xibei16g 真机（2026-12-29，commit `d2daa74`）：部署后 `/healthz`、`/api/v1/health`、鉴权行为与页面渲染均正常；**出网不可达路径真机成立**（DNS 污染导致 TMDB 不可达 → 第 3 次连续失败判 `ErrNetwork` → 整队挂起 + 只告警一次 → 媒体目录零文件写入）。真机成功刮削仍需出网代理（`proxy.url` 未配）。
 - 真机实测暴露并已修复：客户端自身超时未计入出网不可达（队列永不挂起）、TMDB Key 泄漏进错误信息（已脱敏）。
 - **待办**：配上出网代理 + 确认 TMDB Key 后，跑一条真实条目刮削，验证 nfo/图片落盘与 Emby 侧读取。
+- **真机成功刮削（2026-12-30 已达成）**：服务器上的 TMDB v4 Read Token（`eyJ` 开头，代码自动按 Bearer 处理）有效，经代理刮削《扬名立万》(tmdb 895435) 成功：`movie.nfo` + `poster.jpg`(74K) + `fanart.jpg`(275K) 与 `.strm` 同目录落地，nfo 含中文标题/年份/完整剧情/类型/tmdbid。overview 达 `organized 52 / scraped 52 / missing 0 / hit_rate 1.0`（BR-A4 ≥95% 达成）；此前 3 个「缺失」经重刮确认是**瞬时网络抖动**，非源不可达。
+- **出网分流**：中枢侧新增 `proxy.routes` + `httpclient.Routing`，境外搜盘源与 GitHub feed 按域名走代理出口，墙内源直连；代理配置非法时命中路由的请求直接失败（不静默直连）。
 - **出网代理（2026-12-29 已落地）**：xibei16g 已部署 mihomo 本地出口（订阅 104 节点 / 84 存活，`自动选择`+`故障转移`+`出口` 三组），中枢 `proxy.url` 已接线，实测请求穿过代理到达 TMDB（返回 401）。**仍阻塞：服务器现有 TMDB Key 无效（`Invalid API key`）**，需换新 Key 后复跑真实刮削。
 - **下一步（第 2 步，中枢侧代理管理）**：`internal/proxy` 模块（Clash 9090 API 封装、按**目标站可达性**探活而非节点延迟、挂起时自动换节点重试、`/proxy` 页面、INV-3 实现）+ 凭据库存订阅 URL（`CredStore` 泛化）+ 按域名多代理组（把 BR-1 搜盘源、GitHub feed、BR-3 匹配搜索也接上代理）。
 
