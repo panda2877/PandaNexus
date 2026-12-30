@@ -631,3 +631,128 @@ func TestInvalidItemNotRevived(t *testing.T) {
 		t.Fatalf("失效条目状态与失败种类应不变: %+v", m)
 	}
 }
+
+// TestCanIndex：Index 入口状态判定（BR-5 §16 #6）。
+func TestCanIndex(t *testing.T) {
+	cases := []struct {
+		from, kind string
+		ok         bool
+	}{
+		{StateScraped, "", true},
+		{StateIndexed, "", true},
+		{StateDegraded, strm.FailureLinkInvalid, true},
+		{StateDegraded, strm.FailureResourceDeleted, false},
+		{StateDegraded, strm.FailureUnknown, false},
+		{StateDegraded, "", false},
+		{StateInvalid, strm.FailureResourceDeleted, false},
+		{StateInvalid, strm.FailureLinkInvalid, false},
+		{StatePendingIdentify, "", false},
+		{StateOrganized, "", false},
+		{StateIdentified, "", false},
+		{"不存在", "", false},
+	}
+	for _, tc := range cases {
+		err := CanIndex(tc.from, tc.kind)
+		if tc.ok && err != nil {
+			t.Errorf("应允许 Index %s(%s) → 已入库, got %v", tc.from, tc.kind, err)
+		}
+		if !tc.ok && err == nil {
+			t.Errorf("应拒绝 Index %s(%s) → 已入库", tc.from, tc.kind)
+		}
+	}
+}
+
+// TestIndexReindexesDegradedItem：降级(link_invalid)条目可直接重新入库。
+func TestIndexReindexesDegradedItem(t *testing.T) {
+	env := newEnv(t, RenewExpire, StatePendingIdentify)
+	ctx := context.Background()
+	env.index(t, 1)
+
+	// 制造降级：403 → link_invalid
+	env.fake.SetFile(testFileID, linkprovider.FakeScript{Status: 403})
+	res, err := env.svc.Refresh(ctx, env.item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State != StateDegraded {
+		t.Fatalf("应转降级: %+v", res)
+	}
+	// 篡改 .strm 确认重新入库确实重写
+	if err := os.WriteFile(env.strmPath(), []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 取链恢复成功 → 直接 Index 重新入库
+	env.fake.SetFile(testFileID, linkprovider.FakeScript{URL: urlV2, ExpireAt: env.now.Add(15 * time.Minute)})
+	idx, err := env.svc.Index(ctx, env.item, 2)
+	if err != nil {
+		t.Fatalf("降级条目应允许直接重新入库: %v", err)
+	}
+	if idx.State != StateIndexed || !idx.Written || !idx.URLChanged {
+		t.Fatalf("重新入库结果不符: %+v", idx)
+	}
+	m, _ := env.st.GetMediaItem(ctx, env.item)
+	if m.State != StateIndexed || m.FailureKind != "" {
+		t.Fatalf("重新入库后应为已入库且清空 failure_kind: %+v", m)
+	}
+	l, _ := env.st.GetStrmLink(ctx, env.item)
+	if l.CheckResult != "ok" || l.FailureKind != "" || l.URLHash != strm.URLHash(urlV2) {
+		t.Fatalf("strm_link 应为 ok 且清空失败种类: %+v", l)
+	}
+	if env.readStrm(t) != urlV2+"\n" {
+		t.Fatalf(".strm 应被重写: %q", env.readStrm(t))
+	}
+
+	// 已入库重复 Index 仍幂等（unchanged / 不重写）
+	again, err := env.svc.Index(ctx, env.item, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Written || again.URLChanged || again.State != StateIndexed {
+		t.Fatalf("重复 Index 应幂等: %+v", again)
+	}
+	m2, _ := env.st.GetMediaItem(ctx, env.item)
+	if m2.State != StateIndexed || m2.FailureKind != "" {
+		t.Fatalf("幂等后状态应不变: %+v", m2)
+	}
+}
+
+// TestIndexRejectsInvalidItem：失效(resource_deleted)是终态，Index 直接拒绝且不复活/不写盘。
+func TestIndexRejectsInvalidItem(t *testing.T) {
+	env := newEnv(t, RenewExpire, StatePendingIdentify)
+	ctx := context.Background()
+	env.index(t, 1)
+
+	env.fake.SetFile(testFileID, linkprovider.FakeScript{Status: 404})
+	res, err := env.svc.Refresh(ctx, env.item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State != StateInvalid {
+		t.Fatalf("404 应转失效: %+v", res)
+	}
+	if err := os.WriteFile(env.strmPath(), []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tasksBefore, _ := env.st.CountLibraryIndexTasks(ctx)
+
+	env.fake.SetFile(testFileID, linkprovider.FakeScript{URL: urlV2, ExpireAt: env.now.Add(15 * time.Minute)})
+	if _, err := env.svc.Index(ctx, env.item, 3); err == nil {
+		t.Fatal("失效条目 Index 应被拒绝")
+	}
+	m, _ := env.st.GetMediaItem(ctx, env.item)
+	if m.State != StateInvalid || m.FailureKind != strm.FailureResourceDeleted {
+		t.Fatalf("失效条目不得复活: %+v", m)
+	}
+	if env.readStrm(t) != "stale\n" {
+		t.Fatalf("拒绝时不得改写 .strm: %q", env.readStrm(t))
+	}
+	tasksAfter, _ := env.st.CountLibraryIndexTasks(ctx)
+	if tasksAfter != tasksBefore {
+		t.Fatalf("拒绝时不应新建入库任务: before=%d after=%d", tasksBefore, tasksAfter)
+	}
+	// 失效后降级也不得通过 Index 重新入库
+	if _, err := env.svc.Index(ctx, env.item, 4); err == nil {
+		t.Fatal("失效条目重复 Index 仍应被拒绝")
+	}
+}
