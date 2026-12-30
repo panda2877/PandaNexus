@@ -609,50 +609,51 @@ func TestTrustedProxiesDefaultAndParse(t *testing.T) {
 	}
 }
 
-// TestCapacityConfigDefaultsAndLoad 覆盖 BR-9 容量采集配置段（capacity.*）：
-// 默认 enabled=true / interval=10m / quota_ttl=30m / 磁盘阈值 80/90；YAML duration 文本可覆盖；缺省/0 值回填。
-func TestCapacityConfigDefaultsAndLoad(t *testing.T) {
-	d := Default()
-	if !d.Capacity.Enabled || d.Capacity.Interval != 10*time.Minute || d.Capacity.QuotaTTL != 30*time.Minute ||
-		d.Capacity.DiskWarnPercent != 80 || d.Capacity.DiskCriticalPercent != 90 {
-		t.Fatalf("capacity 默认值异常: %+v", d.Capacity)
+// TestCapacityConfigDefaults BR-9：capacity 段默认 enabled=true、interval=10m、quota_ttl=30m、80/90。
+func TestCapacityConfigDefaults(t *testing.T) {
+	d := Default().Capacity
+	if !d.Enabled || d.Interval != 10*time.Minute || d.QuotaTTL != 30*time.Minute ||
+		d.DiskWarnPercent != 80 || d.DiskCriticalPercent != 90 || d.QuotaProbe {
+		t.Fatalf("Default().Capacity = %+v，期望 enabled=true interval=10m quota_ttl=30m 80/90", d)
 	}
-
 	dir := t.TempDir()
-	p := filepath.Join(dir, "config.yaml")
-	body := "capacity:\n  enabled: false\n  interval: 5m\n  quota_ttl: 1h\n  disk_warn_percent: 70\n  disk_critical_percent: 85\n"
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+	// 不写 capacity 段 → 保持默认值。
+	p := filepath.Join(dir, "default.yaml")
+	if err := os.WriteFile(p, []byte("server:\n  addr: 0.0.0.0:9000\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(p)
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
-	if c.Capacity.Enabled || c.Capacity.Interval != 5*time.Minute || c.Capacity.QuotaTTL != time.Hour ||
-		c.Capacity.DiskWarnPercent != 70 || c.Capacity.DiskCriticalPercent != 85 {
-		t.Fatalf("capacity 覆盖未生效: %+v", c.Capacity)
+	if c.Capacity != d {
+		t.Errorf("未配置 capacity 段时应为默认值: %+v", c.Capacity)
 	}
-
-	// 未配置 capacity 段：保持默认；显式写 0/负数走 ApplyDefaults 回填。
-	p2 := filepath.Join(dir, "config-empty.yaml")
-	if err := os.WriteFile(p2, []byte("server:\n  addr: 127.0.0.1:8080\n"), 0o600); err != nil {
+	// 显式配置 → 按配置生效（duration 支持 5m / 1h 写法）。
+	p2 := filepath.Join(dir, "custom.yaml")
+	body := "capacity:\n  enabled: false\n  interval: 5m\n  quota_ttl: 1h\n  disk_warn_percent: 70\n  disk_critical_percent: 85\n  quota_probe: true\n"
+	if err := os.WriteFile(p2, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c2, err := Load(p2)
 	if err != nil {
-		t.Fatalf("Load empty: %v", err)
+		t.Fatalf("Load custom capacity: %v", err)
 	}
-	if c2.Capacity != d.Capacity {
-		t.Fatalf("未配置 capacity 段应保持默认: got=%+v want=%+v", c2.Capacity, d.Capacity)
+	want := Capacity{Enabled: false, Interval: 5 * time.Minute, QuotaTTL: time.Hour, DiskWarnPercent: 70, DiskCriticalPercent: 85, QuotaProbe: true}
+	if c2.Capacity != want {
+		t.Errorf("capacity = %+v，期望 %+v", c2.Capacity, want)
 	}
-	c3 := Default()
-	c3.Capacity.Interval = 0
-	c3.Capacity.QuotaTTL = -time.Minute
-	c3.Capacity.DiskWarnPercent = 0
-	c3.Capacity.DiskCriticalPercent = -1
-	c3.ApplyDefaults()
-	if c3.Capacity.Interval != 10*time.Minute || c3.Capacity.QuotaTTL != 30*time.Minute ||
+	// 只写部分字段 → 缺的按默认值回填。
+	p3 := filepath.Join(dir, "partial.yaml")
+	if err := os.WriteFile(p3, []byte("capacity:\n  interval: 2m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c3, err := Load(p3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c3.Capacity.Enabled || c3.Capacity.Interval != 2*time.Minute || c3.Capacity.QuotaTTL != 30*time.Minute ||
 		c3.Capacity.DiskWarnPercent != 80 || c3.Capacity.DiskCriticalPercent != 90 {
-		t.Fatalf("ApplyDefaults 未回填 capacity 0/负值: %+v", c3.Capacity)
+		t.Errorf("部分配置回填不对: %+v", c3.Capacity)
 	}
 }

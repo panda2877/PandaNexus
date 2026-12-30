@@ -1978,11 +1978,27 @@ func verifyBR9(ctx context.Context, st *store.Store, v *verifier, root string) {
 	_, _ = okSvc.Snapshot(ctx) // 收尾恢复，避免临时库留 open 告警
 
 	// 展示层 + API（/api/v1/capacity、/capacity）：全部跑在临时库上。
+	// 用独立临时库 + 缺省配额适配器（nil）真实产生 no_signal 快照，验证「无信号源不显示 0」（BR-7.12）；
+	// 复用 capSt 会命中上面 svc 的 30m 配额 TTL 缓存而拿不到 no_signal。
 	capCfg := config.Default()
 	capCfg.Data.Dir = dir
 	capCfg.Media.Root = mediaRoot
 	capCfg.Search.Sources = nil
-	capSrv := server.New(capCfg, capSt, "verify")
+	dispSt, dispErr := store.Open(filepath.Join(dir, "br9disp.db"))
+	if dispErr == nil {
+		dispErr = dispSt.Migrate(ctx)
+	}
+	if dispErr != nil {
+		v.check("BR-9", "展示层断言临时容量库", false, fmt.Sprintf("err=%v", dispErr))
+		return
+	}
+	defer dispSt.Close()
+	dispSvc := capacity.NewService(dispSt, nil, nil, health.NewManager(dispSt, nil), mediaRoot, capacity.Config{})
+	if _, serr := dispSvc.Snapshot(ctx); serr != nil {
+		v.check("BR-9", "展示层无信号源快照采样", false, fmt.Sprintf("err=%v", serr))
+		return
+	}
+	capSrv := server.New(capCfg, dispSt, "verify")
 
 	anonAPI := httptest.NewRequest(http.MethodGet, "/api/v1/capacity", nil)
 	anonAPIRec := httptest.NewRecorder()

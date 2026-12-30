@@ -12,6 +12,7 @@ import (
 
 	"pandanexus/internal/capacity"
 	"pandanexus/internal/config"
+	"pandanexus/internal/netdisk"
 	"pandanexus/internal/patrol"
 	"pandanexus/internal/server"
 	"pandanexus/internal/store"
@@ -136,22 +137,40 @@ func runServe(args []string) error {
 			log.Printf("serve: 健康周期巡检未构造，跳过启动")
 		}
 	}
-	// BR-9 容量与配额：宿主盘/媒体库索引 + 115/夸克配额（配额低频 TTL 缓存，BR-R1）；
-	// 启动即采一次，之后按 capacity.interval 周期采集，ctx 取消优雅退出。
+	// BR-9 容量与配额采集：宿主盘/索引体积每轮都采，网盘配额按 quota_ttl 缓存（BR-R1：窗口内不重复调，
+	// 失败也计窗口）；115 复用 server 的共享节流/冷却/风控回调，夸克无共享冷却器（仅 no_signal + 日志）。
+	// capacity.quota_probe=false（默认）时不发任何网盘请求：两个配额端点与字段均为推断、未经 M-11 真机实测。
 	if cfg.Capacity.Enabled {
-		capSvc := capacity.NewService(st,
-			capacity.NewP115QuotaProvider(cfg.Netdisk.P115Cookie),
-			capacity.NewQuarkQuotaProvider(cfg.Netdisk.QuarkCookie),
+		var p115Probe, quarkProbe capacity.QuotaProvider
+		if cfg.Capacity.QuotaProbe {
+			inCooldown, wait, onRateLimit := srv.P115QuotaThrottle()
+			p115Probe = &capacity.P115Quota{
+				Client:      netdisk.NewP115(),
+				Cookie:      func(ctx context.Context) string { return srv.NetdiskCookie(ctx, "p115") },
+				InCooldown:  inCooldown,
+				Wait:        wait,
+				OnRateLimit: onRateLimit,
+			}
+			quarkProbe = &capacity.QuarkQuota{
+				Client: netdisk.NewQuark(),
+				Cookie: func(ctx context.Context) string { return srv.NetdiskCookie(ctx, "quark") },
+			}
+		} else {
+			p115Probe = capacity.DisabledQuota("115 配额探测未启用（capacity.quota_probe=false，端点待 M-11 真机实测）")
+			quarkProbe = capacity.DisabledQuota("夸克配额探测未启用（capacity.quota_probe=false，端点待 M-11 真机实测）")
+		}
+		capSvc := capacity.NewService(st, p115Probe, quarkProbe,
 			srv.Alerts(), cfg.Media.Root,
 			capacity.Config{
 				QuotaTTL:        cfg.Capacity.QuotaTTL,
 				WarnPercent:     cfg.Capacity.DiskWarnPercent,
 				CriticalPercent: cfg.Capacity.DiskCriticalPercent,
-			})
+			},
+		)
 		go capSvc.Loop(ctx, cfg.Capacity.Interval)
-		log.Printf("serve: 容量与配额采集已启用（间隔 %s，配额 TTL %s，磁盘阈值 %.0f%%/%.0f%%）",
-			cfg.Capacity.Interval, cfg.Capacity.QuotaTTL,
-			cfg.Capacity.DiskWarnPercent, cfg.Capacity.DiskCriticalPercent)
+		log.Printf("serve: 容量采集已启用（每 %s 一轮，配额缓存 %s，阈值 warning ≥%.0f%% / critical ≥%.0f%%，配额探测 %v）",
+			cfg.Capacity.Interval, cfg.Capacity.QuotaTTL, cfg.Capacity.DiskWarnPercent,
+			cfg.Capacity.DiskCriticalPercent, cfg.Capacity.QuotaProbe)
 	}
 	// BR-1 §8 上游来源变更提示：低频定时同步（默认每日），启动即跑一次但不阻塞启动；
 	// 失败只记日志不崩，ctx 取消时优雅退出。
@@ -190,6 +209,33 @@ func runServe(args []string) error {
 		go srv.Organize().ScanLoop(ctx, time.Duration(cfg.Organize.ScanIntervalSec)*time.Second)
 		log.Printf("serve: 整理扫描已启用（待整理目录 %q（cid 兜底 %s，实际以 /netdisk 页面选择的 app_setting 为准），递归深度 %d，间隔 %ds，阈值 %.2f）",
 			cfg.Organize.InboxDir, cfg.Netdisk.P115OrganizeCID, cfg.Organize.MaxSubdirDepth, cfg.Organize.ScanIntervalSec, cfg.Organize.Threshold)
+	}
+	// BR-9 容量与配额采集：宿主盘/索引体积每轮都采，网盘配额按 quota_ttl 缓存（BR-R1：窗口内不重复调，
+	// 失败也计窗口）；115 复用 server 的共享节流/冷却/风控回调，夸克无共享冷却器（仅 no_signal + 日志）。
+	if cfg.Capacity.Enabled {
+		inCooldown, wait, onRateLimit := srv.P115QuotaThrottle()
+		capSvc := capacity.NewService(st,
+			&capacity.P115Quota{
+				Client:      netdisk.NewP115(),
+				Cookie:      func(ctx context.Context) string { return srv.NetdiskCookie(ctx, "p115") },
+				InCooldown:  inCooldown,
+				Wait:        wait,
+				OnRateLimit: onRateLimit,
+			},
+			&capacity.QuarkQuota{
+				Client: netdisk.NewQuark(),
+				Cookie: func(ctx context.Context) string { return srv.NetdiskCookie(ctx, "quark") },
+			},
+			srv.Alerts(), cfg.Media.Root,
+			capacity.Config{
+				QuotaTTL:        cfg.Capacity.QuotaTTL,
+				WarnPercent:     cfg.Capacity.DiskWarnPercent,
+				CriticalPercent: cfg.Capacity.DiskCriticalPercent,
+			},
+		)
+		go capSvc.Loop(ctx, cfg.Capacity.Interval)
+		log.Printf("serve: 容量采集已启用（每 %s 一轮，配额缓存 %s，阈值 warning ≥%.0f%% / critical ≥%.0f%%）",
+			cfg.Capacity.Interval, cfg.Capacity.QuotaTTL, cfg.Capacity.DiskWarnPercent, cfg.Capacity.DiskCriticalPercent)
 	}
 	listen := cfg.Server.Addr
 	if *addr != "" {

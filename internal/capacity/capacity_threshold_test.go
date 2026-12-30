@@ -27,7 +27,7 @@ func TestCheckDiskThreshold(t *testing.T) {
 		cfg: Config{WarnPercent: 80, CriticalPercent: 90, Now: time.Now},
 	}
 	snap := func(pct int64, free int64) store.CapacitySnapshot {
-		return store.CapacitySnapshot{Target: TargetDisk, Total: 100, Used: pct, Free: free}
+		return store.CapacitySnapshot{Target: TargetDisk, Total: 100, Used: pct, Free: free, Signal: SignalOK}
 	}
 	state := func() store.AlertState {
 		t.Helper()

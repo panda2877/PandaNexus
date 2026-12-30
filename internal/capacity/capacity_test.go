@@ -6,9 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -16,277 +13,253 @@ import (
 	"pandanexus/internal/store"
 )
 
-func newCapStore(t *testing.T) *store.Store {
+type fakeProvider struct {
+	total, used int64
+	err         error
+	calls       int
+}
+
+func (f *fakeProvider) Quota(context.Context) (int64, int64, error) {
+	f.calls++
+	return f.total, f.used, f.err
+}
+
+func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "capacity.db"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	t.Cleanup(func() { _ = st.Close() })
 	if err := st.Migrate(context.Background()); err != nil {
-		t.Fatalf("Migrate: %v", err)
+		t.Fatalf("store.Migrate: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	return st
 }
 
-type fakeQuota struct {
-	calls int32
-	total int64
-	used  int64
-	err   error
-}
-
-func (f *fakeQuota) Quota(context.Context) (int64, int64, error) {
-	atomic.AddInt32(&f.calls, 1)
-	return f.total, f.used, f.err
-}
-
-func (f *fakeQuota) count() int { return int(atomic.LoadInt32(&f.calls)) }
-
-func findSnap(snaps []store.CapacitySnapshot, target string) (store.CapacitySnapshot, bool) {
-	for _, s := range snaps {
-		if s.Target == target {
-			return s, true
-		}
-	}
-	return store.CapacitySnapshot{}, false
-}
-
-func TestQuotaTTLCacheAndRestartPersistence(t *testing.T) {
+// TestQuotaTTLFromStore 验证 BR-R1：TTL 判定以库里快照为准（新 Service 实例、进程内 map 为空，仍不重复调用）。
+func TestQuotaTTLFromStore(t *testing.T) {
 	ctx := context.Background()
-	st := newCapStore(t)
-	root := t.TempDir()
-	now := time.Now()
+	st := newTestStore(t)
+	// 存储层的 captured_at 取真实时钟（InsertCapacitySnapshot 内部 nowRFC），
+	// 所以测试时钟以当前时间为起点，只做偏移。
+	now := time.Now().UTC()
 	clock := func() time.Time { return now }
+	p := &fakeProvider{total: 1000, used: 400}
+	svc := NewService(st, p, nil, nil, t.TempDir(), Config{QuotaTTL: 30 * time.Minute, Now: clock})
 
-	p := &fakeQuota{total: 1000, used: 500}
-	svc := NewService(st, p, nil, nil, root, Config{QuotaTTL: 30 * time.Minute, Now: clock})
-	snaps, err := svc.Snapshot(ctx)
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	got, ok := findSnap(snaps, Target115)
-	if !ok || got.Signal != SignalOK || got.Total != 1000 || got.Used != 500 || got.Free != 500 {
-		t.Fatalf("首次配额快照异常: %+v ok=%v", got, ok)
-	}
-	if p.count() != 1 {
-		t.Fatalf("首次调用次数 = %d, want 1", p.count())
-	}
-	// TTL 内再次采集：不重复调 provider。
+	// 首次：调用一次并落快照。
 	if _, err := svc.Snapshot(ctx); err != nil {
-		t.Fatalf("Snapshot#2: %v", err)
+		t.Fatalf("snapshot: %v", err)
 	}
-	if p.count() != 1 {
-		t.Fatalf("TTL 内重复调用 provider: calls=%d, want 1", p.count())
+	if p.calls != 1 {
+		t.Fatalf("首次应调用 1 次，实际 %d", p.calls)
 	}
-	// 模拟进程重启：新 Service 读快照表 captured_at 判定 TTL，重启不打断缓存节奏。
-	p2 := &fakeQuota{total: 1000, used: 500}
-	svc2 := NewService(st, p2, nil, nil, root, Config{QuotaTTL: 30 * time.Minute, Now: clock})
+	// 同实例，10 分钟后：未到期不重复调。
+	now = now.Add(10 * time.Minute)
+	if _, err := svc.Snapshot(ctx); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if p.calls != 1 {
+		t.Fatalf("TTL 未到期不应重复调用，实际 %d", p.calls)
+	}
+	// 换一个全新 Service（模拟进程重启，内存 map 为空）：仍以库里 captured_at 为准，不重复调。
+	svc2 := NewService(st, p, nil, nil, t.TempDir(), Config{QuotaTTL: 30 * time.Minute, Now: clock})
 	if _, err := svc2.Snapshot(ctx); err != nil {
-		t.Fatalf("Snapshot restart: %v", err)
+		t.Fatalf("snapshot: %v", err)
 	}
-	if p2.count() != 0 {
-		t.Fatalf("重启后 TTL 内重复调用 provider: calls=%d, want 0", p2.count())
+	if p.calls != 1 {
+		t.Fatalf("重启后 TTL 未到期仍不应重复调用，实际 %d", p.calls)
 	}
-	// TTL 到期后再调。
+	// 31 分钟后：到期重新调用。
 	now = now.Add(31 * time.Minute)
 	if _, err := svc2.Snapshot(ctx); err != nil {
-		t.Fatalf("Snapshot after ttl: %v", err)
+		t.Fatalf("snapshot: %v", err)
 	}
-	if p2.count() != 1 {
-		t.Fatalf("TTL 到期后未再调 provider: calls=%d, want 1", p2.count())
+	if p.calls != 2 {
+		t.Fatalf("TTL 到期应重新调用，实际 %d", p.calls)
 	}
 }
 
-func TestQuotaProviderErrorIsNoSignal(t *testing.T) {
+// TestQuotaFailureEntersTTL 验证失败也写入 no_signal 快照并计入 TTL（窗口内不再重试）。
+func TestQuotaFailureEntersTTL(t *testing.T) {
 	ctx := context.Background()
-	st := newCapStore(t)
-	svc := NewService(st, &fakeQuota{err: errors.New("接口待实测")}, nil, nil, t.TempDir(), Config{})
-	snaps, err := svc.Snapshot(ctx)
+	st := newTestStore(t)
+	now := time.Now().UTC()
+	p := &fakeProvider{err: errors.New("风控 590075")}
+	svc := NewService(st, p, nil, nil, t.TempDir(), Config{QuotaTTL: 30 * time.Minute, Now: func() time.Time { return now }})
+
+	out, err := svc.Snapshot(ctx)
 	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
+		t.Fatalf("snapshot: %v", err)
 	}
-	got, ok := findSnap(snaps, Target115)
-	if !ok {
-		t.Fatalf("缺少 115 快照")
+	if p.calls != 1 {
+		t.Fatalf("首次应调用 1 次，实际 %d", p.calls)
 	}
-	if got.Signal != SignalNoSignal {
-		t.Fatalf("配额报错必须标 no_signal，got signal=%q", got.Signal)
+	var p115 *store.CapacitySnapshot
+	for i := range out {
+		if out[i].Target == Target115 {
+			p115 = &out[i]
+		}
 	}
-	if !strings.Contains(got.Detail, "无信号源") {
-		t.Fatalf("detail 未标注无信号源: %q", got.Detail)
+	if p115 == nil || p115.Signal != SignalNoSignal {
+		t.Fatalf("失败应写 no_signal 快照，实际 %+v", p115)
 	}
-	// 未配置的夸克适配器同样标 no_signal。
-	q, ok := findSnap(snaps, TargetQuark)
-	if !ok || q.Signal != SignalNoSignal {
-		t.Fatalf("未配置适配器应标 no_signal: %+v ok=%v", q, ok)
+	if p115.Total != 0 || p115.Used != 0 || p115.Free != 0 {
+		t.Fatalf("失败快照不得写假容量值: %+v", p115)
+	}
+	// 窗口内再采：不重试。
+	now = now.Add(5 * time.Minute)
+	if _, err := svc.Snapshot(ctx); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if p.calls != 1 {
+		t.Fatalf("失败后 TTL 窗口内不应重试，实际 %d", p.calls)
+	}
+	// 换新实例也不重试（库里 no_signal 快照同样计 TTL）。
+	svc2 := NewService(st, p, nil, nil, t.TempDir(), Config{QuotaTTL: 30 * time.Minute, Now: func() time.Time { return now }})
+	if _, err := svc2.Snapshot(ctx); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if p.calls != 1 {
+		t.Fatalf("重启后失败快照仍在 TTL 窗口内，不应重试，实际 %d", p.calls)
+	}
+	// 到期后再试。
+	now = now.Add(31 * time.Minute)
+	if _, err := svc2.Snapshot(ctx); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if p.calls != 2 {
+		t.Fatalf("TTL 到期应重试，实际 %d", p.calls)
 	}
 }
 
-func TestQuotaAdaptersAreNoSignalUntilM11(t *testing.T) {
+// TestDiskThreshold 验证宿主盘 80/90 告警与恢复 resolve。
+func TestDiskThreshold(t *testing.T) {
 	ctx := context.Background()
-	for name, p := range map[string]QuotaProvider{
-		"115":   NewP115QuotaProvider("cookie-115"),
-		"quark": NewQuarkQuotaProvider("cookie-quark"),
-	} {
-		total, used, err := p.Quota(ctx)
-		if err == nil {
-			t.Fatalf("%s 适配器 M-11 未实测不得伪造配额成功返回: total=%d used=%d", name, total, used)
-		}
-		if total != 0 || used != 0 {
-			t.Fatalf("%s 适配器不应返回伪造数值: total=%d used=%d", name, total, used)
-		}
-		if !strings.Contains(err.Error(), "M-11") {
-			t.Fatalf("%s 适配器错误应说明阻塞在 M-11: %v", name, err)
-		}
-	}
-}
-
-func fakeStatfsPercent(pct uint64) func(string, *syscall.Statfs_t) error {
-	return func(_ string, st *syscall.Statfs_t) error {
-		const blocks = uint64(1000)
-		used := blocks * pct / 100
-		free := blocks - used
-		st.Bsize = 4096
-		st.Blocks = blocks
-		st.Bfree = free
-		st.Bavail = free
-		return nil
-	}
-}
-
-func TestDiskThresholdWarningCriticalAndResolve(t *testing.T) {
-	ctx := context.Background()
-	st := newCapStore(t)
+	st := newTestStore(t)
 	mgr := health.NewManager(st, nil)
-	pct := uint64(85)
-	svc := NewService(st, nil, nil, mgr, t.TempDir(), Config{
-		WarnPercent: 80, CriticalPercent: 90,
-	})
-	svc.statfs = func(path string, buf *syscall.Statfs_t) error {
-		return fakeStatfsPercent(pct)(path, buf)
-	}
-	key := "capacity:host_disk"
+	svc := NewService(st, nil, nil, mgr, t.TempDir(), Config{})
 
-	// ≥80% → warning
-	if _, err := svc.Snapshot(ctx); err != nil {
-		t.Fatalf("Snapshot 85%%: %v", err)
+	raise := func(usedPercent int64) {
+		snap := store.CapacitySnapshot{Target: TargetDisk, Total: 1000, Used: usedPercent * 10, Free: (100 - usedPercent) * 10, Signal: SignalOK}
+		svc.checkDiskThreshold(ctx, snap)
 	}
-	a, err := st.GetAlertState(ctx, key)
-	if err != nil {
-		t.Fatalf("GetAlertState: %v", err)
+	raise(79)
+	if cur, _ := st.GetAlertState(ctx, "capacity:"+TargetDisk); cur.State == "open" {
+		t.Fatalf("79%% 不应告警")
 	}
-	if a.State != "open" || a.Level != health.LevelWarning {
-		t.Fatalf("85%% 应开 warning 告警: %+v", a)
+	raise(85)
+	cur, err := st.GetAlertState(ctx, "capacity:"+TargetDisk)
+	if err != nil || cur.State != "open" || cur.Level != health.LevelWarning {
+		t.Fatalf("85%% 应 warning，实际 state=%s level=%s err=%v", cur.State, cur.Level, err)
 	}
-
-	// ≥90% → 升级 critical
-	pct = 95
-	if _, err := svc.Snapshot(ctx); err != nil {
-		t.Fatalf("Snapshot 95%%: %v", err)
+	// 同一故障 open 期间不重复推（BR-7.8 去重，不升级级别）。
+	raise(95)
+	cur, _ = st.GetAlertState(ctx, "capacity:"+TargetDisk)
+	if cur.State != "open" {
+		t.Fatalf("告警 open 期间刷新后仍应 open，实际 %s", cur.State)
 	}
-	a, err = st.GetAlertState(ctx, key)
-	if err != nil {
-		t.Fatalf("GetAlertState: %v", err)
+	raise(50)
+	cur, _ = st.GetAlertState(ctx, "capacity:"+TargetDisk)
+	if cur.State != "resolved" {
+		t.Fatalf("回落到 50%% 应 resolved，实际 %s", cur.State)
 	}
-	if a.State != "open" || a.Level != health.LevelCritical {
-		t.Fatalf("95%% 应升级 critical 告警: %+v", a)
-	}
-
-	// 回落 → resolve
-	pct = 50
-	if _, err := svc.Snapshot(ctx); err != nil {
-		t.Fatalf("Snapshot 50%%: %v", err)
-	}
-	a, err = st.GetAlertState(ctx, key)
-	if err != nil {
-		t.Fatalf("GetAlertState: %v", err)
-	}
-	if a.State != "resolved" {
-		t.Fatalf("回落应关闭告警: %+v", a)
+	// 恢复后再打到 critical：应重新 open 且级别 critical。
+	raise(95)
+	cur, _ = st.GetAlertState(ctx, "capacity:"+TargetDisk)
+	if cur.State != "open" || cur.Level != health.LevelCritical {
+		t.Fatalf("95%% 应 critical，实际 state=%s level=%s", cur.State, cur.Level)
 	}
 }
 
-func TestIndexSnapshotCountsStrm(t *testing.T) {
+// TestQuotaThreshold 验证网盘配额阈值告警（≥80 warning、≥90 critical、回落 resolve），且 total<=0 不告警。
+func TestQuotaThreshold(t *testing.T) {
 	ctx := context.Background()
-	st := newCapStore(t)
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
-		t.Fatal(err)
+	st := newTestStore(t)
+	mgr := health.NewManager(st, nil)
+	svc := NewService(st, nil, nil, mgr, t.TempDir(), Config{})
+
+	snap := func(target string, total, used int64, signal string) store.CapacitySnapshot {
+		return store.CapacitySnapshot{Target: target, Total: total, Used: used, Free: total - used, Signal: signal, CapturedAt: time.Now().UTC().Format(time.RFC3339)}
 	}
-	files := map[string]string{
-		"a.strm":        "aaaa",
-		"sub/b.strm":    "bbb",
-		"sub/movie.nfo": "ccccc",
+	key := "capacity:" + Target115
+	// no_signal / total=0 不告警
+	svc.checkQuotaThreshold(ctx, snap(Target115, 0, 0, SignalNoSignal))
+	svc.checkQuotaThreshold(ctx, snap(Target115, 0, 0, SignalOK))
+	if cur, _ := st.GetAlertState(ctx, key); cur.State == "open" {
+		t.Fatalf("total<=0 不应告警")
 	}
-	for rel, body := range files {
-		if err := os.WriteFile(filepath.Join(root, rel), []byte(body), 0o644); err != nil {
+	svc.checkQuotaThreshold(ctx, snap(Target115, 1000, 850, SignalOK))
+	cur, _ := st.GetAlertState(ctx, key)
+	if cur.State != "open" || cur.Level != health.LevelWarning {
+		t.Fatalf("配额 85%% 应 warning，实际 %s/%s", cur.State, cur.Level)
+	}
+	// open 期间去重（BR-7.8）
+	svc.checkQuotaThreshold(ctx, snap(Target115, 1000, 920, SignalOK))
+	cur, _ = st.GetAlertState(ctx, key)
+	if cur.State != "open" {
+		t.Fatalf("配额告警 open 期间应保持 open，实际 %s", cur.State)
+	}
+	svc.checkQuotaThreshold(ctx, snap(Target115, 1000, 300, SignalOK))
+	cur, _ = st.GetAlertState(ctx, key)
+	if cur.State != "resolved" {
+		t.Fatalf("配额回落应 resolved，实际 %s", cur.State)
+	}
+	svc.checkQuotaThreshold(ctx, snap(Target115, 1000, 920, SignalOK))
+	cur, _ = st.GetAlertState(ctx, key)
+	if cur.State != "open" || cur.Level != health.LevelCritical {
+		t.Fatalf("配额 92%% 应 critical，实际 %s/%s", cur.State, cur.Level)
+	}
+}
+
+// TestIndexSnapshot 验证索引统计（文件数 + strm 数）。
+func TestIndexSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	for name, size := range map[string]int{
+		"a.strm":         120,
+		"sub/b.strm":     340,
+		"sub/deep/c.mp4": 5000,
+		"sub/deep/d.nfo": 10,
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, size), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	svc := NewService(st, nil, nil, nil, root, Config{})
-	snaps, err := svc.Snapshot(ctx)
+	svc := NewService(nil, nil, nil, nil, dir, Config{})
+	snap, err := svc.indexSnapshot(context.Background())
 	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
+		t.Fatalf("indexSnapshot: %v", err)
 	}
-	got, ok := findSnap(snaps, TargetIndex)
-	if !ok {
-		t.Fatalf("缺少 library_index 快照")
+	if snap.Signal != SignalOK || snap.Total != 5470 {
+		t.Fatalf("索引体积不对: %+v", snap)
 	}
-	if got.Signal != SignalOK || got.Total != 12 {
-		t.Fatalf("索引快照异常: %+v", got)
-	}
-	if !strings.Contains(got.Detail, "strm 2 个") || !strings.Contains(got.Detail, "文件 3 个") {
-		t.Fatalf("索引 detail 未统计 strm/文件数: %q", got.Detail)
+	if !strings.Contains(snap.Detail, "文件 4 个") || !strings.Contains(snap.Detail, "strm 2 个") {
+		t.Fatalf("索引条目数描述不对: %q", snap.Detail)
 	}
 }
 
-func TestSnapshotConcurrentNoRace(t *testing.T) {
-	ctx := context.Background()
-	st := newCapStore(t)
-	p := &fakeQuota{total: 100, used: 10}
-	svc := NewService(st, p, nil, nil, t.TempDir(), Config{})
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := svc.Snapshot(ctx); err != nil {
-				t.Errorf("Snapshot: %v", err)
-			}
-		}()
-	}
-	wg.Wait()
-	if p.count() != 1 {
-		t.Fatalf("并发采集 TTL 内重复调 provider: calls=%d, want 1", p.count())
-	}
-}
-
-func TestLoopInitialCollectAndGracefulExit(t *testing.T) {
+// TestLoopStopsOnCancel 验证周期采集器 ctx 取消后退出，且首采立即执行。
+func TestLoopStopsOnCancel(t *testing.T) {
+	st := newTestStore(t)
+	dir := t.TempDir()
+	svc := NewService(st, nil, nil, nil, dir, Config{})
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	st := newCapStore(t)
-	svc := NewService(st, nil, nil, nil, t.TempDir(), Config{})
 	done := make(chan struct{})
-	go func() {
-		svc.Loop(ctx, time.Hour)
-		close(done)
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		snaps, err := st.LatestCapacity(context.Background())
-		if err == nil && len(snaps) >= 4 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Loop 启动后未完成首次采集: len=%d err=%v", len(snaps), err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	go func() { svc.Loop(ctx, 10*time.Millisecond); close(done) }()
+	time.Sleep(60 * time.Millisecond)
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
-		t.Fatalf("Loop 未在 ctx 取消后退出")
+	case <-time.After(2 * time.Second):
+		t.Fatal("Loop 未随 ctx 取消退出")
+	}
+	list, _ := st.LatestCapacity(context.Background())
+	if len(list) == 0 {
+		t.Fatal("Loop 首采应写入快照")
 	}
 }

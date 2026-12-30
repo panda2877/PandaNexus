@@ -61,7 +61,11 @@
 - **接线**（`cmd/pandanexus/serve.go`）：`capacity.enabled=true` 时构造 `capacity.Service`（注入 store、`srv.Alerts()` 共享告警管理器、`media.root`、115/夸克配额适配器），启动后 `go capSvc.Loop(ctx, cfg.Capacity.Interval)`：启动即采一次，之后每 `interval` 一次，`ctx` 取消优雅退出；单次失败只记日志不 panic、不阻塞主流程。
 - **配额 TTL 跨重启生效**（`internal/capacity/capacity.go`）：TTL 判定从内存 map 改为读取快照表 `capacity_snapshot` 中该 target 最近一条的 `captured_at`（`LatestCapacity`），进程重启不打断 30 分钟缓存节奏；内存 `lastQuota` 仅作 store 不可用/写库失败时的兜底。`Snapshot` 串行化，避免并发重复调网盘。
 - **宿主盘告警**：`checkDiskThreshold` 走 `health.Manager.Raise/Resolve`，去重键 `capacity:host_disk`；同一告警 open 时级别变化（warning↔critical）会先关闭再按新级别重报，回落到阈值下自动 resolve。
-- **配额适配器现状**（`internal/capacity/providers.go`，仍挂 M-11）：当前 `NewP115QuotaProvider` / `NewQuarkQuotaProvider` 为「明确的无信号源适配器」——不发任何 HTTP 请求、恒返回错误，由服务落 `no_signal`（不伪造 0/假数据）。M-11 实测接入后必须：走 `internal/httpclient` 直连（115/夸克不走代理）、计入 BR-2 只读节流（115 需经 `p115InCooldown` → `p115Pacer().Wait` → `p115OnRateLimit`，模板 `internal/server/netdisk_dirs.go:39-60`）、仅在 TTL 到期后调用。
+- **配额适配器**（`internal/capacity/quota_115.go` / `quota_quark.go` + `internal/netdisk/p115_space.go` / `quark_quota.go` / `quota_parse.go`）：
+  - 真实适配器已实现，但由 **`capacity.quota_probe`（默认 `false`）** 开关控制：`false` 时 `serve.go` 注入 `capacity.DisabledQuota(...)`（恒无信号源桩，不发任何 HTTP 请求），两个配额目标恒记 `no_signal`；`true` 才组装 `capacity.P115Quota` / `capacity.QuarkQuota`。理由：两个配额端点与字段均为推断、未经 M-11 真机实测，按 BR-R1 风控优先不在生产发未验证请求。
+  - 115 适配器经 `server.P115QuotaThrottle()` 注入的共享节流/冷却/风控回调（`p115InCooldown` → `pacer.Wait` → `p115OnRateLimit`）；夸克无共享冷却设施（仅 `quota_ttl` 兜底，已知缺口）。
+  - 解析不到 `total` + `used`（或 `total` + `free`）一律返回 error → 服务记 `no_signal`，绝不伪造 0。
+  - M-11 真机实测后：核对端点与字段 → 改 `internal/netdisk/p115_space.go` / `quark_quota.go` / `quota_parse.go` 候选键 → 用户确认后再把 `capacity.quota_probe` 置 `true`。
 - **测试**：`internal/capacity/capacity_test.go` 覆盖 TTL 命中不重复调、TTL 到期再调、重启后按快照表 `captured_at` 继续缓存、provider 报错 → `no_signal`、磁盘 80/90 阈值 warning/critical/恢复、`indexSnapshot` 统计 strm 数、并发 `Snapshot` 不重复调（`go test -race`）；`internal/config/config_test.go` 覆盖 `capacity.*` 默认值与 YAML 覆盖。
 
 ### 2. 展示层与 API
@@ -81,7 +85,7 @@
 - [ ] M-10 盒子磁盘容量与可用空间（⏸ 挂起，待迁盒子实测）
 - [ ] M-11 配额查询接口实际能力与字段（⏸ 挂起，待连内网实测；当前两配额目标恒为 `no_signal`）
 - [ ] I-6 磁盘阈值 80% / 90% 是否调整（待实测后调参）
-- [ ] 配额超阈值告警（BR-9.3 分级告警目前仅宿主盘有；115/夸克配额告警待 M-11 接入后补）
+- [ ] `capacity.quota_probe` 何时开启（默认 false；需先完成 M-11 真机实测并由用户确认）
 
 
 ## 关键决策记录
@@ -102,3 +106,61 @@
 
 - 配额查询属额外网盘调用，需计入限速预算
 - 频繁扫库统计体积会增加磁盘 IO（限频）
+
+## 实现落地 · 采集与接线
+
+> 代码位置：`internal/capacity/`（`capacity.go` 服务 + 周期采集、`quota_115.go` / `quota_quark.go` 适配器）、
+> `internal/netdisk/p115_space.go`、`internal/netdisk/quark_quota.go`、`internal/netdisk/quota_parse.go`、
+> `internal/server/capacity_wire.go`（桥接，纯新增）、`cmd/pandanexus/serve.go` 装配。
+
+### 配置键与默认值（`internal/config/config.go` → `Config.Capacity`）
+
+```yaml
+capacity:
+  enabled: true                  # 是否启用周期容量采集
+  interval: 10m                  # 采集周期（duration，yaml 按 time.ParseDuration 解析）
+  quota_ttl: 30m                 # 网盘配额缓存周期（BR-R1：窗口内不重复调网盘）
+  disk_warn_percent: 80          # 宿主盘 / 配额 warning 阈值（%）
+  disk_critical_percent: 90      # 宿主盘 / 配额 critical 阈值（%）
+  quota_probe: false             # 是否真向 115/夸克发配额请求（默认 false：端点与字段待 M-11 实测）
+```
+
+缺省值与 `config.Default()` 一致；`enabled` 显式 false 才关闭（缺段时默认 true），其余字段 <=0 回填默认。
+`service.Snapshot` 另保留 `QuotaTTL<=0 → 30m`、`WarnPercent<=0 → 80`、`CriticalPercent<=0 → 90` 的兜底语义。
+
+### 采集节奏（`capacity.Service.Loop`）
+
+- `serve.go` 在 `capacity.enabled` 时构造 `capacity.Service` 并 `go svc.Loop(ctx, interval)`：
+  启动后**立即首采一次**，之后每 `interval` 采一次，`ctx` 取消即退出（对齐 `health.ProbeLoop`）。
+- 单轮 panic 自行 recover，错误只写日志，不阻塞主流程。
+- 每轮写入 4 个 target：`p115` / `quark`（配额，受 TTL 缓存）、`host_disk`（statfs，含写入余量）、
+  `library_index`（媒体库根扫盘：文件总数、strm 数、总体积，写在 `detail`）。
+- 依赖注入：`health.Manager` 复用 serve.go 既有实例（作 `health.Alerter`）；凭据读 `server.NetdiskCookie(ctx, "p115"|"quark")`
+  （凭据库优先、config 兜底，复用既有 `p115Cookie` / `quarkCookie`）。
+
+### TTL 口径（BR-R1 修正：以快照表为准，失败也计 TTL）
+
+- 判定：`capacity_snapshot` 里该 target 最近一条（`store.LatestCapacity`）的 `captured_at` + `quota_ttl` 未到期 → 跳过调用、
+  回填最近快照。**进程重启不丢节奏**；`Service` 内的 `lastQuota` 仅作进程内短路，不是判定依据。
+- **失败也落一条 `signal=no_signal` 快照并计入 TTL**：窗口内不再重试（此前缺陷是失败不写时间戳 → 每轮都打网盘接口，违反风控优先）。
+- `no_signal` 快照的 `total/used/free` 恒为 0 且 `signal!="ok"`，展示层必须按 `signal` 判定「无信号源」，
+  不得把 0 当成真实容量；`total<=0` 不参与阈值告警与恢复判定。
+- `Snapshot` 全程持 `Service.mu` 串行：并发触发不会两次击穿到网盘。
+
+### 配额适配器现状与待 M-11 真机验证
+
+| 目标 | 调用 | 凭据 | 节流 | 端点 / 字段 |
+|---|---|---|---|---|
+| `p115` | `netdisk.P115.Space(ctx, cookie)` → `GET {WebBase}/user/space?t=<unix秒>`，复用 `setWebHeaders` 与统一 UA | `NetdiskCookie("p115")` | **受共享节流保护**：`server.P115QuotaThrottle()` 注入既有 `p115InCooldown` / 共享 `pacer`（读间隔 1s 默认）/ `p115OnRateLimit`（命中风控升级 `account_cooldown` 档位）；冷却中直接跳过不请求 | **端点与字段为推断，待 M-11 真机验证**（候选：`/user/space`、`/files/space`、`/user/info`；字段见 `internal/netdisk/quota_parse.go` 候选键表） |
+| `quark` | `netdisk.Quark.Quota(ctx, cookie)` → 复用 `do(..., "/member", ...)`（与既有 5 分钟探活同一端点） | `NetdiskCookie("quark")` | 夸克目前无共享冷却器：**不新建冷却表**，仅靠 `quota_ttl` 兜底；首次失败记 `no_signal` + 日志 | **字段为推断，待 M-11 真机验证**（`total_capacity` / `total` / `capacity`、`use_capacity` / `used_capacity` / `used` 等候选，含一层嵌套） |
+
+- 解析：数字 / 数字字符串 / `{size:...}` 对象宽容解析（`flexInt64`）；必须解析到 total 与 used（或 total 与 free 推导），
+  **解析不到一律返回 error → 服务记 `no_signal`，绝不伪造 0**。
+- 风控判定（115，与 `internal/organize` 同口径）：HTTP 429/405/418，或响应体含 `590075|770004|911|频繁|稍后再试|风控`；
+  认证类错误码（99 等）通过 `ErrP115API` 返回。夸克认证失效沿用 `netdisk.QuarkAuthExpired`（code 31001/14001）。
+- 两端点均可用 `WebBase` / `Base` 覆盖做 httptest，测试不发真实网络请求。
+
+### 阈值告警（缺陷 B 补齐）
+
+- 复用 `health.Manager.Raise/Resolve`，与宿主盘同口径：`≥warn` → `warning`，`≥critical` → `critical`，回落到 `warn` 以下 → `Resolve`。
+- key：宿主盘 `capacity:host_disk`；网盘配额 `capacity:p115` / `capacity:quark`；`total<=0` 或 `signal!="ok"` 不告警也不判恢复。

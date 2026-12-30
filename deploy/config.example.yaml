@@ -179,12 +179,13 @@ health:
   failed_task_threshold: 5    # 失败转存任务数告警阈值
   organize_stuck_minutes: 60  # 待整理滞留时长阈值（分钟）
 
-capacity:                     # BR-9 容量与配额采集（115/夸克配额 + 宿主盘 + 媒体库索引）
-  enabled: true               # 是否启用周期采集（默认 true）
-  interval: 10m               # 采集周期（duration，默认 10m，与 BR-7 深探测同节奏）
-  quota_ttl: 30m              # 网盘配额缓存 TTL（duration，默认 30m；BR-R1 风控优先，重启不打断缓存）
-  disk_warn_percent: 80       # 宿主盘 ≥ 该占比触发 warning
-  disk_critical_percent: 90   # 宿主盘 ≥ 该占比触发 critical
+capacity:                     # BR-9 容量与配额采集（宿主盘 / 媒体库索引 / 115 与夸克配额）
+  enabled: true               # 是否启用周期采集（失败只记日志，不阻塞主流程）
+  interval: 10m               # 采集周期（Go duration 写法，如 10m / 30s）
+  quota_ttl: 30m              # 网盘配额缓存周期：窗口内不重复调网盘接口（BR-R1，失败也计窗口）
+  disk_warn_percent: 80       # 占用率达到即 warning 告警（宿主盘与网盘配额同口径，回落自动恢复）
+  disk_critical_percent: 90   # 占用率达到即 critical 告警
+  quota_probe: false          # 是否真向 115/夸克发起配额查询（默认 false：端点与字段为推断，待 M-11 真机实测；关闭时不发网盘请求，配额记「无信号源」）
 
 transfer:                     # BR-2 转存 / 跨盘复制（115 风控保守值，非官方阈值）
   backoff_sec: [60, 120, 240, 480]  # 失败退避序列（秒），超上限转人工
