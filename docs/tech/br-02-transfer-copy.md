@@ -86,7 +86,7 @@
 - **风控响应 → 立即停该账号所有任务**（任务落 `rate_limited`，凭据标 `rate_limited`），并在 `account_cooldown` 表持久化冷却：
   阶梯 **60s → 5min → 15min → 30min** 升级，冷却未到期该账号所有任务跳过（不消耗 attempts），到期自动恢复 `ok`；
   下一次成功任务清除升级档位；人工 `UnblockAccount`/重新绑定也清除。进程重启不清零。
-- **夜间执行窗口（`transfer.night_window`，可选，默认空=不限制）**：本地时区 `HH:MM-HH:MM`（支持跨午夜如 `23:00-06:00`）；窗口外 worker 不启动新任务（任务留 `pending`，到点自动开始），已启动的任务跑完当前文件后下一轮不再启动新任务；页面 `/transfers` 显示窗口与暂停状态，启动日志打印窗口。实现：`internal/transfer/window.go`（`ParseNightWindow` / `NightWindow.Contains`），`Service.InNightWindow()`，校验在 `internal/config/config.go:Validate`。
+- **夜间执行窗口（`transfer.night_window` + `transfer.night_window_tz`，可选，默认空=不限制）**：`HH:MM-HH:MM`（支持跨午夜如 `23:00-06:00`），按 `night_window_tz`（IANA 名，如 `Asia/Shanghai`；空=服务器本地时区；**服务器为 UTC 时必须指定**）判定；窗口外 worker 不启动新任务（任务留 `pending`，到点自动开始），已启动的任务跑完当前文件后下一轮不再启动新任务；页面 `/transfers` 显示窗口与暂停状态，启动日志打印窗口。实现：`internal/transfer/window.go`（`ParseNightWindow` / `ParseNightWindowIn` / `NightWindow.Contains`，`cmd/pandanexus/main.go` 内嵌 `time/tzdata`），`Service.InNightWindow()`，校验在 `internal/config/config.go:Validate`。
 - 数值已由 V-4 / V-6 实测回填（见「M-4 / V-4 / V-6 限速实测」）——默认值保守保留余量。
 
 ### 7. 任务状态机

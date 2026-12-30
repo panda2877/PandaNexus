@@ -8,6 +8,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	// 内嵌时区库：transfer.night_window_tz 用 time.LoadLocation，不依赖宿主是否装 tzdata。
+	_ "time/tzdata"
 
 	"pandanexus/internal/store"
 	"pandanexus/internal/strm"

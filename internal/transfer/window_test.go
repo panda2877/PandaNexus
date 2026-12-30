@@ -118,3 +118,27 @@ func TestFromConfigNightWindow(t *testing.T) {
 		t.Fatalf("空配置应为未启用: %+v", cfg.NightWindow)
 	}
 }
+
+// TestNightWindowWithTimezone 确认窗口按指定时区判定（服务器 UTC 时写北京时间窗口）。
+func TestNightWindowWithTimezone(t *testing.T) {
+	w, err := ParseNightWindowIn("02:00-08:00", "Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 北京时间 02:00 = UTC 18:00（前一天）
+	if !w.Contains(time.Date(2026, 1, 1, 18, 0, 0, 0, time.UTC)) {
+		t.Fatal("UTC 18:00 应为北京时间 02:00，在窗口内")
+	}
+	if w.Contains(time.Date(2026, 1, 1, 3, 0, 0, 0, time.UTC)) {
+		t.Fatal("UTC 03:00 应为北京时间 11:00，不在窗口内")
+	}
+	if w.Contains(time.Date(2026, 1, 1, 0, 30, 0, 0, time.UTC)) {
+		t.Fatal("UTC 00:30 应为北京时间 08:30，不在窗口内")
+	}
+	if w.Contains(time.Date(2026, 1, 1, 17, 59, 0, 0, time.UTC)) {
+		t.Fatal("UTC 17:59 应为北京时间 01:59，不在窗口内")
+	}
+	if _, err := ParseNightWindowIn("02:00-08:00", "Not/AZone"); err == nil {
+		t.Fatal("非法时区应报错")
+	}
+}

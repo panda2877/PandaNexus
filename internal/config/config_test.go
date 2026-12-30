@@ -292,3 +292,20 @@ func TestNightWindowValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestNightWindowTZValidation(t *testing.T) {
+	write := func(yaml string) (Config, error) {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(p)
+	}
+	base := "organize:\n  inbox_dir: 待整理\nmedia:\n  root: " + t.TempDir() + "\n"
+	if _, err := write(base + "transfer:\n  night_window: \"02:00-08:00\"\n  night_window_tz: \"Asia/Shanghai\"\n"); err != nil {
+		t.Fatalf("合法时区应通过: %v", err)
+	}
+	if _, err := write(base + "transfer:\n  night_window: \"02:00-08:00\"\n  night_window_tz: \"Not/AZone\"\n"); err == nil {
+		t.Error("非法时区应报错")
+	}
+}

@@ -15,6 +15,9 @@ type NightWindow struct {
 	Enabled bool
 	Start   time.Duration // 自当日 00:00 起的时长（分钟精度）
 	End     time.Duration
+	// Loc 是窗口判定的时区（nil = 服务器本地时区）。服务器多为 UTC，
+	// 面向用户的「02:00-08:00」通常指北京时间，故用 night_window_tz 显式指定。
+	Loc *time.Location
 }
 
 // ParseNightWindow 解析 "HH:MM-HH:MM"；空串返回未启用的窗口（不限制）。
@@ -50,12 +53,34 @@ func parseClock(s string) (time.Duration, error) {
 	return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute, nil
 }
 
-// Contains 判断 t（本地时区）是否在窗口内；未启用时恒为 true（不限制）。
+// ParseNightWindowIn 解析 "HH:MM-HH:MM" 并指定判定时区（IANA 名，如 "Asia/Shanghai"；空 = 服务器本地时区）。
+func ParseNightWindowIn(s, tz string) (NightWindow, error) {
+	w, err := ParseNightWindow(s)
+	if err != nil {
+		return NightWindow{}, err
+	}
+	tz = strings.TrimSpace(tz)
+	if tz == "" {
+		return w, nil
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return NightWindow{}, fmt.Errorf("夜间窗口时区非法 %q: %w", tz, err)
+	}
+	w.Loc = loc
+	return w, nil
+}
+
+// Contains 判断 t 是否在窗口内（按窗口时区，nil 为服务器本地时区）；未启用时恒为 true（不限制）。
 func (w NightWindow) Contains(t time.Time) bool {
 	if !w.Enabled {
 		return true
 	}
-	lt := t.Local()
+	loc := w.Loc
+	if loc == nil {
+		loc = time.Local
+	}
+	lt := t.In(loc)
 	cur := time.Duration(lt.Hour())*time.Hour + time.Duration(lt.Minute())*time.Minute + time.Duration(lt.Second())*time.Second
 	if w.Start < w.End {
 		return cur >= w.Start && cur < w.End

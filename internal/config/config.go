@@ -244,6 +244,9 @@ type Transfer struct {
 	// NightWindow 是夜间执行窗口（本地时区，"HH:MM-HH:MM"，支持跨午夜如 "23:00-06:00"）：
 	// 窗口外 worker 不启动新任务（任务留 pending，到点自动开始）；空 = 不限制（默认）。
 	NightWindow string `yaml:"night_window" json:"night_window"`
+	// NightWindowTZ 是夜间窗口的判定时区（IANA 名如 "Asia/Shanghai"；空 = 服务器本地时区）。
+	// 服务器多为 UTC，写 "02:00-08:00" 时应同时指定该时区，否则按 UTC 判定。
+	NightWindowTZ string `yaml:"night_window_tz" json:"night_window_tz"`
 }
 
 // Default 返回缺省配置。
@@ -462,6 +465,11 @@ func (c Config) Validate() error {
 	if nw := strings.TrimSpace(c.Transfer.NightWindow); nw != "" {
 		if err := validateNightWindow(nw); err != nil {
 			return fmt.Errorf("config: transfer.night_window 非法: %w", err)
+		}
+	}
+	if tz := strings.TrimSpace(c.Transfer.NightWindowTZ); tz != "" {
+		if _, err := time.LoadLocation(tz); err != nil {
+			return fmt.Errorf("config: transfer.night_window_tz 非法: %q", tz)
 		}
 	}
 	return nil
