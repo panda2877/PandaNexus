@@ -23,11 +23,16 @@ import (
 )
 
 // Config 是报告服务参数。
+// 三项留存参数的口径：
+//   - RawRetention / SumRetention：0 表示用默认值（7 天 / 90 天）；< 0 表示该层不做按时间清理；
+//   - MaxBytes：0 表示用默认值（200MB）；< 0 表示不限总量；
+//   - config.yaml 的 `report.*` 由 config.Report.RetentionDurations() 映射到这里的语义
+//     （天数 <= 0 → 负值）。
 type Config struct {
 	Dir          string
-	RawRetention time.Duration // 默认 7 天
-	SumRetention time.Duration // 默认 90 天
-	MaxBytes     int64         // 默认 200MB
+	RawRetention time.Duration // 原始层保留期；0 = 默认 7 天；< 0 = 不清理
+	SumRetention time.Duration // 派生摘要保留期；0 = 默认 90 天；< 0 = 不清理
+	MaxBytes     int64         // 报告目录总量上限；0 = 默认 200MB；< 0 = 不限
 	Now          func() time.Time
 }
 
@@ -38,14 +43,15 @@ type Service struct {
 }
 
 // NewService 构造报告服务。
+// 注意：只有 0 才回填默认值；负值是「显式关闭」（不清理 / 不限总量），必须保留原样。
 func NewService(st *store.Store, cfg Config) *Service {
-	if cfg.RawRetention <= 0 {
+	if cfg.RawRetention == 0 {
 		cfg.RawRetention = 7 * 24 * time.Hour
 	}
-	if cfg.SumRetention <= 0 {
+	if cfg.SumRetention == 0 {
 		cfg.SumRetention = 90 * 24 * time.Hour
 	}
-	if cfg.MaxBytes <= 0 {
+	if cfg.MaxBytes == 0 {
 		cfg.MaxBytes = 200 << 20
 	}
 	if cfg.Now == nil {
@@ -375,38 +381,92 @@ func diffMaps(prefix string, a, b map[string]any, out *[]string) {
 
 // ---------- 留存与上限 ----------
 
-// EnforceRetention 清理超期 raw/摘要，并执行总量上限（删最旧）。
-func (s *Service) EnforceRetention(_ context.Context) error {
+// EnforceRetention 清理超期 raw/摘要文件与对应 DB 行，并执行总量上限（按天删最旧档），
+// 最后把当前生效策略写入 retention_policy（name="report"）。
+// 语义：RawRetention / SumRetention / MaxBytes < 0 分别表示「该层不按时间清理 / 不限总量」。
+// 清理口径：按天档（UTC 日期 "20060102"）比较，整档早于 cutoff 才删；
+// 文件与 report_artifact 行、以及摘要层对应的 report 主记录同步删除。
+func (s *Service) EnforceRetention(ctx context.Context) error {
 	now := s.cfg.Now()
-	// raw 保留期
-	if days, err := listDirDays(filepath.Join(s.cfg.Dir, "raw")); err == nil {
-		for _, d := range days {
-			if t, err := time.Parse("20060102", d); err == nil && now.Sub(t) > s.cfg.RawRetention {
-				_ = os.Remove(filepath.Join(s.cfg.Dir, "raw", d+".jsonl.gz"))
+	var firstErr error
+	note := func(err error) {
+		if err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	// raw 保留期：删 raw 档文件 + 同步删 report_artifact(kind=raw) 过期行。
+	if s.cfg.RawRetention > 0 {
+		cutoffDay := now.Add(-s.cfg.RawRetention).UTC().Format("20060102")
+		if days, err := listDirDays(filepath.Join(s.cfg.Dir, "raw")); err == nil {
+			for _, d := range days {
+				if len(d) == 8 && d < cutoffDay {
+					note(os.Remove(filepath.Join(s.cfg.Dir, "raw", d+".jsonl.gz")))
+				}
+			}
+		}
+		if s.st != nil {
+			_, err := s.st.DeleteReportArtifactsByKindBefore(ctx, "raw", cutoffDay)
+			note(err)
+		}
+	}
+	// 摘要保留期：删 derived 档文件 + 删 report_artifact(kind=derived) 与 report 主记录过期行。
+	if s.cfg.SumRetention > 0 {
+		cutoffDay := now.Add(-s.cfg.SumRetention).UTC().Format("20060102")
+		if days, err := listDirDays(filepath.Join(s.cfg.Dir, "derived")); err == nil {
+			for _, d := range days {
+				if len(d) == 8 && d < cutoffDay {
+					note(os.Remove(filepath.Join(s.cfg.Dir, "derived", d+".json")))
+				}
+			}
+		}
+		if s.st != nil {
+			_, err := s.st.DeleteReportArtifactsByKindBefore(ctx, "derived", cutoffDay)
+			note(err)
+			_, err = s.st.DeleteReportsBeforeDay(ctx, cutoffDay)
+			note(err)
+		}
+	}
+	// 总量上限：按（日期升序、同日 raw 先于 derived）逐档删，直到低于上限；
+	// 删文件同步删对应 artifact 行，删 derived 档时同时删当天 report 主记录。
+	if s.cfg.MaxBytes > 0 {
+		for {
+			if dirSize(s.cfg.Dir) <= s.cfg.MaxBytes {
+				break
+			}
+			oldest, ok := s.oldestDayFile()
+			if !ok {
+				break
+			}
+			if err := os.Remove(oldest.path); err != nil {
+				note(err)
+				break // 删不掉就别死循环
+			}
+			if s.st != nil {
+				_, err := s.st.DeleteReportArtifactsByPath(ctx, oldest.path)
+				note(err)
+				if oldest.kind == "derived" {
+					_, err = s.st.DeleteReportsOnDay(ctx, oldest.day)
+					note(err)
+				}
 			}
 		}
 	}
-	// 摘要保留期
-	if days, err := listDirDays(filepath.Join(s.cfg.Dir, "derived")); err == nil {
-		for _, d := range days {
-			if t, err := time.Parse("20060102", d); err == nil && now.Sub(t) > s.cfg.SumRetention {
-				_ = os.Remove(filepath.Join(s.cfg.Dir, "derived", d+".json"))
-			}
+	// retention_policy 落当前生效策略（可观测：读回即见服务真实采用的保留期与上限；
+	// 配置是权威来源，本表只记录效力，不反读覆盖配置）。
+	if s.st != nil {
+		pol := store.RetentionPolicy{
+			Name:        "report",
+			RawDays:     daysOf(s.cfg.RawRetention),
+			SummaryDays: daysOf(s.cfg.SumRetention),
+			MaxBytes:    s.cfg.MaxBytes,
 		}
+		if pol.MaxBytes < 0 {
+			pol.MaxBytes = 0
+		}
+		note(s.st.UpsertRetentionPolicy(ctx, pol))
 	}
-	// 总量上限：从最旧一天开始删，直到低于上限
-	for {
-		total := dirSize(s.cfg.Dir)
-		if total <= s.cfg.MaxBytes {
-			break
-		}
-		oldest := oldestFile(s.cfg.Dir)
-		if oldest == "" {
-			break
-		}
-		_ = os.Remove(oldest)
-	}
-	return nil
+	return firstErr
 }
 
 // ---------- 工具 ----------
@@ -499,19 +559,61 @@ func dirSize(dir string) int64 {
 	return total
 }
 
-func oldestFile(dir string) string {
-	var files []string
-	filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
-		if err == nil && info != nil && !info.IsDir() {
-			files = append(files, p)
+// dayFile 是按天档文件（raw/derived 两层）。
+type dayFile struct {
+	path string
+	day  string // UTC 日期 "20060102"
+	kind string // raw | derived
+}
+
+// oldestDayFile 返回最旧的按天档文件：日期升序，同日 raw 先于 derived（raw 体积大、保留期短）。
+func (s *Service) oldestDayFile() (dayFile, bool) {
+	var files []dayFile
+	for _, kind := range []string{"raw", "derived"} {
+		dir := filepath.Join(s.cfg.Dir, kind)
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			continue
 		}
-		return nil
-	})
-	if len(files) == 0 {
-		return ""
+		for _, e := range ents {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			i := strings.IndexByte(name, '.')
+			if i <= 0 {
+				continue
+			}
+			files = append(files, dayFile{path: filepath.Join(dir, name), day: name[:i], kind: kind})
+		}
 	}
-	sort.Strings(files)
-	return files[0]
+	if len(files) == 0 {
+		return dayFile{}, false
+	}
+	kindRank := func(k string) int {
+		if k == "raw" {
+			return 0
+		}
+		return 1
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].day != files[j].day {
+			return files[i].day < files[j].day
+		}
+		if kindRank(files[i].kind) != kindRank(files[j].kind) {
+			return kindRank(files[i].kind) < kindRank(files[j].kind)
+		}
+		return files[i].path < files[j].path
+	})
+	return files[0], true
+}
+
+// daysOf 把保留时长换算为整天数（<=0 → 0，即不清理）；写入 retention_policy 用。
+func daysOf(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	return int(d / (24 * time.Hour))
 }
 
 // CopyN 便于测试读取。

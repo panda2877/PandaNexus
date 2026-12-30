@@ -35,7 +35,43 @@ type Config struct {
 	Notifier Notifier `yaml:"notifier" json:"notifier"`
 	Health   Health   `yaml:"health" json:"health"`
 	Capacity Capacity `yaml:"capacity" json:"capacity"`
+	Report   Report   `yaml:"report" json:"report"`
 	Exposure Exposure `yaml:"exposure" json:"exposure"`
+}
+
+// Report 是 BR-11 报告留存与上限配置（默认值见 Default）。
+// 语义与 search.history_days / health.record_retention_days 同口径：
+// 天数 <= 0 表示该层不做按时间清理；max_total_bytes <= 0 表示不做总量上限。
+// 清理由 serve 启动时与每日定时触发（EnforceRetention），同时落 retention_policy。
+type Report struct {
+	RawRetentionDays     int   `yaml:"raw_retention_days" json:"raw_retention_days"`         // raw 原始层保留天数，默认 7；<= 0 表示不清理
+	SummaryRetentionDays int   `yaml:"summary_retention_days" json:"summary_retention_days"` // derived 摘要层保留天数，默认 90；<= 0 表示不清理
+	MaxTotalBytes        int64 `yaml:"max_total_bytes" json:"max_total_bytes"`               // 报告目录总量上限（字节），默认 209715200（200MB）；<= 0 表示不限
+}
+
+// BR-11 报告留存缺省值（raw 7 天 / 摘要 90 天 / 总量 200MB）。
+const (
+	DefaultReportRawRetentionDays     = 7
+	DefaultReportSummaryRetentionDays = 90
+	DefaultReportMaxTotalBytes        = 200 << 20 // 209715200
+)
+
+// RetentionDurations 把 report: 配置段换算成 report.Service 的入参语义：
+// 天数 > 0 → 对应时长；<= 0 → -1（通知 report 包「该项不清理」）；
+// max_total_bytes > 0 → 字节上限；<= 0 → -1（不限总量）。
+// report.Config 的 0 表示「用默认值」，所以这里必须把「显式关闭」映射成负值。
+func (r Report) RetentionDurations() (raw, summary time.Duration, maxBytes int64) {
+	raw, summary, maxBytes = -1, -1, -1
+	if r.RawRetentionDays > 0 {
+		raw = time.Duration(r.RawRetentionDays) * 24 * time.Hour
+	}
+	if r.SummaryRetentionDays > 0 {
+		summary = time.Duration(r.SummaryRetentionDays) * 24 * time.Hour
+	}
+	if r.MaxTotalBytes > 0 {
+		maxBytes = r.MaxTotalBytes
+	}
+	return raw, summary, maxBytes
 }
 
 // Health 是 BR-7 周期巡检与深探测阈值配置（默认值见 Default）。
@@ -488,6 +524,11 @@ func Default() Config {
 		},
 		Library: Library{AutoIndex: true, BatchIndexLimit: 0, BatchMinGapMS: 1000},
 		Guard:   Guard{Enabled: true, IntervalSec: 60},
+		Report: Report{
+			RawRetentionDays:     DefaultReportRawRetentionDays,
+			SummaryRetentionDays: DefaultReportSummaryRetentionDays,
+			MaxTotalBytes:        DefaultReportMaxTotalBytes,
+		},
 		Health: Health{
 			Enabled:               true,
 			AliveIntervalSec:      60,
@@ -682,6 +723,8 @@ func (c *Config) ApplyDefaults() {
 	}
 	// health.record_retention_days 不在这里回填：Default() 已给 30，Load 未配置时自然保持 30；
 	// 显式配 0/负数表示「不清理」，回填会破坏该语义（与 search.history_days 同口径）。
+	// report.* 同理不回填：Default() 已给 7/90/200MB；显式 0/负数表示不清理 / 不限总量，
+	// 由 Report.RetentionDurations() 映射成 report.Config 的负值（0 在 report 包里是「用默认值」）。
 	if c.Health.InvalidRatioThreshold <= 0 {
 		c.Health.InvalidRatioThreshold = d.Health.InvalidRatioThreshold
 	}
@@ -775,6 +818,13 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Media.Root) == "" {
 		return fmt.Errorf("config: media.root 不能为空")
+	}
+	// report 留存：两层都启用时，raw 保留天数不应超过摘要（否则摘要档与 report 主记录
+	// 会比对应的原始层先被清掉，回看原始值时无档可读）。任一层 <= 0（不清理）时不做此约束。
+	if c.Report.RawRetentionDays > 0 && c.Report.SummaryRetentionDays > 0 &&
+		c.Report.RawRetentionDays > c.Report.SummaryRetentionDays {
+		return fmt.Errorf("config: report.raw_retention_days(%d) 不应大于 report.summary_retention_days(%d)",
+			c.Report.RawRetentionDays, c.Report.SummaryRetentionDays)
 	}
 	if nw := strings.TrimSpace(c.Transfer.NightWindow); nw != "" {
 		if err := validateNightWindow(nw); err != nil {

@@ -46,7 +46,8 @@ func runDegradeDrill(ctx context.Context, cfg config.Config, st *store.Store, li
 }
 
 func newPlaybackDrill(cfg config.Config, st *store.Store, entryBase string, threshold float64) *playbackdrill.Service {
-	rep := report.NewService(st, report.Config{Dir: cfg.Data.Dir})
+	rawRet, sumRet, maxBytes := cfg.Report.RetentionDurations()
+	rep := report.NewService(st, report.Config{Dir: cfg.Data.Dir, RawRetention: rawRet, SumRetention: sumRet, MaxBytes: maxBytes})
 	return playbackdrill.New(st, rep, playbackdrill.Config{
 		Root:           cfg.Media.Root,
 		DefaultUA:      cfg.Playback.DefaultUA,

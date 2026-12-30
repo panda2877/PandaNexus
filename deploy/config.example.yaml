@@ -195,6 +195,11 @@ capacity:                     # BR-9 容量与配额采集（宿主盘 / 媒体�
     p115: false               # 115 配额端点与字段为推断，待 M-11 真机核对后再开（BR-R1 风控优先）
     quark: true               # 夸克：GET /member 字段 2026-12-30 真机实测命中，可开（只读且受 quota_ttl 30m 限频）
 
+report:                       # BR-11 报告留存与上限（raw 探测原文 / derived 摘要，按天分档）
+  raw_retention_days: 7       # raw 原始层保留天数，默认 7；<= 0 表示不清理（启动与每日各清理一次）
+  summary_retention_days: 90  # derived 摘要保留天数，默认 90；<= 0 表示不清理（清理时同步删 report 主记录）
+  max_total_bytes: 209715200  # 报告目录总量上限（字节，默认 200MB）；<= 0 表示不限；超限按最旧一天优先删档并同步 DB 行
+
 transfer:                     # BR-2 转存 / 跨盘复制（115 风控保守值，非官方阈值）
   backoff_sec: [60, 120, 240, 480]  # 失败退避序列（秒），超上限转人工
   max_attempts: 4             # 最大尝试次数（写操作失败不自动重试，需人工 Retry）

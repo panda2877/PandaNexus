@@ -58,7 +58,8 @@ func runPatrol(args []string) error {
 	if err != nil {
 		return err
 	}
-	rep := report.NewService(st, report.Config{Dir: cfg.Data.Dir})
+	rawRet, sumRet, maxBytes := cfg.Report.RetentionDurations()
+	rep := report.NewService(st, report.Config{Dir: cfg.Data.Dir, RawRetention: rawRet, SumRetention: sumRet, MaxBytes: maxBytes})
 	pt := patrol.New(st, svc, rep, patrol.FromConfig(cfg.Patrol, cfg.Playback.DefaultUA))
 	round, err := pt.RunOnce(ctx)
 	if err != nil {

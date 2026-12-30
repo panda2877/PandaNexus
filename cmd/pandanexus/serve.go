@@ -108,6 +108,31 @@ func runServe(args []string) error {
 		}()
 		log.Printf("serve: probe_record 保留期 %d 天（启动与每日各清理一次，health.record_retention_days）", days)
 	}
+	// BR-11 报告留存：raw 默认 7 天 / 摘要默认 90 天 / 总量默认 200MB（report.*，<=0 表示不清理/不限），
+	// 仿照 probe_record 保留期：启动清一次 + 每日定时，ctx 取消自动退出；
+	// 清理同步删 report/report_artifact 过期行，并把当前生效策略写入 retention_policy。
+	if rep := srv.Report(); rep != nil {
+		cleanup := func() {
+			if err := rep.EnforceRetention(ctx); err != nil {
+				log.Printf("serve: 报告留存清理失败: %v", err)
+			}
+		}
+		cleanup()
+		go func() {
+			ticker := time.NewTicker(24 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					cleanup()
+				}
+			}
+		}()
+		log.Printf("serve: 报告留存 raw=%d 天 摘要=%d 天 总量上限=%d 字节（启动与每日各清理一次，report.*；<=0 表示不清理/不限）",
+			cfg.Report.RawRetentionDays, cfg.Report.SummaryRetentionDays, cfg.Report.MaxTotalBytes)
+	}
 	// BR-5 步骤 5（B-5.1）：低频巡检（到期续期 + 样本抽检 + 探针落库/报告页），BR-R1 节流。
 	if cfg.Patrol.Enabled {
 		if lib := srv.Library(); lib != nil {
