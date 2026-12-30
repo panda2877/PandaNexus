@@ -84,6 +84,8 @@ type Service struct {
 	cfg     Config
 	// recover 是出网不可达时的自愈钩子（如切换代理节点）；返回 true 表示已恢复，可重试一次。
 	recover func(ctx context.Context) bool
+	// onScraped 是「刮削落定 → 入库」的钩子（W-13 入库自动化）；为 nil 时不触发。
+	onScraped func(ctx context.Context, mediaItemID int64) error
 
 	mu        sync.Mutex
 	suspended bool
@@ -118,6 +120,16 @@ func (s *Service) SetRecover(fn func(ctx context.Context) bool) {
 func (s *Service) SetRefreshEmby(fn func(ctx context.Context) error) {
 	s.mu.Lock()
 	s.cfg.RefreshEmby = fn
+	s.mu.Unlock()
+}
+
+// SetOnScraped 设置「刮削落定 → 入库」的钩子（W-13 入库自动化）。
+// 触发时机：刮削任务落为 done 或 missing 之后（条目已推进到「已刮削」）。
+// failed / suspended_network 不触发——断供时不入库，条目保持「已刮削」等待重试。
+// 钩子返回错误只记日志，不阻塞刮削链、不改刮削任务状态。为 nil 时不触发。
+func (s *Service) SetOnScraped(fn func(ctx context.Context, mediaItemID int64) error) {
+	s.mu.Lock()
+	s.onScraped = fn
 	s.mu.Unlock()
 }
 
@@ -318,7 +330,8 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 		}
 		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "fetch_error: "+err.Error())
 		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, LangZhCN, false, elapsed)
-		s.advanceScraped(ctx, req.MediaItemID)
+		// failed 不触发入库钩子：条目保持「已刮削」，等重试成功再入库（W-13）。
+		_ = s.advanceScraped(ctx, req.MediaItemID)
 		return finish(StateFailed, err.Error(), LangZhCN)
 	}
 
@@ -326,8 +339,13 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 	if strings.TrimSpace(card.Title) == "" {
 		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "tmdb_not_found")
 		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, lang, false, s.cfg.Now().Sub(start).Milliseconds())
-		s.advanceScraped(ctx, req.MediaItemID)
-		return finish(StateMissing, "tmdb 未命中", lang)
+		scraped := s.advanceScraped(ctx, req.MediaItemID)
+		out, ferr := finish(StateMissing, "tmdb 未命中", lang)
+		// 刮削结论落定（missing）→ 入库钩子（W-13）：条目已是「已刮削」，入库后 Emby 才看得见。
+		if scraped && ferr == nil {
+			s.notifyScraped(ctx, req.MediaItemID)
+		}
+		return out, ferr
 	}
 
 	// 字段级锁定：DB 中已锁定字段 + 本次传入
@@ -363,22 +381,29 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 	if werr != nil {
 		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "write_error: "+werr.Error())
 		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, lang, false, s.cfg.Now().Sub(start).Milliseconds())
-		s.advanceScraped(ctx, req.MediaItemID)
+		// 写盘失败同样不触发入库钩子：.strm 没写出来，入库没有意义。
+		_ = s.advanceScraped(ctx, req.MediaItemID)
 		return finish(StateFailed, werr.Error(), lang)
 	}
 	res.Written = wres.Written
 	res.Skipped = wres.Skipped
 	_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, lang, true, s.cfg.Now().Sub(start).Milliseconds())
+	// 刮削成功 → 该条目的「缺失元数据」记录作废（BR-4.4：缺失标记只反映当前事实）。
+	_ = s.st.ClearMetadataMissing(ctx, req.MediaItemID)
+	scraped := s.advanceScraped(ctx, req.MediaItemID)
+	out, ferr := finish(StateDone, "", lang)
+	// 刮削结论落定 → 入库钩子（W-13：写 .strm + 落 strm_link + 推进「已入库」）。
+	// 必须排在 Emby 刷新之前：否则 Emby 扫库时 .strm 还没落盘，新入库的条目要等下一轮才可见。
+	if scraped && ferr == nil {
+		s.notifyScraped(ctx, req.MediaItemID)
+	}
 	// 落盘成功 → 通知 Emby 刷新库（否则新 nfo/图片要等手动扫描才可见）。
 	if s.cfg.RefreshEmby != nil {
 		if rerr := s.cfg.RefreshEmby(ctx); rerr != nil {
 			log.Printf("metadata: 刮削成功但触发 Emby 库刷新失败（不影响已落盘的文件）: %v", rerr)
 		}
 	}
-	// 刮削成功 → 该条目的「缺失元数据」记录作废（BR-4.4：缺失标记只反映当前事实）。
-	_ = s.st.ClearMetadataMissing(ctx, req.MediaItemID)
-	s.advanceScraped(ctx, req.MediaItemID)
-	return finish(StateDone, "", lang)
+	return out, ferr
 }
 
 // suspend 挂起刮削队列（出网不可达）。
@@ -458,19 +483,38 @@ func (s *Service) Resume(ctx context.Context) (int, error) {
 
 // advanceScraped 推进条目状态：已整理 → 已刮削（BR-4 §9 与主干状态机）。
 // 未到「已整理」的条目不强行跳级（状态机只允许逐级单向推进）。
-func (s *Service) advanceScraped(ctx context.Context, mediaItemID int64) {
+// 返回条目当前是否处于「已刮削」（本来就是「已刮削」也算 true）——入库钩子据此决定要不要触发。
+func (s *Service) advanceScraped(ctx context.Context, mediaItemID int64) bool {
 	if mediaItemID <= 0 {
-		return
+		return false
 	}
 	mi, err := s.st.GetMediaItem(ctx, mediaItemID)
 	if err != nil {
-		return
+		return false
 	}
 	switch mi.State {
 	case "已刮削":
-		return
+		return true
 	case "已整理":
-		_ = s.st.UpdateMediaItemState(ctx, mediaItemID, "已刮削", "")
+		if err := s.st.UpdateMediaItemState(ctx, mediaItemID, "已刮削", ""); err != nil {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// notifyScraped 通知「刮削已落定」钩子（入库自动化）。
+// 入库是刮削的下游：钩子失败只记日志，不把刮削结论改回去（任务状态已在 finish 里落库）。
+func (s *Service) notifyScraped(ctx context.Context, mediaItemID int64) {
+	s.mu.Lock()
+	fn := s.onScraped
+	s.mu.Unlock()
+	if fn == nil || mediaItemID <= 0 {
+		return
+	}
+	if err := fn(ctx, mediaItemID); err != nil {
+		log.Printf("metadata: 刮削落定后的入库钩子失败 item=%d: %v", mediaItemID, err)
 	}
 }
 

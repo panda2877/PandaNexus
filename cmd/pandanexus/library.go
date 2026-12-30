@@ -3,14 +3,18 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"pandanexus/internal/config"
@@ -19,6 +23,7 @@ import (
 	"pandanexus/internal/linkprovider"
 	"pandanexus/internal/netdisk"
 	"pandanexus/internal/probe"
+	"pandanexus/internal/ratelimit"
 	"pandanexus/internal/store"
 	"pandanexus/internal/strm"
 	"pandanexus/internal/transfer"
@@ -28,17 +33,21 @@ import (
 func runLibrary(args []string) error {
 	fs := flag.NewFlagSet("library", flag.ExitOnError)
 	cfgPath := fs.String("config", "/opt/pandanexus/config.yaml", "config.yaml 路径")
-	action := fs.String("action", "index", "index | show | reset | refresh | play | probe")
-	pickcode := fs.String("pickcode", "", "115 pickcode（必填）")
+	action := fs.String("action", "index", "index | show | reset | refresh | play | check | probe | backfill-pickcode | index-batch")
+	pickcode := fs.String("pickcode", "", "115 pickcode（单条动作必填）")
 	ua := fs.String("ua", "", "模拟播放器 UA（play/probe 用，缺省用已学习的 PlayerUA）")
 	fileID := fs.String("file-id", "", "115 file_id（可选）")
 	rel := fs.String("rel", "", "媒体库内 .strm 相对路径（index 必填）")
 	title := fs.String("title", "", "片名（新建条目用）")
 	year := fs.Int("year", 0, "年份（新建条目用）")
+	rootCID := fs.String("root-cid", "", "115 已整理根目录 cid（backfill-pickcode 用；缺省读 app_setting）")
+	limit := fs.Int("limit", 0, "批量处理上限（index-batch：0 = 按 config library.batch_index_limit，-1 = 不限；backfill-pickcode：0/-1 = 不限）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if strings.TrimSpace(*pickcode) == "" {
+	// 批量动作（backfill-pickcode / index-batch）不按单条条目走：要跑很久，且要能 Ctrl-C 中断。
+	batch := *action == "backfill-pickcode" || *action == "index-batch"
+	if !batch && strings.TrimSpace(*pickcode) == "" {
 		return errors.New("library: --pickcode 必填")
 	}
 
@@ -51,8 +60,18 @@ func runLibrary(args []string) error {
 		return err
 	}
 	defer st.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// 单条动作给 60s 预算；批量动作用可中断上下文（Ctrl-C 优雅收尾并打印已完成统计）。
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if batch {
+		sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		ctx = sigCtx
+	} else {
+		tctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
+		defer tcancel()
+		ctx = tctx
+	}
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
@@ -73,6 +92,14 @@ func runLibrary(args []string) error {
 	})
 	if err != nil {
 		return err
+	}
+
+	// 批量动作：不按 pickcode 定位单条条目，提前分流。
+	switch *action {
+	case "backfill-pickcode":
+		return runBackfillPickcode(ctx, cfg, st, svc, cred, *rootCID, *limit)
+	case "index-batch":
+		return runIndexBatch(ctx, cfg, st, svc, *limit)
 	}
 
 	item, err := st.GetMediaItemByPickcode(ctx, *pickcode)
@@ -286,4 +313,228 @@ func probeStrm(ctx context.Context, cfg config.Config, st *store.Store, item sto
 	fmt.Printf("probe: ua=%q status=%d location=%s\n", ua, resp.StatusCode, probe.Mask(resp.Header.Get("Location")))
 	fmt.Printf("probe: accept-ranges=%q content-range=%q\n", resp.Header.Get("Accept-Ranges"), resp.Header.Get("Content-Range"))
 	return nil
+}
+
+// ===== BR-5 W-13：入库自动化与存量补录 =====
+
+// runBackfillPickcode 批量回填条目的 115 pickcode（W-13 存量补录第一步）。
+//
+// 115 列目录必须单并发 + 最小间隔 + 抖动 + 失败退避（BR-R1），且可 Ctrl-C 中断。
+// 回填只写 media_item.p115_pickcode，不碰 .strm、不取直链。
+func runBackfillPickcode(ctx context.Context, cfg config.Config, st *store.Store, svc *library.Service, cred *transfer.CredStore, rootCID string, limit int) error {
+	cookie, err := p115Cookie(ctx, cred, cfg)
+	if err != nil {
+		return err
+	}
+	cid, err := resolveLibraryRootCID(ctx, st, rootCID)
+	if err != nil {
+		return err
+	}
+	if limit < 0 {
+		limit = 0 // -1 = 不限
+	}
+	minGap := time.Duration(cfg.Transfer.MinReadGapMS) * time.Millisecond
+	if minGap <= 0 {
+		minGap = time.Second
+	}
+	limiter := ratelimit.New(ratelimit.Config{
+		MinGap:      minGap,
+		Jitter:      0.5,
+		BackoffBase: 30 * time.Second,
+		BackoffMax:  10 * time.Minute,
+	})
+	lister := p115PickcodeLister{p115: netdisk.NewP115(), limiter: limiter}
+	fmt.Printf("回填 pickcode：已整理根目录 cid=%s，列目录限速 %dms±50%%（失败退避 30s 起、上限 10min；Ctrl-C 可中断）\n",
+		cid, minGap.Milliseconds())
+	res, err := svc.BackfillPickcodes(ctx, lister, cookie, cid, limit)
+	// 统计先打：Ctrl-C 中断时也要看到已完成部分的数字。
+	fmt.Printf("回填统计: scanned=%d matched=%d updated=%d skipped=%d failed=%d\n",
+		res.Scanned, res.Matched, res.Updated, res.Skipped, res.Failed)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			fmt.Fprintln(os.Stderr, "已中断（Ctrl-C）：以上为中断前已完成的统计；回填幂等，可重跑续做")
+			return nil
+		}
+		return fmt.Errorf("回填 pickcode: %w", err)
+	}
+	return nil
+}
+
+// runIndexBatch 批量把「已刮削 + 有 pickcode」的条目入库（W-13 存量补录第二步）。
+//
+// 逐条调 library.Index（幂等：重复跑不重写、不产生重复行）。
+// 没有 pickcode 的条目在查询层就排除了——否则 Index 会退化成取 115 直链（UA 绑定、会过期、
+// 还要续期），批量下会打出上百次取链。本地写盘为主（redirect 模式不调 115），
+// 仍按 library.batch_min_gap_ms 限速；结束时合并触发一次 Emby 扫库。
+func runIndexBatch(ctx context.Context, cfg config.Config, st *store.Store, svc *library.Service, limit int) error {
+	n := limit
+	if n == 0 {
+		n = cfg.Library.BatchIndexLimit
+	}
+	if n < 0 {
+		n = 0 // -1 = 不限
+	}
+	items, err := st.ListItemsReadyToIndex(ctx, n)
+	if err != nil {
+		return err
+	}
+	total, err := st.CountItemsReadyToIndex(ctx)
+	if err != nil {
+		return err
+	}
+	missingPC, err := st.CountScrapedItemsMissingPickcode(ctx)
+	if err != nil {
+		return err
+	}
+	missingPath, err := st.CountScrapedItemsMissingStrmPath(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("批量入库候选 %d 条，本次处理 %d 条\n", total, len(items))
+	if missingPC > 0 {
+		fmt.Printf("跳过 %d 条（已刮削但没有 pickcode）——先跑 --action backfill-pickcode 补录 pickcode\n", missingPC)
+	}
+	if missingPath > 0 {
+		fmt.Printf("跳过 %d 条（没有 .strm 相对路径，整理未落路径）\n", missingPath)
+	}
+	if total > len(items) {
+		fmt.Printf("剩余 %d 条待下次（提高 --limit 或重复执行；入库幂等）\n", total-len(items))
+	}
+	if len(items) == 0 {
+		fmt.Println("没有可入库的条目")
+		return nil
+	}
+	gap := time.Duration(cfg.Library.BatchMinGapMS) * time.Millisecond
+	if gap <= 0 {
+		gap = time.Second
+	}
+	var ok, failed int
+	interrupted := false
+	for i, m := range items {
+		if ctx.Err() != nil {
+			interrupted = true
+			break
+		}
+		res, ierr := svc.Index(ctx, m.ID, 0)
+		if ierr != nil {
+			failed++
+			fmt.Printf("入库失败 item=%d: %v\n", m.ID, ierr)
+		} else {
+			ok++
+			fmt.Printf("入库完成 item=%d state=%s written=%v\n", m.ID, res.State, res.Written)
+		}
+		if i < len(items)-1 {
+			if werr := sleepWithJitter(ctx, gap); werr != nil {
+				interrupted = true
+				break
+			}
+		}
+	}
+	if interrupted {
+		fmt.Printf("已中断（Ctrl-C）：成功 %d 条，失败 %d 条（入库幂等，可重跑续做）\n", ok, failed)
+	}
+	fmt.Printf("批量入库汇总: 成功=%d 跳过=%d 失败=%d\n", ok, missingPC+missingPath, failed)
+	// 合并触发一次 Emby 扫库（逐条刷库成本太高）。
+	triggerEmbyRefreshBatch(ctx, cfg)
+	return nil
+}
+
+// p115PickcodeLister 把 netdisk.P115 适配成 library.PickcodeLister（BR-5 W-13 批量补录）。
+// 列目录请求一律过 ratelimit 节流器：单并发 + 最小间隔 + 抖动 + 失败退避（BR-R1）。
+type p115PickcodeLister struct {
+	p115    *netdisk.P115
+	limiter *ratelimit.Limiter
+}
+
+// ListDir 列出 115 指定目录（cid 为空视为根目录 0），返回条目名与 pickcode。
+func (l p115PickcodeLister) ListDir(ctx context.Context, cookie, cid string) ([]library.PickcodeEntry, error) {
+	var out []library.PickcodeEntry
+	err := l.limiter.Do(ctx, func() error {
+		entries, err := l.p115.ListDir(ctx, cookie, cid)
+		if err != nil {
+			return err
+		}
+		out = make([]library.PickcodeEntry, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, library.PickcodeEntry{
+				ID: e.ID, Name: e.Name, PickCode: e.PickCode, IsDir: e.IsDir,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// resolveLibraryRootCID 解析 115 已整理根目录（媒体库根）cid：
+// --root-cid 显式指定优先；否则读 app_setting（/netdisk 页面选择的「已整理」目录）。
+func resolveLibraryRootCID(ctx context.Context, st *store.Store, flagCID string) (string, error) {
+	if cid := strings.TrimSpace(flagCID); cid != "" {
+		return cid, nil
+	}
+	raw, err := st.GetSetting(ctx, "netdisk.p115.dir.library")
+	if err != nil {
+		return "", errors.New("未配置 115 已整理根目录 cid（--root-cid 指定，或在 /netdisk 页面选择「已整理」目录）")
+	}
+	var e struct {
+		CID string `json:"cid"`
+	}
+	if err := json.Unmarshal([]byte(raw), &e); err != nil {
+		return "", fmt.Errorf("app_setting netdisk.p115.dir.library 解析失败: %w", err)
+	}
+	if cid := strings.TrimSpace(e.CID); cid != "" {
+		return cid, nil
+	}
+	return "", errors.New("未配置 115 已整理根目录 cid（--root-cid 指定，或在 /netdisk 页面选择「已整理」目录）")
+}
+
+// p115Cookie 取 115 cookie：凭据库优先（扫码绑定后加密落 credential 表），config 明文兜底。
+func p115Cookie(ctx context.Context, cred *transfer.CredStore, cfg config.Config) (string, error) {
+	if cred != nil {
+		if c, err := cred.GetCookie(ctx, "p115"); err == nil && strings.TrimSpace(c) != "" {
+			return c, nil
+		}
+	}
+	if c := strings.TrimSpace(cfg.Netdisk.P115Cookie); c != "" {
+		return c, nil
+	}
+	return "", errors.New("未绑定 115 凭据（扫码绑定，或在 config.yaml 配 netdisk.p115_cookie）")
+}
+
+// sleepWithJitter 按最小间隔 + 抖动等待（BR-R1：批量入库之间要留间隔）。
+func sleepWithJitter(ctx context.Context, gap time.Duration) error {
+	if gap <= 0 {
+		return ctx.Err()
+	}
+	d := gap + time.Duration(rand.Int63n(int64(gap/2)+1))
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// triggerEmbyRefreshBatch 在批量入库结束时合并触发一次 Emby 扫库（逐条刷库成本太高）。
+// 失败只记降级提示：.strm 已落盘，Emby 侧晚点可见，条目状态不受影响。
+func triggerEmbyRefreshBatch(ctx context.Context, cfg config.Config) {
+	if !cfg.Emby.LibraryRefresh {
+		return
+	}
+	if strings.TrimSpace(cfg.Emby.BaseURL) == "" {
+		fmt.Fprintln(os.Stderr, "emby 刷新跳过: 未配置 emby.base_url")
+		return
+	}
+	// 独立的超时上下文：入库可能已耗尽主上下文的预算，刷新是旁路动作，不该因预算用尽而白跑。
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer rcancel()
+	if err := embyclient.New(cfg.Emby.BaseURL, cfg.Emby.APIKey).Refresh(rctx); err != nil {
+		fmt.Fprintf(os.Stderr, "emby 刷新失败（降级，不改条目状态）: %v\n", err)
+		return
+	}
+	fmt.Println("emby 刷新已触发（批量入库合并触发一次）")
 }

@@ -119,10 +119,11 @@ func runServe(args []string) error {
 		}
 	}
 	// BR-4 元数据刮削：常驻 worker 串行消费队列；出网不可达整队挂起，恢复后自动续跑。
+	// W-13：刮削落定后自动入库（library.auto_index）；关掉则只留 CLI 手动入库。
 	if ms := srv.Metadata(); ms != nil {
 		go ms.Loop(ctx, time.Duration(cfg.Metadata.ResumeIntervalSec)*time.Second)
-		log.Printf("serve: 刮削 worker 已启动（恢复探测 %ds，最小间隔 %dms，连续失败阈值 %d）",
-			cfg.Metadata.ResumeIntervalSec, cfg.Metadata.MinGapMS, cfg.Metadata.FailThreshold)
+		log.Printf("serve: 刮削 worker 已启动（恢复探测 %ds，最小间隔 %dms，连续失败阈值 %d，刮削落定自动入库 %v）",
+			cfg.Metadata.ResumeIntervalSec, cfg.Metadata.MinGapMS, cfg.Metadata.FailThreshold, cfg.Library.AutoIndex)
 	}
 	// BR-8 不变量守护：周期校验（INV-1/2/3/4），破坏时 critical 告警。
 	if g := srv.Guard(); g != nil && cfg.Guard.Enabled {
