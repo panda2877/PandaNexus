@@ -52,6 +52,8 @@ scp bin/pandanexus-linux-amd64 xibei16g:/opt/pandanexus/bin/pandanexus.new
 ssh xibei16g 'chmod +x /opt/pandanexus/bin/pandanexus.new && mv -f /opt/pandanexus/bin/pandanexus.new /opt/pandanexus/bin/pandanexus && systemctl restart pandanexus'
 ```
 
+重启节奏（V-5d）：短时间内连续多次 `systemctl restart` 时，旧进程可能还握着 SQLite 写锁，新进程启动瞬间可能报 `serve: 打开数据库: store: pragma "PRAGMA journal_mode=WAL;": database is locked (5)`。代码侧已加锁冲突短重试（约 5s 窗口），运维侧仍建议：重启后 `sleep 2` 并 `systemctl is-active pandanexus` / 探一下 `/healthz` 再确认（要连着重启，先等上一次的进程真退干净）。
+
 配置文件改动后：`scp deploy/config.example.yaml xibei16g:/opt/pandanexus/config.yaml` 后 `systemctl restart pandanexus`（真实 config 里已填的密钥项不要用 example 覆盖）。
 
 ## Emby API Key 口径（不用找用户要）

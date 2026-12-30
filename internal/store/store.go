@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -20,6 +21,31 @@ type Store struct {
 	db *sql.DB
 }
 
+// pragmas 是连接级 pragma 序列。
+// 顺序敏感（V-5d）：busy_timeout 必须在 journal_mode 之前，任何可能等锁的语句都要先受 busy_timeout 保护。
+// 注：SQLite 切换 journal_mode 时不走 busy handler（实测持写锁时仍是立刻 SQLITE_BUSY），
+// 所以除顺序外还靠 execPragmaWith 的外层短重试兜底。
+var pragmas = []string{
+	"PRAGMA busy_timeout=5000;",
+	"PRAGMA journal_mode=WAL;",
+	"PRAGMA foreign_keys=ON;",
+	"PRAGMA synchronous=NORMAL;",
+}
+
+// retryPolicy 是 pragma 遇 SQLite 锁冲突时的重试策略。
+type retryPolicy struct {
+	window    time.Duration // 总重试窗口
+	baseDelay time.Duration // 首次重试间隔（每次 ×2）
+	maxDelay  time.Duration // 间隔上限
+}
+
+// defaultPragmaRetry 是生产默认值：总窗口 5s、间隔 100ms 起翻倍、封顶 500ms。
+var defaultPragmaRetry = retryPolicy{
+	window:    5 * time.Second,
+	baseDelay: 100 * time.Millisecond,
+	maxDelay:  500 * time.Millisecond,
+}
+
 // Open 打开（或创建）SQLite 文件并设置连接级 pragma。
 func Open(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", path)
@@ -28,18 +54,90 @@ func Open(path string) (*Store, error) {
 	}
 	// 单写者模型（T-2.3）：限制并发连接，避免 SQLITE_BUSY。
 	db.SetMaxOpenConns(1)
-	for _, p := range []string{
-		"PRAGMA journal_mode=WAL;",
-		"PRAGMA foreign_keys=ON;",
-		"PRAGMA busy_timeout=5000;",
-		"PRAGMA synchronous=NORMAL;",
-	} {
-		if _, err := db.Exec(p); err != nil {
+	for _, p := range pragmas {
+		if err := execPragma(context.Background(), db, p, defaultPragmaRetry); err != nil {
 			db.Close()
-			return nil, fmt.Errorf("store: pragma %q: %w", p, err)
+			return nil, err
 		}
 	}
 	return &Store{db: db}, nil
+}
+
+// execFunc 抽象单次语句执行，便于单测注入故障（生产即 db.ExecContext）。
+type execFunc func(ctx context.Context, query string) error
+
+// execPragma 在 db 上执行一条 pragma，遇 SQLite 锁冲突时按策略短重试。
+func execPragma(ctx context.Context, db *sql.DB, p string, pol retryPolicy) error {
+	return execPragmaWith(ctx, p, pol, func(c context.Context, q string) error {
+		_, err := db.ExecContext(c, q)
+		return err
+	})
+}
+
+// execPragmaWith 执行 pragma 并在 SQLite 锁冲突（database is locked / SQLITE_BUSY / SQLITE_LOCKED）时重试：
+// 总窗口 pol.window（默认 5s），间隔 pol.baseDelay 起 ×2、封顶 pol.maxDelay；
+// 非锁错误立即返回；窗口耗尽后返回最后一次错误（保留 store: pragma %q 前缀，可诊断）。
+// 每次尝试由 SQLite 自身 busy_timeout 兜住上限，循环不会无界等待。
+func execPragmaWith(ctx context.Context, p string, pol retryPolicy, exec execFunc) error {
+	deadline := time.Now().Add(pol.window)
+	delay := pol.baseDelay
+	attempts := 0
+	var lastErr error
+	for {
+		attempts++
+		err := exec(ctx, p)
+		if err == nil {
+			return nil
+		}
+		if !isSQLiteLockError(err) {
+			return fmt.Errorf("store: pragma %q: %w", p, err)
+		}
+		lastErr = err
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		wait := delay
+		if wait <= 0 {
+			wait = time.Millisecond
+		}
+		if wait > remaining {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("store: pragma %q: %w (重试 %d 次后被取消: %v)", p, lastErr, attempts, ctx.Err())
+		case <-timer.C:
+		}
+		if delay < pol.maxDelay {
+			delay *= 2
+			if delay > pol.maxDelay {
+				delay = pol.maxDelay
+			}
+		}
+	}
+	return fmt.Errorf("store: pragma %q: %w (重试 %d 次、%s 窗口内仍被锁)", p, lastErr, attempts, pol.window)
+}
+
+// isSQLiteLockError 判断错误是否属 SQLite 锁竞争（可重试），而非语法/权限/IO 类错误。
+func isSQLiteLockError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, s := range []string{
+		"database is locked", // SQLITE_BUSY
+		"database table is locked",
+		"SQLITE_BUSY",
+		"SQLITE_LOCKED",
+	} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close 关闭数据库。
