@@ -318,7 +318,7 @@ func runVerify(args []string) error {
 	verifyBR5(ctx, st, v, *rootDir)
 	verifyBR5Library(ctx, st, v)
 	verifyBR5AutoIndex(ctx, st, v, *rootDir)
-	verifyBR6(v)
+	verifyBR6(st, v)
 	verifyBR7(ctx, st, v)
 	verifyBR8(ctx, st, v)
 	verifyBR9(ctx, st, v, *rootDir)
@@ -1221,15 +1221,146 @@ func verifyBR5AutoIndex(ctx context.Context, st *store.Store, v *verifier, root 
 
 // ---------- BR-6 ----------
 
-func verifyBR6(v *verifier) {
+func verifyBR6(st *store.Store, v *verifier) {
 	fmt.Println("BR-6 客户端接入")
-	info := onboard.Build("https://central.example.com", "http://192.168.1.10:8080", "https://central.example.com", "http://127.0.0.1:8096")
-	v.check("BR-6", "推荐地址为入口 + /emby", info.RecommendedBaseURL == "https://central.example.com/emby", info.RecommendedBaseURL)
+	entry := "https://central.example.com"
+	lan := "http://192.168.1.10:8080"
+	wan := "http://103.1.2.3:60725"
+	native := "http://127.0.0.1:8096"
+	info := onboard.Build(entry, lan, wan, native)
+	v.check("BR-6", "推荐地址为入口 + /emby", info.RecommendedBaseURL == entry+"/emby", info.RecommendedBaseURL)
 	v.check("BR-6", "二维码数据 = 推荐接入地址", info.QRPayload == info.RecommendedBaseURL)
 	snip := info.Snippet()
 	v.check("BR-6", "配置片段含唯一推荐地址与协议", strings.Contains(snip, "/emby") && strings.Contains(snip, "Emby"))
 	v.check("BR-6", "客户端矩阵覆盖手机/PC/电视 3 类及以上", len(info.Profiles) >= 3 && len(info.Matrix) >= 3, fmt.Sprintf("profiles=%d", len(info.Profiles)))
 	v.check("BR-6", "Emby 协议路径校验通过", onboard.ValidatePath("/emby/System/Info") == nil && onboard.ValidatePath("/api/v1/health") != nil)
+
+	// 三个互不相同的接入基地址必须各拼各的 /emby，原生 Emby 地址仅作差异说明保留。
+	v.check("BR-6", "局域网与家外地址分别按各自基地址拼接 /emby",
+		info.LANURL == lan+"/emby" && info.WanURL == wan+"/emby" && info.LANURL != info.RecommendedBaseURL && info.WanURL != info.RecommendedBaseURL,
+		fmt.Sprintf("lan=%s wan=%s", info.LANURL, info.WanURL))
+	v.check("BR-6", "原生 Emby 地址保留用于差异说明", info.NativeEmbyURL == native, info.NativeEmbyURL)
+
+	// 认证口径：/emby 由 Emby 自认证；公网匿名 Users/Public 为空必须手输；中枢页面走中枢会话。
+	authOK := strings.Contains(info.AuthNote, "Emby 自己负责") &&
+		strings.Contains(info.AuthNote, "Users/Public") && strings.Contains(info.AuthNote, "空列表") &&
+		strings.Contains(info.AuthNote, "手输") && strings.Contains(info.AuthNote, "中枢自有页面") &&
+		strings.Contains(info.AuthNote, "会话")
+	v.check("BR-6", "认证说明覆盖 Emby 自认证 / 公网 Users/Public 空列表需手输 / 中枢页面走中枢会话", authOK)
+
+	// 差异说明：8096 不推荐、18096 废弃。
+	v.check("BR-6", "差异说明写明 :8096 不推荐与 :18096 废弃",
+		strings.Contains(info.DiffNote, ":8096") && strings.Contains(info.DiffNote, "不对外推荐") &&
+			strings.Contains(info.DiffNote, ":18096") && strings.Contains(info.DiffNote, "废弃"),
+		info.DiffNote)
+
+	// 地址硬要求清单。
+	common := strings.Join(info.CommonNotes, "\n")
+	commonOK := strings.Contains(common, "只带一层 /emby") &&
+		strings.Contains(common, ":8096") && strings.Contains(common, ":18096") &&
+		strings.Contains(common, "漏掉 /emby") && strings.Contains(common, "中枢自己的登录页") &&
+		strings.Contains(common, "自动发现") && strings.Contains(common, "手填") &&
+		strings.Contains(common, "System/Info/Public")
+	v.check("BR-6", "地址硬要求覆盖 /emby 一层 / 禁止 8096 与 18096 / 漏 /emby 症状 / 自动发现失效 / System/Info/Public 核对", commonOK)
+
+	// 各设备步骤：SenPlayer / PC / 通用客户端。
+	var senSteps, pcSteps, genSteps []string
+	for _, p := range info.Profiles {
+		switch {
+		case strings.Contains(p.Client, "SenPlayer"):
+			senSteps = p.Steps
+		case p.Device == "PC":
+			pcSteps = p.Steps
+		case strings.Contains(p.Device, "Android"):
+			genSteps = p.Steps
+		}
+	}
+	sen := strings.Join(senSteps, "\n")
+	pc := strings.Join(pcSteps, "\n")
+	gen := strings.Join(genSteps, "\n")
+	v.check("BR-6", "SenPlayer 步骤含不要选 Jellyfin / 主机端口路径分栏 / /emby",
+		len(senSteps) > 0 && strings.Contains(sen, "不要选 Jellyfin") &&
+			strings.Contains(sen, "主机 / 端口 / 路径") && strings.Contains(sen, "/emby"),
+		fmt.Sprintf("steps=%d", len(senSteps)))
+	v.check("BR-6", "通用客户端步骤含家外地址 / 直连 115 / 不转码",
+		len(genSteps) > 0 && strings.Contains(gen, wan+"/emby") &&
+			strings.Contains(gen, "直连 115") && strings.Contains(gen, "不转码"),
+		fmt.Sprintf("steps=%d", len(genSteps)))
+	v.check("BR-6", "PC 步骤含手填推荐地址",
+		len(pcSteps) > 0 && strings.Contains(pc, "手填") && strings.Contains(pc, entry+"/emby"),
+		fmt.Sprintf("steps=%d", len(pcSteps)))
+
+	// 5 分钟自测清单。
+	checklist := strings.Join(info.Checklist, "\n")
+	v.check("BR-6", "自测清单不少于 4 条且含 System/Info/Public 与 /emby/Sessions",
+		len(info.Checklist) >= 4 && strings.Contains(checklist, "System/Info/Public") && strings.Contains(checklist, "/emby/Sessions"),
+		fmt.Sprintf("items=%d", len(info.Checklist)))
+
+	// 配置片段覆盖三个地址、协议、/emby、认证与自动发现提示。
+	v.check("BR-6", "配置片段含推荐 / 局域网 / 家外三个地址及 Emby / /emby / 认证 / 自动发现",
+		strings.Contains(snip, entry+"/emby") && strings.Contains(snip, lan+"/emby") &&
+			strings.Contains(snip, wan+"/emby") && strings.Contains(snip, "Emby") &&
+			strings.Contains(snip, "/emby") && strings.Contains(snip, "认证") &&
+			strings.Contains(snip, "自动发现") && strings.Contains(snip, "不要用"))
+
+	// config.Server 的 LanBase / WanBase 回退与去尾斜杠。
+	emptyCfg := config.Server{Addr: "127.0.0.1:8080", BaseURL: "http://entry.example.test/"}
+	v.check("BR-6", "lan_base_url / wan_base_url 为空回退 EntryBaseURL",
+		emptyCfg.EntryBaseURL() == "http://entry.example.test" &&
+			emptyCfg.LanBase() == emptyCfg.EntryBaseURL() && emptyCfg.WanBase() == emptyCfg.EntryBaseURL(),
+		fmt.Sprintf("entry=%s lan=%s wan=%s", emptyCfg.EntryBaseURL(), emptyCfg.LanBase(), emptyCfg.WanBase()))
+	explicitCfg := config.Server{
+		BaseURL:    "http://entry.example.test/",
+		LanBaseURL: "http://172.16.0.13:8080/",
+		WanBaseURL: "http://103.39.66.167:60725//",
+	}
+	v.check("BR-6", "显式 lan_base_url / wan_base_url 去尾斜杠",
+		explicitCfg.LanBase() == "http://172.16.0.13:8080" &&
+			explicitCfg.WanBase() == "http://103.39.66.167:60725",
+		fmt.Sprintf("lan=%s wan=%s", explicitCfg.LanBase(), explicitCfg.WanBase()))
+
+	// /onboard 页面真实渲染（internal/server 路由 + 会话）。
+	cfg := config.Default()
+	cfg.Search.Sources = nil
+	cfg.Server.BaseURL = "http://entry.example.test:60725"
+	cfg.Server.LanBaseURL = "http://192.168.9.9:8080"
+	cfg.Server.WanBaseURL = "http://wan.example.test:60725"
+	cfg.Emby.BaseURL = "http://127.0.0.1:8096"
+	srv := server.New(cfg, st, "verify")
+	func() {
+		r := httptest.NewRequest(http.MethodPost, "/setup", strings.NewReader("username=verifyadmin&password=Password123"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, r)
+	}()
+	loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=verifyadmin&password=Password123"))
+	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginRec, loginReq)
+	var sess *http.Cookie
+	if cs := loginRec.Result().Cookies(); len(cs) > 0 {
+		sess = cs[0]
+	}
+	pageCode, pageBody := 0, ""
+	if sess != nil {
+		r := httptest.NewRequest(http.MethodGet, "/onboard", nil)
+		r.AddCookie(sess)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, r)
+		pageCode, pageBody = rec.Code, rec.Body.String()
+	}
+	v.check("BR-6", "/onboard 页面渲染 200 且展示推荐 / 局域网 / 家外地址",
+		pageCode == http.StatusOK &&
+			strings.Contains(pageBody, "http://entry.example.test:60725/emby") &&
+			strings.Contains(pageBody, "http://192.168.9.9:8080/emby") &&
+			strings.Contains(pageBody, "http://wan.example.test:60725/emby"),
+		fmt.Sprintf("code=%d login=%d", pageCode, loginRec.Code))
+	v.check("BR-6", "/onboard 页面含二维码 data URI / 认证说明 / 自测清单关键词",
+		strings.Contains(pageBody, "data:image/png;base64,") &&
+			strings.Contains(pageBody, "认证方式") && strings.Contains(pageBody, "Emby 自己负责") &&
+			strings.Contains(pageBody, "5 分钟自测清单") && strings.Contains(pageBody, "System/Info/Public") &&
+			strings.Contains(pageBody, "/emby/Sessions"),
+		fmt.Sprintf("code=%d", pageCode))
 }
 
 // ---------- BR-7 ----------
