@@ -338,9 +338,10 @@ BR-2 转存/跨盘复制 done
 导致「文件不存在/已删除」被归为 unknown(502)。已在 `internal/netdisk/p115_files.go` 解析 `errno`/`msg`，
 `internal/linkprovider/p115.go` 的 `p115Status` 映射 `50015 → 404`。
 
-遗留（已知、P3+ 处理）：
-- 降级/失效在 P2 是终态（`library.CanTransition` 不允许自动回滚）。上表 B-4.1 重签成功后 `.strm` 已恢复可播、`check=ok`，但条目状态仍停在「降级」——自动恢复策略留待后续版本。
-- `Renew`/`Refresh` 目前只能由 CLI 或后续巡检任务触发，`serve` 尚无周期性续期/失效巡检调度（BR-7 巡检接入时补）。
+遗留（2026-12-30 更新：前两条已闭合）：
+- ~~降级/失效在 P2 是终态（`library.CanTransition` 不允许自动回滚）~~ → **已闭合（W-6）**：新增 `library.CanRecover`，`link_invalid` 降级条目续签成功后自动回到「已入库」（`failure_kind` 清空、`check_result=ok`）；`resource_deleted` 失效仍是终态、不复活。
+- ~~`Renew`/`Refresh` 目前只能由 CLI 或后续巡检任务触发，`serve` 尚无周期性续期/失效巡检调度~~ → **已闭合（B-5.1）**：`serve` 内置 `patrol.Loop`（默认 600s/轮、每轮 2 条）到期续期 + 样本抽检 + 失效比例告警。
+- **仍待**：降级条目**不能直接重新入库**（`Index` 走 `CanTransition` 单向推进，须先续签成功自动恢复）；`Refresh` 目前仍靠手动/API（巡检只做续期与抽检，不做重签）。
 
 ### 14. 本轮落地（2026-12-30，W-1~W-6）
 
@@ -375,4 +376,17 @@ BR-2 转存/跨盘复制 done
 | Emby 侧库 | 线上补建「电视剧」库（`CollectionType=tvshows`，路径 `/media/电视剧`），此前只有「电影」库 | **Emby 4.10 建库端点要 request body**（`{Name,CollectionType,RefreshLibrary,Paths,LibraryOptions}`），query 参数会被忽略；库选项复制电影库并清空刮削/实时监视，守住 INV-1 |
 
 **上线验证（xibei16g）**：回填 `scanned=181 matched=181 updated=181 failed=0`；批量入库后 182 条全部「已入库」、182 个 `.strm`（全部换链地址）、182 行 `strm_link`；Emby **Series 1 + Episode 181 + Movie 1**；`guard check` INV-1~4 全 ok；新集目 `.strm` → `/play/<pc>` → 302 → CDN Range 206。
+
+### 16. BR-5 仍未闭合的项（2026-12-30）
+
+| # | 项 | 阻塞在 | 说明 |
+|---|---|---|---|
+| 1 | **V-1 / W-7 局域网端真实客户端起播** | 需局域网 + 真实客户端 | 服务器侧与公网端已验（302 原样、Range 206、不代理、不转码）；只差「局域网客户端连内网入口起播 + 拖动」这一次实证 |
+| 2 | **M-7 / W-8 剩余子项** | 需内网 | 「MP 插件清单 / 现状 `.strm` 由谁生成 / 115 请求是否走代理」；神医助手子项已确认「服务器未安装」→ 不适用 |
+| 3 | **BR-A5 / BR-A9 比例证据未产出** | 我方可做 | §12 的验收口径已定（≥99%），但目前只有单条演练证据（B-4.x）；需一次基线扫描 + 降级演练的**比例统计与归因**报告落 `report` 表 |
+| 4 | 失效比例告警阈值初值 1% | 待实测调 | `playback.invalid_alert_ratio` 已可配，默认 1%；样本量起来后按实际分布调 |
+| 5 | `X-Forwarded-Host` 无可信代理白名单 | 我方可做（需新增 config 项） | 转发头无条件信任 → 可构造任意 host 的 302（已限字符集）；收紧需「可信代理网段/网段白名单」配置 |
+| 6 | 降级条目不能直接重新入库 | 我方可做 | `Index` 走单向推进；需先续签成功自动恢复才能重入库 |
+| 7 | Emby 剧集库是本次新建的 | 迁移时 | 迁移盒子需重建电影/电视剧两个库，且建库端点要 request body（query 参数会被忽略） |
+| 8 | 老条目「扬名立万」是 direct 模式 | 我方可做 | `.strm` 内是 CDN 直链（UA 绑定、随过期失效），与 181 条 redirect 不一致；要么批量重置为 redirect，要么继续靠巡检续期 |
 
