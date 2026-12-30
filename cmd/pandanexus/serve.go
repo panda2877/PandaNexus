@@ -83,7 +83,14 @@ func runServe(args []string) error {
 	// BR-5 步骤 5（B-5.1）：低频巡检（到期续期 + 样本抽检 + 探针落库/报告页），BR-R1 节流。
 	if cfg.Patrol.Enabled {
 		if lib := srv.Library(); lib != nil {
-			pt := patrol.New(st, lib, srv.Report(), patrol.FromConfig(cfg.Patrol, cfg.Playback.DefaultUA))
+			pcfg := patrol.FromConfig(cfg.Patrol, cfg.Playback.DefaultUA)
+			// BR-5.4：失效比例告警接共享告警管理器（BR-7 通道已配则真发通知，否则只落 alert_state）
+			// 与阈值配置（playback.invalid_alert_ratio）。
+			if mgr := srv.Alerts(); mgr != nil {
+				pcfg.Alerts = mgr
+			}
+			pcfg.InvalidRatioThreshold = cfg.Playback.InvalidAlertRatio
+			pt := patrol.New(st, lib, srv.Report(), pcfg)
 			go pt.Loop(ctx)
 			log.Printf("serve: 低频巡检已启用（轮间隔 %ds，每轮抽检 %d 条，取链/探测节流 %dms 起抖动 %.0f%%）",
 				cfg.Patrol.IntervalSec, cfg.Patrol.Sample, cfg.Patrol.MinGapMS, cfg.Patrol.Jitter*100)
