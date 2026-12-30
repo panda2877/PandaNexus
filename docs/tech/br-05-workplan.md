@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已收尾（2026-12-31：全部工作项完成；原 P5 内网/迁移相关项经用户定关闭，BR-12 迁移类事项挂起） |
+| 状态 | 🟩 已收尾（2026-12-31：全部工作项完成；原 P5 内网/迁移相关项经用户定关闭，BR-12 迁移类事项挂起；**2026-12-31 追加 BR-5.8 起播预热方案 A 已落地并部署验收**） |
 | 依据 | [br-05-library-playback.md](br-05-library-playback.md)（业务约束 / §1 方案 / §13 演练记录）、[docs/todo.md](../todo.md) BR-5 段 |
 | 口径 | 文档口径以 `docs/requirements/`（业务）与 `docs/tech/`（技术）为准；每轮改动落地后回填对应文档与 `docs/todo.md` |
 | 铁律 | 任何改动完成后交叉编译 linux/amd64 部署 **xibei16g** 验证（healthz / api/v1/health / 页面与 API 实测）；部署对象必须是**干净 HEAD 的已提交内容** |
@@ -37,6 +37,18 @@
 | #8 direct 老条目归一 | `library --action reset-direct [--pickcode PC]` | `3ea8203` | 182 条全部 redirect（含扬名立万），重复执行幂等 |
 
 **部署记录**：commit `bb6c586`（干净 HEAD → `git archive` → 交叉编译 linux/amd64 → scp `.new` 原子替换 → 双服务重启；重启瞬间一次 `SQLITE_BUSY` 3 秒自恢复）→ `/healthz` ok、`/api/v1/health` db=ok；随后 BR-7 流程以 `ef5e64a` 重新部署（包含本批提交）。
+
+### 追加（2026-12-31，BR-5.8 起播预热）
+
+| 项 | 结果 |
+|---|---|
+| 实测结论 | Emby 4.10.3.0 读 nfo 元数据但**不读 `<fileinfo>/<streamdetails>`**；扫库不探测，首次 `POST /Items/{id}/PlaybackInfo` 才沿 302 到 115 探测（3.36s，后永久缓存，二次 0.015s）→ 原「写 nfo 预填」与「减少重复探测」不成立，唯一痛点是每条首次起播 ~3.4s |
+| 方案 A 落地 | 入库后中枢主动预热 Emby 探测：`internal/embyclient/prewarm.go`（`PrewarmPath`）、`internal/store/library_prewarm.go`、`emby --action prewarm`、`library index/refresh/index-batch` 与自动入库钩子触发、`emby.prewarm`（默认 true） |
+| 提交 | `67ed7da` feat(br-5.8)；`21003f9` fix(verify) 护栏 + 部署/验收/事故文档 |
+| 部署与验收 | xibei16g 部署 `67ed7da` → `/healthz` ok、`/api/v1/health` ok；临时条目 `ZZPrewarmTest`（id 204，pickcode `zzprewarmtestpc`）`emby --action prewarm` 后 Emby item 424 `RunTimeTicks=73955620000`、streams=h264 1920×808 + aac、二次 `PlaybackInfo` 0.008s；验收后已删临时条目/目录并刷新 Emby（182 条无残留） |
+| 遗留（可选，不阻塞） | 存量 182 条未做批量预热回填（逐条 1 次 115 探测，串行 ~10min，需拍板）；`docs/tech/br-05-library-playback.md` §17 已按实测重写 |
+| 同日事故与护栏 | 14:22Z 另一并发流程将 `pandanexus verify` 跑在生产库/媒体根，写入 18 条假 `media_item` 并把 p115 凭据置 `auth_invalid`；已全部清理恢复（media 182、任务/链路 182、p115 凭据 ok）。`verify` 加护栏：未传 `--force` 拒绝在非空 `--db`/`--root` 上运行（`21003f9`，已部署，线上 verify 182 PASS / 误用被拒） |
+
 
 ## 挂起项（2026-12-31 用户定）
 
