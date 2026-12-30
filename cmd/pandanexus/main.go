@@ -45,6 +45,8 @@ func run(args []string) error {
 		return runProbe(args[1:])
 	case "library":
 		return runLibrary(args[1:])
+	case "emby":
+		return runEmby(args[1:])
 	case "guard":
 		return runGuard(args[1:])
 	case "notify":
@@ -75,6 +77,7 @@ func usage() {
   pandanexus library --config FILE --pickcode PC [--action index|show|reset|refresh|play|check|probe|backfill-pickcode|index-batch] [--rel REL] [--file-id ID] [--title T] [--year Y]
   pandanexus library --config FILE --action backfill-pickcode   # 回填条目的 115 pickcode（按整理目标路径精确匹配）
   pandanexus library --config FILE --action index-batch        # 批量把「已刮削且有 pickcode」的条目入库
+  pandanexus emby --config FILE --action ensure-libraries [--dry-run] [--media-mount /media]
   pandanexus probe strm --file FILE.strm [--json]
   pandanexus probe emby --base URL --item ID [--apikey K] [--expect-file FILE.strm]
   pandanexus probe serve --addr 127.0.0.1:8888 [--ttl 30m] [--emit-strm FILE]
