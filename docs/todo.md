@@ -3,11 +3,12 @@
 > 十二项业务能力（BR-1–BR-12）的技术方案已全部定稿（`docs/tech/`），跨能力选型已确认（`docs/tech/cross-cutting.md`）。
 > 本表汇总所有**还没有结论、需要后续实测或拍板**的项。按「谁能做」分成四类。
 
-最后更新：2026-12-31（**BR-8 文档收口**：需求/技术/清单同步——60s 周期、运行期转码证据面、INV-2 单开关验收演练结果（检测 12.4s / 恢复 57.4s）；当前主干 `go build ./...` 与 `pandanexus verify` PASS=174 FAIL=0；部署记录 commit `4c340b4` 当时 `verify` PASS=172；剩余仅「运行期真实转码播放样本待补录」）。此前（**BR-8 部署与验收演练**：commit `4c340b4` 上线 xibei16g，默认 60s 周期生效；INV-2 单开关翻转演练检测时延 12.4s、恢复时延 57.4s；详见下方部署记录；**BR-5 收尾并挂起迁移类事项**：6 个子代理 worktree 并行完成原 §16 待办 #3~#8 —— ① BR-A5/A9 比例证据 `internal/playbackdrill` + `library --action baseline-scan|degrade-drill`（线上基线 182/182 ok=100%、停中枢降级演练 3/3=100%）；② 失效阈值 1% 经线上基线复核保持；③ `playback.trusted_proxies` 可信代理白名单 + gateway 重建转发头；④ `state.CanIndex` 放行降级(`link_invalid`)条目直接重入库（失效仍终态）；⑤ `pandanexus emby --action ensure-libraries` 幂等双库；⑥ `library --action reset-direct` 线上 182 条全 redirect。合并 `53c3ffa`/`4e9db6e`/`8786a6b`/`8e3b5e4`/`3ea8203`/`bb6c586`，`verify` PASS=152；**已部署 xibei16g（commit `bb6c586`）**：双服务 active、`/healthz` ok、`/api/v1/health` db=ok、上述 5 项真机验收全部通过。文档回填 `docs/tech/br-05-library-playback.md` §16、`docs/tech/br-05-workplan.md`、`docs/tech/br-12-migration.md`（挂起）、`docs/requirements/v2.md`（BR-5 落地口径 + BR-12 挂起）。**BR-12 迁移/内网实测类事项（U-2~U-5、U-9、M-10~M-13、V-3）自本日起挂起**，待用户主动提出迁盒子再启动）。此前 BR-07 收尾：周期巡检框架 + 12 个真实探测项 + `/health` 应用单元视图 + `GET /api/v1/health/units`（BR-7.1/7.2/7.11/7.12）、TMDB×刮削挂起交叉验证（BR-7.4）、BR-7.5 剩余三个静默故障（115 限流 / 跨盘连续失败 / 待整理滞留）、外部 watchdog（`deploy/watchdog/`，frp 侧探活 + 状态机 + 可配通道）。配置段 `health.*`、`organize.stuck_threshold_sec`、`transfer.crosspan_fail_threshold`。本地 `go build`/`go test ./...` 全绿、`pandanexus verify` PASS=157 FAIL=0；**已部署 xibei16g（commit `ef5e64a`）并实测：巡检器启动、12 个探测项全部落 probe_record 且均 ok、无新增误报，公网入口 `/healthz`+`/api/v1/health`+`/emby/System/Info/Public` 均 200；外部 watchdog 已上机（timer 60s、`NOTIFY_CHANNEL=none`）并演练告警状态机通过**。此前 2026-12-30（BR-4 收尾：可选落地项 + 缺失分类 + Emby 库刷新闭环已落地并部署 xibei16g 验证——commit `6535349` 构建上线，服务器开 `metadata.assets`，全量重刮 182 条（25 分钟、命中率 0.9945、缺失 1→0），附加图片真机落地且 Emby 侧读到 `ImageTags.Logo`；同时回填需求/技术文档口径（BR-4.7 / BR-4.8 / BR-7.13 需求条目、Emby 凭据自取自持、AstrBot 通道暂搁置）。此前：BR-6 客户端接入 S1–S5 已落地并部署 xibei16g 验证：commit `14dd8b1`，verify PASS=146 FAIL=0，`/healthz` ok、`/api/v1/health` db=ok、`/emby/System/Info/Public` 公网 200 且 ServerId 一致、`/emby/Users/Public` 公网 `[]`、`/onboard` 匿名 303→`/login`；服务器 config 已补 `lan_base_url=http://172.16.0.13:8080` / `wan_base_url=http://103.39.66.167:60725`）。
+最后更新：2026-12-31（**告警相关挂起**：用户定 U-7 告警渠道启用 / I-7 上游通知 / I-8 agent 转发全部转挂起——等真机部署时研究 AstrBot 对接；`docs/todo.md` 新增 D 档、`docs/tech/br-07-agent-relay.md` 状态改 ⏸ 挂起。此前（**BR-8 文档收口**：需求/技术/清单同步——60s 周期、运行期转码证据面、INV-2 单开关验收演练结果（检测 12.4s / 恢复 57.4s）；当前主干 `go build ./...` 与 `pandanexus verify` PASS=174 FAIL=0；部署记录 commit `4c340b4` 当时 `verify` PASS=172；剩余仅「运行期真实转码播放样本待补录」）。此前（**BR-8 部署与验收演练**：commit `4c340b4` 上线 xibei16g，默认 60s 周期生效；INV-2 单开关翻转演练检测时延 12.4s、恢复时延 57.4s；详见下方部署记录；**BR-5 收尾并挂起迁移类事项**：6 个子代理 worktree 并行完成原 §16 待办 #3~#8 —— ① BR-A5/A9 比例证据 `internal/playbackdrill` + `library --action baseline-scan|degrade-drill`（线上基线 182/182 ok=100%、停中枢降级演练 3/3=100%）；② 失效阈值 1% 经线上基线复核保持；③ `playback.trusted_proxies` 可信代理白名单 + gateway 重建转发头；④ `state.CanIndex` 放行降级(`link_invalid`)条目直接重入库（失效仍终态）；⑤ `pandanexus emby --action ensure-libraries` 幂等双库；⑥ `library --action reset-direct` 线上 182 条全 redirect。合并 `53c3ffa`/`4e9db6e`/`8786a6b`/`8e3b5e4`/`3ea8203`/`bb6c586`，`verify` PASS=152；**已部署 xibei16g（commit `bb6c586`）**：双服务 active、`/healthz` ok、`/api/v1/health` db=ok、上述 5 项真机验收全部通过。文档回填 `docs/tech/br-05-library-playback.md` §16、`docs/tech/br-05-workplan.md`、`docs/tech/br-12-migration.md`（挂起）、`docs/requirements/v2.md`（BR-5 落地口径 + BR-12 挂起）。**BR-12 迁移/内网实测类事项（U-2~U-5、U-9、M-10~M-13、V-3）自本日起挂起**，待用户主动提出迁盒子再启动）。此前 BR-07 收尾：周期巡检框架 + 12 个真实探测项 + `/health` 应用单元视图 + `GET /api/v1/health/units`（BR-7.1/7.2/7.11/7.12）、TMDB×刮削挂起交叉验证（BR-7.4）、BR-7.5 剩余三个静默故障（115 限流 / 跨盘连续失败 / 待整理滞留）、外部 watchdog（`deploy/watchdog/`，frp 侧探活 + 状态机 + 可配通道）。配置段 `health.*`、`organize.stuck_threshold_sec`、`transfer.crosspan_fail_threshold`。本地 `go build`/`go test ./...` 全绿、`pandanexus verify` PASS=157 FAIL=0；**已部署 xibei16g（commit `ef5e64a`）并实测：巡检器启动、12 个探测项全部落 probe_record 且均 ok、无新增误报，公网入口 `/healthz`+`/api/v1/health`+`/emby/System/Info/Public` 均 200；外部 watchdog 已上机（timer 60s、`NOTIFY_CHANNEL=none`）并演练告警状态机通过**。此前 2026-12-30（BR-4 收尾：可选落地项 + 缺失分类 + Emby 库刷新闭环已落地并部署 xibei16g 验证——commit `6535349` 构建上线，服务器开 `metadata.assets`，全量重刮 182 条（25 分钟、命中率 0.9945、缺失 1→0），附加图片真机落地且 Emby 侧读到 `ImageTags.Logo`；同时回填需求/技术文档口径（BR-4.7 / BR-4.8 / BR-7.13 需求条目、Emby 凭据自取自持、AstrBot 通道暂搁置）。此前：BR-6 客户端接入 S1–S5 已落地并部署 xibei16g 验证：commit `14dd8b1`，verify PASS=146 FAIL=0，`/healthz` ok、`/api/v1/health` db=ok、`/emby/System/Info/Public` 公网 200 且 ServerId 一致、`/emby/Users/Public` 公网 `[]`、`/onboard` 匿名 303→`/login`；服务器 config 已补 `lan_base_url=http://172.16.0.13:8080` / `wan_base_url=http://103.39.66.167:60725`）。
 
-## 一、需要用户侧动作（⏸ U-2/U-3/U-4/U-5/U-9 已挂起：迁盒子时再做，当前不需要你动作）
+## 一、需要用户侧动作（⏸ U-2/U-3/U-4/U-5/U-9 已挂起：迁盒子时再做；⏸ U-7 已挂起：等真机部署时研究 AstrBot 对接）
 
 > **⏸ U-2 / U-3 / U-4 / U-5 / U-9 自 2026-12-31 起挂起**：均与「迁回盒子」绑定，当前阶段只公网部署 xibei16g，不需要你做任何动作；恢复由你主动提出迁移。
+> **⏸ U-7 自 2026-12-31 起挂起（告警相关）**：等真机部署时由用户研究怎么对接 AstrBot，届时再启用告警通道。
 
 | # | 待办 | 相关 | 说明 |
 |---|---|---|---|
@@ -17,7 +18,7 @@
 | ⏸ U-4 | 定迁移窗口具体时间 | BR-12 | 低峰时段，可接受 1–2 小时停机 |
 | ⏸ U-5 | 定非生产演练环境 | BR-12 | 用哪台机器 / 是否复用旧环境快照 |
 | U-6 ✅ | ~~分类规则口径细谈~~ **已解决（2026-12-30）**：定稿 `docs/tech/br-03-classify-rules.md`（10 条规则含 kind 条件：综艺/动画电影/国漫/日番/欧美漫/国产剧/日韩剧/欧美剧/华语电影/外语电影），代码改造 commit `8db2d40`（rules.go Condition.Kind/Meta.Kind + 新 DefaultRules；strm 剧集→电视剧 + `{tmdbid=xxx}` 后缀；解析器剥离「第N季」/`(YYYYMMDD)` 作 air_date；权重 contains 0.45 / year_mismatch 仅 movie -0.6 / c.Score 封顶 0.3；Kind 双查短名闸门；集名匹配；`organize.series_bindings` 父栏目绑定）；规则文件 `deploy/rules.json` 已上服务器 `/opt/pandanexus/rules.json` | BR-3 |
-| U-7 | 定告警渠道 | BR-7 | 飞书机器人 / 微信服务号，先选一个 | **已定：先用同服务器的 AstrBot 通道**（4.30 Open API，消息直投微信/QQ，不经 LLM、不耗 token）；代码/配置/文档已就绪。**2026-12-30 用户决定：先搁置、回头再说**——通道保持 `enabled: false`、不发任何消息，代码与配置保留待续 |
+| ⏸ U-7 | 定告警渠道 | BR-7 | 飞书机器人 / 微信服务号，先选一个 | **已定：先用同服务器的 AstrBot 通道**（4.30 Open API，消息直投微信/QQ，不经 LLM、不耗 token）；代码/配置/文档已就绪。**2026-12-30 用户决定：先搁置、回头再说** → **2026-12-31 用户定：告警相关统一挂起，等真机部署时研究怎么对接 AstrBot**——通道保持 `enabled: false`、不发任何消息，代码与配置保留待续 |
 | U-8 ✅ | ~~定可选刮削落地项~~ **已解决（2026-12-30）**：用户拍板**开启** logo / 演员头像 / 剧照；已实现（`internal/metadata/assets.go`，按 Emby 命名落 `clearlogo.<ext>` / `fanart_2.jpg` 起 / `person/<名>.<ext>`，取图失败不影响 nfo 落地）、服务器已开 `metadata.assets`、全量重刮 182 条实测落地（xibei16g） | BR-4 |
 | ⏸ U-9 | 代理订阅续费 / 换订阅 | BR-4/7/8 | 当前订阅（哆啦ā梦）**2027-02-02 到期、剩 36.58GB**（2026-12-30 读数）。**用户决定：自己换，不在本服务器上处理——迁回盒子（硬盘）时一并换**。中枢已具备「订阅更新 + 节点健康 + 自动换节点」能力，换订阅只改 mihomo 的 provider URL；迁移时把订阅地址写进 `deploy/mihomo/config.example.yaml` 的 provider 即可 |
 
@@ -66,7 +67,7 @@
 | I-5 | 报告总量上限 | 默认 200MB，实测后调 | BR-11 |
 | I-6 | 磁盘阈值 80% / 90% | 待确认是否调整 | BR-9 |
 | I-7 | 上游变更提示是否接通知 | 等 AstrBot 通道启用后接（提示同步/API/`/sources` 页展示已落地，2026-12-28） | BR-1 |
-| I-8 | agent 转发形态 | 远期，仅接口留位（**接口留位设计已出 2026-12-30：[br-07-agent-relay.md](tech/br-07-agent-relay.md)**；仍不实现，10 条待用户拍板） | BR-7 |
+| ⏸ I-8 | agent 转发形态 | **2026-12-31 用户定：挂起**（告警相关，等真机部署时研究 AstrBot 对接）；仅接口留位，未实现（接口留位设计：[br-07-agent-relay.md](tech/br-07-agent-relay.md)，10 条待拍板） | BR-7 |
 
 ## 五、最近的下一步
 
@@ -130,7 +131,7 @@
 
 ## 六、开放事项速览（2026-12-31 重构：挂起项单列，不计入待办）
 
-> 分三档：**A 仍开放**（现在可推动）、**B 搁置**（等你回头）、**C 已挂起**（迁盒子/连内网时一并处理，**不作为待办、不需要你任何动作**）。C 档恢复由你主动提出迁移。
+> 分四档：**A 仍开放**（现在可推动）、**B 搁置**（等你回头）、**C 已挂起**（迁盒子/连内网时一并处理，**不作为待办、不需要你任何动作**）、**D 告警相关挂起**（2026-12-31 用户定：等真机部署时研究 AstrBot 对接）。C 档恢复由你主动提出迁移；D 档恢复由你提出研究对接 AstrBot。
 
 ### A. 当前仍开放（现在可推动）
 
@@ -138,14 +139,22 @@
 |---|---|---|
 | 实测后调参 | V-5 巡检对宿主负载的影响 / I-3 巡检周期与请求预算 | 巡检器已上线（默认 alive 60s / function 300s / deep 600s、退避 30s→600s），负载与周期是否要调待线上观察 |
 | 实测后调参 | I-5 报告总量上限（默认 200MB）/ I-6 磁盘阈值 80% / 90% | 待实测后调 |
-| 远期 | I-7 上游变更提示接通知（等通道启用）/ I-8 agent 转发形态 | 只留接口位 |
+| 远期 | ~~I-7 上游变更提示接通知 / I-8 agent 转发形态~~ → ⏸ 已转挂起（告警相关，见 D 档） | 只留接口位 |
 | 待补录 | BR-8 INV-2 运行期转码证据面的**真实播放样本** | `TranscodeSignals` 已上线（`/Sessions` 读 `TranscodingInfo`，离线断言 + 静态开关反转演练已过）；真实转码会话样本待抓到后回填 `docs/tech/br-08-invariant-guard.md` |
 
 ### B. 搁置（你已定「回头再说」，不催）
 
 | 项 | 状态 |
 |---|---|
-| U-7 告警渠道（AstrBot 通道已实现） | `notifier.astrbot.enabled=false`，告警只落库与页面可见，不外发；等你启用通道时再开 |
+| ⏸ U-7 告警渠道（AstrBot 通道已实现） | **2026-12-31 转挂起（见 D 档）**：告警相关统一挂起，等真机部署时研究 AstrBot 对接 |
+
+### D. ⏸ 告警相关挂起（2026-12-31 用户定：等真机部署时研究怎么对接 AstrBot）
+
+| 项 | 状态 |
+|---|---|
+| ⏸ U-7 告警渠道启用（AstrBot） | 通道代码/配置已就绪，保持 `notifier.astrbot.enabled=false`；等真机部署时用户研究对接后再开 |
+| ⏸ I-7 上游变更提示接通知 | 等告警通道启用后再接（提示同步/API/`/sources` 页展示已落地） |
+| ⏸ I-8 agent 转发形态 | 仅接口留位（设计见 `docs/tech/br-07-agent-relay.md`），未实现；随告警一起挂起 |
 
 ### C. ⏸ 已挂起（迁盒子时一并处理，**不作为待办**）
 
