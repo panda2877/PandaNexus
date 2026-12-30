@@ -33,9 +33,23 @@ type Config struct {
 	DefaultUA string
 	Now       func() time.Time
 
+	// Alerts 是告警管理器（nil = 用无通知通道的管理器，只落 alert_state 不发通知）。
+	// 告警渠道 U-7 未拍板：注入带通道的 manager 才会真的推送出去。
+	Alerts *health.Manager
+	// InvalidRatioThreshold 是直链失效比例告警阈值（<=0 时用默认 0.01）。
+	InvalidRatioThreshold float64
+
 	probeFn func(ctx context.Context, rawURL, ua string) probe.LinkResult // 测试注入；nil = 默认探测
 	sleep   func(ctx context.Context, d time.Duration) error              // 测试注入；nil = 默认 sleep
 }
+
+// 失效比例告警（BR-5.4）。
+const (
+	// InvalidRatioAlertKey 是失效比例告警的去重键。
+	InvalidRatioAlertKey = "library:invalid_ratio"
+	// DefaultInvalidRatioThreshold 是失效比例告警的默认阈值（1%）。
+	DefaultInvalidRatioThreshold = 0.01
+)
 
 // FromConfig 把 config.Patrol 转成巡检配置（含该轮探测用的节流器）。
 func FromConfig(c config.Patrol, defaultUA string) Config {
@@ -80,6 +94,13 @@ func New(st *store.Store, svc *library.Service, rep *report.Service, cfg Config)
 	}
 	if cfg.Limiter == nil {
 		cfg.Limiter = ratelimit.New(ratelimit.DefaultConfig())
+	}
+	if cfg.InvalidRatioThreshold <= 0 {
+		cfg.InvalidRatioThreshold = DefaultInvalidRatioThreshold
+	}
+	if cfg.Alerts == nil && st != nil {
+		// 告警渠道 U-7 未拍板：默认用无通知通道的管理器——只落 alert_state，不真的发通知。
+		cfg.Alerts = health.NewManager(st, nil)
 	}
 	if cfg.probeFn == nil {
 		cfg.probeFn = defaultProbe
@@ -168,6 +189,9 @@ func (p *Patrol) RunOnce(ctx context.Context) (report.Round, error) {
 		round.Items = append(round.Items, item)
 	}
 
+	// 3) 失效比例可见性（BR-5.4）：比例超阈值落 critical 告警，回落到阈值以下关闭告警。
+	p.checkInvalidRatio(ctx)
+
 	round.ElapsedMS = time.Since(start).Milliseconds()
 	round.OK = ok
 	if p.rep != nil {
@@ -176,6 +200,38 @@ func (p *Patrol) RunOnce(ctx context.Context) (report.Round, error) {
 		}
 	}
 	return round, nil
+}
+
+// checkInvalidRatio 统计链路失效比例（分母 = 检测过的链路数）：
+// 比例超过阈值落 critical 告警，回落到阈值以下关闭同一条告警。
+func (p *Patrol) checkInvalidRatio(ctx context.Context) {
+	if p.st == nil || p.cfg.Alerts == nil {
+		return
+	}
+	sum, err := p.st.SummarizeStrmLinkHealth(ctx)
+	if err != nil {
+		log.Printf("patrol: 统计链路失效比例失败: %v", err)
+		return
+	}
+	threshold := p.cfg.InvalidRatioThreshold
+	if sum.Ratio > threshold {
+		detail := fmt.Sprintf("失效比例 %.2f%% 超过阈值 %.2f%%（已检测 %d 条，失效 %d 条：直链失效 %d、资源删除 %d）",
+			sum.Ratio*100, threshold*100, sum.Total, sum.Invalid,
+			sum.Counts[store.LinkCheckLinkInvalid], sum.Counts[store.LinkCheckResourceDeleted])
+		if _, err := p.cfg.Alerts.Raise(ctx, health.Alert{
+			Level:  health.LevelCritical,
+			Key:    InvalidRatioAlertKey,
+			Title:  "媒体库直链失效比例超阈值",
+			Detail: detail,
+		}); err != nil {
+			log.Printf("patrol: 落失效比例告警失败: %v", err)
+		}
+		return
+	}
+	if _, err := p.cfg.Alerts.Resolve(ctx, InvalidRatioAlertKey, "媒体库直链失效比例回落",
+		fmt.Sprintf("失效比例 %.2f%% 已回落到阈值 %.2f%% 以下（已检测 %d 条）", sum.Ratio*100, threshold*100, sum.Total)); err != nil {
+		log.Printf("patrol: 关闭失效比例告警失败: %v", err)
+	}
 }
 
 // probeRow 对一条 strm_link 做一次只读探测，并把结果落到 probe_record + strm_link。

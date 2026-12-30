@@ -145,6 +145,12 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	// BR-4 元数据刮削：REST API + SSR 页面。
 	s.registerMetadataRoutes()
 
+	// BR-5.6 / BR-5.7 / BR-5.4：媒体库视图、条目搜索、失效比例可见。
+	s.mux.HandleFunc("GET /library", s.withAuth(s.handleLibraryPage))
+	s.mux.HandleFunc("GET /api/v1/library/overview", s.withAuth(s.handleAPILibraryOverview))
+	s.mux.HandleFunc("GET /api/v1/library/search", s.withAuth(s.handleAPILibrarySearch))
+	s.mux.HandleFunc("GET /api/v1/library/health", s.withAuth(s.handleAPILibraryHealth))
+
 	// BR-8 不变量守护：REST API。
 	s.registerGuardRoutes()
 
