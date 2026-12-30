@@ -42,5 +42,8 @@ func FromConfig(c config.Transfer, nd config.Netdisk) Config {
 	if c.PollIntervalSec > 0 {
 		cfg.PollInterval = time.Duration(c.PollIntervalSec) * time.Second
 	}
+	if nw, err := ParseNightWindow(c.NightWindow); err == nil {
+		cfg.NightWindow = nw
+	}
 	return cfg
 }

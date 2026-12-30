@@ -118,3 +118,4 @@ transfer:                     # BR-2 转存 / 跨盘复制（115 风控保守值
   part_size_mb: 4             # 跨盘分片大小（MB，建议 4–8）
   quark_temp_dir: "/pandanexus-transfer"  # 夸克中转目录（批次完成即清理）
   poll_interval_sec: 30       # 常驻 worker 轮询间隔（秒）
+  night_window: ""            # 夜间执行窗口（本地时区 HH:MM-HH:MM，支持跨午夜如 "23:00-06:00"；空 = 不限制）

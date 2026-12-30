@@ -270,3 +270,25 @@ func TestOrganizeMaxSubdirDepthDefaults(t *testing.T) {
 		})
 	}
 }
+
+func TestNightWindowValidation(t *testing.T) {
+	write := func(yaml string) (Config, error) {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(p)
+	}
+	base := "organize:\n  inbox_dir: 待整理\nmedia:\n  root: " + t.TempDir() + "\n"
+	if _, err := write(base + "transfer:\n  night_window: \"02:00-07:00\"\n"); err != nil {
+		t.Fatalf("合法夜间窗口应通过: %v", err)
+	}
+	if _, err := write(base + "transfer:\n  night_window: \"23:00-06:00\"\n"); err != nil {
+		t.Fatalf("跨午夜窗口应通过: %v", err)
+	}
+	for _, bad := range []string{"02:00", "02:00-02:00", "aa:bb-07:00", "02:00-25:00"} {
+		if _, err := write(base + "transfer:\n  night_window: \"" + bad + "\"\n"); err == nil {
+			t.Errorf("非法夜间窗口 %q 应报错", bad)
+		}
+	}
+}

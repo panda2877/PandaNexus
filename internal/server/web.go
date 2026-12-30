@@ -170,6 +170,7 @@ func init() {
 
 	addPage("transfers", `<h1>转存任务</h1>
 <p class="sub">全局单写 worker，串行执行；重复提交同一链接与目录不会新建任务（幂等）。</p>
+{{if .NightWindow}}<div class="card"><p>{{if .Paused}}<span class="bad">夜间窗口 {{.NightWindow}}（当前窗口外，新任务暂停执行，到点自动开始）</span>{{else}}夜间窗口 {{.NightWindow}}（当前窗口内，正常执行）{{end}}</p></div>{{end}}
 <div class="card">
 <form method="post" action="/transfers">
   <p>分享链接 <input type="text" name="share_url" placeholder="https://..." style="width:60%" required></p>
@@ -426,9 +427,11 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 }
 
 type transfersView struct {
-	Tasks     []transferTaskView
-	TargetDir string
-	Err       string
+	Tasks       []transferTaskView
+	TargetDir   string
+	Err         string
+	NightWindow string // 非空表示启用了夜间窗口（如 "02:00-07:00"）
+	Paused      bool   // 当前处于窗口外，worker 暂停启动新任务
 }
 
 type transferTaskView struct {
@@ -454,6 +457,12 @@ type transferSubtaskView struct {
 
 func (s *Server) handleTransfersPage(w http.ResponseWriter, r *http.Request) {
 	v := transfersView{TargetDir: "/pandanexus-transfer"}
+	if s.transfer != nil {
+		if nw := s.transfer.NightWindow(); nw.Enabled {
+			v.NightWindow = nw.String()
+			v.Paused = !s.transfer.InNightWindow()
+		}
+	}
 	if s.st != nil {
 		if tasks, err := s.st.ListTransferTasks(r.Context(), 100); err == nil {
 			for _, t := range tasks {

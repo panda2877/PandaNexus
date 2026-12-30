@@ -1,0 +1,76 @@
+package transfer
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// NightWindow 是「夜间执行窗口」（本地时区，BR-2 可选增强 / BR-R1 风控优先）：
+// 窗口外 worker 不启动新任务，任务留在 pending，到点自动开始；已在执行的任务跑完当前文件后
+// 下一轮不再启动新任务。空字符串 = 不限制（默认）。
+//
+// 格式 "HH:MM-HH:MM"，支持跨午夜（如 "23:00-06:00" 表示 23:00 到次日 06:00）。
+type NightWindow struct {
+	Enabled bool
+	Start   time.Duration // 自当日 00:00 起的时长（分钟精度）
+	End     time.Duration
+}
+
+// ParseNightWindow 解析 "HH:MM-HH:MM"；空串返回未启用的窗口（不限制）。
+func ParseNightWindow(s string) (NightWindow, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return NightWindow{}, nil
+	}
+	parts := strings.SplitN(s, "-", 2)
+	if len(parts) != 2 {
+		return NightWindow{}, fmt.Errorf("夜间窗口格式应为 HH:MM-HH:MM，收到 %q", s)
+	}
+	start, err := parseClock(parts[0])
+	if err != nil {
+		return NightWindow{}, err
+	}
+	end, err := parseClock(parts[1])
+	if err != nil {
+		return NightWindow{}, err
+	}
+	if start == end {
+		return NightWindow{}, fmt.Errorf("夜间窗口起止时间相同: %q", s)
+	}
+	return NightWindow{Enabled: true, Start: start, End: end}, nil
+}
+
+func parseClock(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	t, err := time.Parse("15:04", s)
+	if err != nil {
+		return 0, fmt.Errorf("夜间窗口时间应为 HH:MM（24 小时制），收到 %q", s)
+	}
+	return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute, nil
+}
+
+// Contains 判断 t（本地时区）是否在窗口内；未启用时恒为 true（不限制）。
+func (w NightWindow) Contains(t time.Time) bool {
+	if !w.Enabled {
+		return true
+	}
+	lt := t.Local()
+	cur := time.Duration(lt.Hour())*time.Hour + time.Duration(lt.Minute())*time.Minute + time.Duration(lt.Second())*time.Second
+	if w.Start < w.End {
+		return cur >= w.Start && cur < w.End
+	}
+	// 跨午夜：如 23:00-06:00
+	return cur >= w.Start || cur < w.End
+}
+
+// String 返回规范化的 "HH:MM-HH:MM"；未启用返回空串。
+func (w NightWindow) String() string {
+	if !w.Enabled {
+		return ""
+	}
+	f := func(d time.Duration) string {
+		return fmt.Sprintf("%02d:%02d", int(d/time.Hour), int(d/time.Minute)%60)
+	}
+	return f(w.Start) + "-" + f(w.End)
+}

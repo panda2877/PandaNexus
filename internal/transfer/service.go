@@ -33,6 +33,8 @@ type Config struct {
 	StagingDir        string          // >5GiB 大文件（115 分片上传）暂存目录，默认 os.TempDir()/pandanexus-staging
 	SimpleUploadLimit int64           // 115 极简上传单请求上限，默认 5GiB（超过走 4.0 秒传/分片路径；测试可调小）
 	PollInterval      time.Duration   // 常驻 worker 轮询间隔，默认 30s
+	// NightWindow 是夜间执行窗口（本地时区）：窗口外不启动新任务，空 = 不限制（默认）。
+	NightWindow NightWindow
 	// StaleTransferAfter 是「执行中」任务（resolving/transferring）被判定为中断可恢复的阈值：
 	// 超过该时间没有进度落库（每下载一片会刷新 updated_at）则复位为 pending 重新执行。
 	StaleTransferAfter time.Duration
@@ -243,10 +245,20 @@ func (s *Service) Loop(ctx context.Context) {
 	}
 }
 
+// InNightWindow 判断当前是否处于夜间执行窗口内（未启用时恒为 true）。
+func (s *Service) InNightWindow() bool { return s.cfg.NightWindow.Contains(s.cfg.Now()) }
+
+// NightWindow 返回当前夜间窗口配置（用于页面/日志展示）。
+func (s *Service) NightWindow() NightWindow { return s.cfg.NightWindow }
+
 // RunOnce 处理所有待执行任务（全局单写，串行）。
 // 返回处理的任务数。
 func (s *Service) RunOnce(ctx context.Context) (int, error) {
 	s.recoverStale(ctx)
+	// 夜间窗口：窗口外不启动新任务（任务留在 pending/failed，到点自动开始）。
+	if !s.InNightWindow() {
+		return 0, nil
+	}
 	tasks, err := s.st.ListTransferTasksByState(ctx, store.TransferPending, store.TransferFailed)
 	if err != nil {
 		return 0, err
@@ -257,6 +269,10 @@ func (s *Service) RunOnce(ctx context.Context) (int, error) {
 		case <-ctx.Done():
 			return processed, ctx.Err()
 		default:
+		}
+		// 跨窗口边界时不再启动新任务（已启动的当前任务跑完）。
+		if !s.InNightWindow() {
+			break
 		}
 		if t.State == store.TransferFailed && !s.retryDue(t) {
 			continue

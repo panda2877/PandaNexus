@@ -103,6 +103,9 @@ func runServe(args []string) error {
 		go ts.Loop(ctx)
 		log.Printf("serve: 转存 worker 已启动（轮询 %ds，写间隔 %dms，分片 %dMB）",
 			cfg.Transfer.PollIntervalSec, cfg.Transfer.MinWriteGapMS, cfg.Transfer.PartSizeMB)
+		if nw := ts.NightWindow(); nw.Enabled {
+			log.Printf("serve: 夜间窗口 %s（本地时区）：窗口外不启动新任务", nw.String())
+		}
 	}
 	// BR-4 元数据刮削：常驻 worker 串行消费队列；出网不可达整队挂起，恢复后自动续跑。
 	if ms := srv.Metadata(); ms != nil {

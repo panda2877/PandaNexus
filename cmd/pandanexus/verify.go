@@ -652,6 +652,26 @@ func verifyBR2(ctx context.Context, st *store.Store, v *verifier) {
 		nt1.State == store.TransferFailed && nt1.FailureReason == "适配器接口待实测",
 		fmt.Sprintf("state=%s reason=%s", nt1.State, nt1.FailureReason))
 	p115.failNext = nil
+	// 夜间窗口：窗口外不启动新任务（任务留 pending），窗口内自动开始（BR-2 可选增强）。
+	win, werr := transfer.ParseNightWindow("02:00-07:00")
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.Local)
+	wcfg := transfer.DefaultConfig()
+	wcfg.MinWriteInterval = time.Millisecond
+	wcfg.MinReadGap = time.Millisecond
+	wcfg.NightWindow = win
+	wcfg.Now = func() time.Time { return now }
+	wsvc := transfer.NewService(st, p115, &vQuark{}, nil, cred, wcfg)
+	p115.shareFiles = []transfer.ShareFile{{Path: "a.mkv", Size: 10}}
+	p115.listFiles = nil
+	wt, _, _ := wsvc.Submit(ctx, "https://115.com/s/nightwin", "/待整理", "share")
+	_, _ = wsvc.RunOnce(ctx)
+	wt1, _ := st.GetTransferTask(ctx, wt.ID)
+	v.check("BR-2", "夜间窗口外不启动新任务（任务留 pending）",
+		werr == nil && wt1.State == store.TransferPending, fmt.Sprintf("err=%v state=%s", werr, wt1.State))
+	now = time.Date(2026, 1, 1, 3, 0, 0, 0, time.Local)
+	_, _ = wsvc.RunOnce(ctx)
+	wt2, _ := st.GetTransferTask(ctx, wt.ID)
+	v.check("BR-2", "夜间窗口内自动开始执行", wt2.State == store.TransferDone, "state="+wt2.State)
 	verifyBR2RateLimit(ctx, st, v, cred)
 }
 

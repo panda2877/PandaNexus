@@ -86,7 +86,8 @@
 - **风控响应 → 立即停该账号所有任务**（任务落 `rate_limited`，凭据标 `rate_limited`），并在 `account_cooldown` 表持久化冷却：
   阶梯 **60s → 5min → 15min → 30min** 升级，冷却未到期该账号所有任务跳过（不消耗 attempts），到期自动恢复 `ok`；
   下一次成功任务清除升级档位；人工 `UnblockAccount`/重新绑定也清除。进程重启不清零。
-- 可选夜间窗口（未做）；数值已由 V-4 / V-6 实测回填（见「M-4 / V-4 / V-6 限速实测」）——默认值保守保留余量。
+- **夜间执行窗口（`transfer.night_window`，可选，默认空=不限制）**：本地时区 `HH:MM-HH:MM`（支持跨午夜如 `23:00-06:00`）；窗口外 worker 不启动新任务（任务留 `pending`，到点自动开始），已启动的任务跑完当前文件后下一轮不再启动新任务；页面 `/transfers` 显示窗口与暂停状态，启动日志打印窗口。实现：`internal/transfer/window.go`（`ParseNightWindow` / `NightWindow.Contains`），`Service.InNightWindow()`，校验在 `internal/config/config.go:Validate`。
+- 数值已由 V-4 / V-6 实测回填（见「M-4 / V-4 / V-6 限速实测」）——默认值保守保留余量。
 
 ### 7. 任务状态机
 
@@ -156,7 +157,7 @@ pending → resolving → transferring → verifying → done
 | 115 适配器：`Mkdir`（`EnsureDir` 幂等建含父目录）+ `UploadFileMultipart`（4.0 分片/秒传，>5GiB） | ✅ 真实实现（2026-12-29 已真机验证；目录型跨盘依赖） | `internal/transfer/p115_adapter.go`、`internal/netdisk/p115_upload4.go` |
 | 目录型跨盘（空目录子任务：`ShareFile.IsDir` → `Mkdir`，`FilePath` 尾斜杠标记，不下载/不查重） | ✅（2026-12-31，单测 `TestCrossPanEmptyDirSubtask`） | `internal/transfer/adapters.go`、`quark_adapter.go: walkShare`、`service.go: runCrossPan` |
 | 夸克适配器：转存 / 直链 / 删除 | ✅ 真实实现（M-3 已实测回填） | `internal/transfer/quark_adapter.go` |
-| 配置项 `transfer.*`（退避/重试/写间隔/只读间隔/只读并发/分片/中转目录/轮询）与 `netdisk.p115_organize_cid`（115 待整理目录 cid，云离线 `wp_path_id` 单一事实源，默认 `"0"`） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
+| 配置项 `transfer.*`（退避/重试/写间隔/只读间隔/只读并发/分片/中转目录/轮询/夜间窗口 `night_window`）与 `netdisk.p115_organize_cid`（115 待整理目录 cid，云离线 `wp_path_id` 单一事实源，默认 `"0"`） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
 | serve 常驻 worker 接线 | ✅ | `cmd/pandanexus/serve.go`、`internal/server/web.go: prepareWeb` |
 | 页面：转存任务（类型选择、尝试次数、耗时、子任务进度/原因） | ✅ | `internal/server/web.go` |
 | 页面：夸克 Cookie 绑定/解绑/状态 | ✅ | `internal/server/netdisk.go`（`POST /netdisk/quark/cookie`、`/netdisk/quark/unbind`） |
@@ -244,7 +245,7 @@ pending → resolving → transferring → verifying → done
 - ~~**M-3**：夸克转存 / 下载直链（含有效期）/ 删除接口~~ → 2026-12-28 已实测回填（`quark_adapter.go`）。
 - ~~**M-4 / V-4**：限速数值（写间隔、退避序列、分片大小、只读并发）~~ → 2026-12-29 已实测（保守默认值保留余量）。~~**V-6**~~ → 2026-12-31 已做高频试探（至只读 16 req/s、写 100ms 间隔）未触发任何风控响应；分类规则单测覆盖 429/403/405/418/590075/770004。
 - ~~**可选**：目录型跨盘~~ → 2026-12-31 已实现：`ShareFile.IsDir` + `P115.Mkdir`；夸克 `walkShare` 空目录发独立目录项；服务层目录子任务 `FilePath` 带尾斜杠（如 `特典/花絮/`），只 `EnsureDir` 不下载/查重，`state=done, reason=空目录`（单测 `TestCrossPanEmptyDirSubtask`）。转存链路不需要（整体转存根层项保留结构）。
-- **可选**：夜间窗口（未做）。
+- ~~**可选**：夜间窗口~~ → 2026-12-31 已实现（`transfer.night_window`，窗口外不启动新任务，到点自动开始；见 §6）。
 
 ### 附录：115 分片 / 秒传（4.0 路径）真机验证（2026-12-29，xibei16g）
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -240,6 +241,9 @@ type Transfer struct {
 	PartSizeMB      int    `yaml:"part_size_mb" json:"part_size_mb"`           // 分片大小（MB），默认 4
 	QuarkTempDir    string `yaml:"quark_temp_dir" json:"quark_temp_dir"`       // 夸克中转目录，默认 /pandanexus-transfer
 	PollIntervalSec int    `yaml:"poll_interval_sec" json:"poll_interval_sec"` // worker 轮询间隔（秒），默认 30
+	// NightWindow 是夜间执行窗口（本地时区，"HH:MM-HH:MM"，支持跨午夜如 "23:00-06:00"）：
+	// 窗口外 worker 不启动新任务（任务留 pending，到点自动开始）；空 = 不限制（默认）。
+	NightWindow string `yaml:"night_window" json:"night_window"`
 }
 
 // Default 返回缺省配置。
@@ -454,6 +458,31 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Media.Root) == "" {
 		return fmt.Errorf("config: media.root 不能为空")
+	}
+	if nw := strings.TrimSpace(c.Transfer.NightWindow); nw != "" {
+		if err := validateNightWindow(nw); err != nil {
+			return fmt.Errorf("config: transfer.night_window 非法: %w", err)
+		}
+	}
+	return nil
+}
+
+// validateNightWindow 校验 "HH:MM-HH:MM"（与 transfer.ParseNightWindow 同口径，配置包不依赖 transfer）。
+func validateNightWindow(s string) error {
+	parts := strings.SplitN(s, "-", 2)
+	if len(parts) != 2 {
+		return fmt.Errorf("格式应为 HH:MM-HH:MM，收到 %q", s)
+	}
+	start, err := time.Parse("15:04", strings.TrimSpace(parts[0]))
+	if err != nil {
+		return fmt.Errorf("起始时间应为 HH:MM（24 小时制），收到 %q", parts[0])
+	}
+	end, err := time.Parse("15:04", strings.TrimSpace(parts[1]))
+	if err != nil {
+		return fmt.Errorf("结束时间应为 HH:MM（24 小时制），收到 %q", parts[1])
+	}
+	if start.Equal(end) {
+		return fmt.Errorf("起止时间相同: %q", s)
 	}
 	return nil
 }
