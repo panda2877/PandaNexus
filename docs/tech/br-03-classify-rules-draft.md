@@ -1,6 +1,6 @@
 # BR-3 U-6 预研：分类规则口径 + 匹配权重（真实数据讨论草稿）
 
-> 状态：**讨论草稿（只提建议，不改代码）** ｜ 数据采集：2026-12-30 ｜ 数据源：`xibei16g` 的 `/opt/pandanexus/data/pandanexus.db`（只读）
+> 状态：**已归档（2026-12-30）**——结论已被 [br-03-classify-rules.md](br-03-classify-rules.md) 采纳并落地，本文仅留作数据依据与预研过程记录 ｜ 数据采集：2026-12-30 ｜ 数据源：`xibei16g` 的 `/opt/pandanexus/data/pandanexus.db`（只读）
 > 关联：`docs/tech/br-03-organize-classify.md`（§3 目标路径 / §5 未识别 / §6 分类规则可配置）、`docs/requirements/v2.md` BR-3、`internal/organize/{rules,parse,service}.go`、未决问题 6（U-6 分类口径）与 I-1（阈值/权重）。
 > 本文只引**文件名与统计**，不含任何凭据、不含配置密钥、不含服务器路径之外的敏感信息。
 

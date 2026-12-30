@@ -33,7 +33,7 @@
 - **主触发**：BR-2 转存/复制完成时的完成事件。
 - **兜底**：定期扫描「待整理目录」（低频，如 10 分钟一次），处理漏掉的事件。
 - 扫描与事件都走同一套幂等逻辑，重复触发无副作用。
-- 115「待整理目录」的 cid 配置键为 `netdisk.p115_organize_cid`（默认 `"0"` = 115 默认离线目录），与 BR-1 云离线提交 `wp_path_id` 共用这一条单一事实源（真实环境需填入待整理目录 cid）。
+- 115「待整理目录」的 cid 配置键为 `netdisk.p115_organize_cid`（默认 `"0"` = 115 默认离线目录），与 BR-1 云离线提交 `wp_path_id` 共用这一条单一事实源（上线后可在 /netdisk 页界面选目录写入 `app_setting`，见「目录选择」）。
 
 ### 2. 识别与解析（BR-3.1 / BR-3.3）
 
@@ -133,7 +133,7 @@
 - [ ] 现有二级分类规则配置导出（缺技术信息 3，需连盒子读取）
 - [x] 匹配阈值与候选打分权重 —— `organize.threshold` 默认 0.5，`organize.weights` 默认 exact 1.0·contains 0.45·other 0.2·year_match 0.2·year_mismatch -0.6（仅 movie 生效），外部 Score 封顶 0.3
 - [x] 父栏目绑定 —— `organize.series_bindings`（inbox 子目录/季目录 → TMDB TV ID/剧名等），未绑定走原流程
-- [x] `wp_path_id` / 待整理目录映射 —— 已统一为 `netdisk.p115_organize_cid`（BR-1 云离线与 BR-3 待整理目录单一事实源；真实 cid 待填）
+- [x] `wp_path_id` / 待整理目录映射 —— 已统一为 `netdisk.p115_organize_cid`（BR-1 云离线与 BR-3 待整理目录单一事实源）；云下载/待整理/已整理三槽位由 `/netdisk` 页界面选择（`app_setting`），config 仅兜底
 
 ## 落地状态
 
@@ -141,12 +141,13 @@
 - ✅ 待整理目录递归扫描：`P115Lister` 按 `max_subdir_depth`（默认 3，0/-1=仅顶层）DFS 下钻，`Path` 保留相对子路径、`Name` 为 base 文件名；真实待整理目录为嵌套结构（`S02/剧名/文件`），顶层无散媒体文件；移动单文件 + 其附属文件；空目录不清理（115 无 delete）
 - ✅ 真实适配器：`internal/organize/tmdb_searcher.go`（TMDB v3 key / v4 bearer、movie+tv 搜索、IMDb `/find`、详情补全、FallbackLang）、`internal/organize/p115_mover.go`（逐级建目录 + `files/move`、附属文件一并、已存在 skipped、嵌套源路径从 `inboxCID` 起步逐段按目录名下钻：`resolveSrcParentCID`）、`internal/organize/p115_lister.go`（按 115 待整理目录 cid 递归列媒体文件）
 - ✅ 配置：`internal/config` `organize.{enabled,threshold,rules_file,inbox_dir,scan_interval_sec,max_subdir_depth,weights,series_bindings}`
-- ✅ 与 BR-1 对齐：115 待整理目录 cid 统一用 `netdisk.p115_organize_cid`（与 BR-1 云离线提交 `wp_path_id` 共用单一事实源；默认 `"0"`，真实 cid 待填）
+- ✅ 与 BR-1 对齐：115 待整理目录 cid 统一用 `netdisk.p115_organize_cid`（与 BR-1 云离线提交 `wp_path_id` 共用单一事实源；默认 `"0"`，线上以 `/netdisk` 页选目录写入 `app_setting` 为准）
 - ✅ 与 BR-2 对齐：115 请求按 BR-2 口径节流（只读 ≤1 req/s 间隔 1s / 写间隔 3s + 抖动），并共享 `account_cooldown` 持久化冷却阶梯（60s/5m/15m/30m；命中风控经 `OnRateLimit` 升级冷却，冷却中 `Scan` 返回 `ErrOrganizeBlocked`）
 - ✅ 与 BR-2 对齐：转存完成事件通过 `transfer.Config.OnCompleted → organize.Service.TriggerScan()` 触发扫描（主触发），10 分钟 `ScanLoop` 仅兜底
 - ✅ HTTP API + SSR 整理页（`/organize`）：`internal/server/organize*.go`
 - ✅ 演示链路：`pandanexus demo p3`（`cmd/pandanexus/demo_p3.go`）
-- ⏳ 待实测：115 `files/add` / `files/move` 表单字段口径（以真机为准）；真实环境待整理目录 cid 待填入 `netdisk.p115_organize_cid`
+- ✅ 真机验证（2026-12-30，xibei16g + 真实 115）：181 条待整理全部解析/绑定/移动/刮削完成，落 `电视剧/综艺/坑王驾到 (2016) {tmdbid=74747}/Season 02|03|04`；`files/move`（移动 + 附属文件）真机通过；误整理回滚工具 `pandanexus probe rollback`（`38ad061`）可用
+- 残余：115 媒体库根下旧空目录（`电影/华语`、`电影/未分类`、`剧集/华语`、`未识别`）待清理；旧盒子二级分类规则导出（M-5）待内网读取
 
 ## 风险
 
