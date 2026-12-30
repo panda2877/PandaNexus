@@ -54,6 +54,15 @@ ssh xibei16g 'chmod +x /opt/pandanexus/bin/pandanexus.new && mv -f /opt/pandanex
 
 配置文件改动后：`scp deploy/config.example.yaml xibei16g:/opt/pandanexus/config.yaml` 后 `systemctl restart pandanexus`（真实 config 里已填的密钥项不要用 example 覆盖）。
 
+## Emby API Key 口径（不用找用户要）
+
+中枢的 `emby.api_key` 是**中枢自持的应用级 key**：它在 Emby 自己的令牌表里 —— Emby 容器内 `/config/data/authentication.db` 的 `Tokens_2` 表，`AppName=PandaNexus` 且 `IsActive=1` 的那一行（xibei16g 上宿主路径 `/opt/emby/config/data/authentication.db`）。
+
+- 首次部署 / 换机器 / 迁盒子：从那台 Emby 的 `authentication.db` 里按上面的条件取回，直接写进 `config.yaml` 的 `emby.api_key`（**不经对话传递、不进仓库**）。
+- 同一张表里 `IsActive=0` 的是失效旧令牌，**别用**；其他 AppName 的令牌（如播放器自己建的）不要动。
+- 核验：`curl -H "X-Emby-Token: <key>" http://127.0.0.1:8096/System/Info` 返回 200 即有效；服务器上 `pandanexus guard check` 四项全 ok 也说明这把 key 够用（BR-8 Inspector 靠它读 Emby 库选项与服务器配置）。
+- 症状对照：Emby 一律回 `Access token is invalid or expired` 时，先查这张令牌表，**不要直接找用户要 key**（曾经就是把 TMDB Token 误填进 `emby.api_key` 导致的）。
+
 **时区**：xibei16g 系统时区已设为 `Asia/Shanghai`（`timedatectl set-timezone Asia/Shanghai`）。夜间执行窗口配置 `transfer.night_window: "02:00-08:00"` + `transfer.night_window_tz: "Asia/Shanghai"`（显式指定判定时区，避免宿主时区变化导致窗口错位）。
 
 ## 迁移到 8G 盒子
