@@ -124,6 +124,25 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - **应用单元视图（BR-7.1/7.2）**：`/health` 页「应用单元」卡片 + `GET /api/v1/health/units`，每单元给名称、存活、功能、深探测、端口、最近探测时间、最近异常原因、`first_failure_at`/`failure_duration`、无信号标记。
 - **BR-7.5 静默故障状态持久化（2026-12-31）**：`internal/store/ext_br7_state.go` 新增 SQLite 表 `br7_state(kind, key, value, updated_at)`（惰性幂等建表，旧库免迁移），落两类状态：① 跨盘复制连续失败计数（`kind=crosspan_fails`，`transfer.NewService` 启动时 `LoadCrossPanFailures` 读回延续，每次失败 `SaveCrossPanFailures`，成功一次 `ResetCrossPanFailures` 清零）；② 待整理条目首次被扫描看到的时间（`kind=inbox_first_seen`，`organize.NewService` 启动时 `ListInboxFirstSeen` 读回延续，新条目 `SetInboxFirstSeen`，条目消失或整理完成 `DeleteInboxFirstSeen` 清理）。重启后计数与首见时间延续不重计；告警语义不变（`health.Alerter` Raise/Resolve、去重键 `transfer:crosspan_failed` / `organize:inbox_stuck`、通道未启用仍落 `alert_state`、`no_signal` 不动）。
 - **已知边界**：115 探测依赖真实 Cookie（无凭据时只走 `no_signal` 分支）；BR-7.5 两类状态已持久化（见上条），但若启动加载 DB 失败会记日志并退化为按 0/本轮重新计时。
+- **已知边界**：115 探测依赖真实 Cookie（无凭据时只走 `no_signal` 分支）；跨盘失败计数与待整理首次出现时间目前是进程内存态，重启后重计（告警落库恢复语义不受影响）。
+- **115 探测行为矩阵（离线证据，2026-12-31，BR-07 剩余待办 #4）**：`internal/server/health_units.go` 的 `p115Probe` 真实语义如下；与「缺配置/凭据标 `no_signal`」口径一致，**未改代码行为**（只有缺凭据才 `no_signal`，有凭据但失效按 `failed` 告警）：
+
+  | 情形 | 结果 | 告警 / 退避 | 备注 |
+  |---|---|---|---|
+  | Cookie 缺失（凭据库无记录且 `netdisk.p115_cookie` 为空） | `no_signal` | 不告警、不清零退避 | 缺配置/凭据 = 无信号源（BR-7.12） |
+  | 有 Cookie 但 115 客户端未初始化 | `no_signal` | 同上 | 无法探测 |
+  | Cookie 有效（`check/sso` state=0、code=0、data.user_id 非空） | `ok` | 解除 `probe:p115`、清零退避 | 真机当前唯一跑通的分支 |
+  | Cookie 失效（state=1 / code=40101032 等） | `failed` | `probe:p115` warning 告警 | 凭据存在但验活判定失效，属真实信号 |
+  | 验活请求失败 / 超时 | `failed` | `probe:p115` warning 告警 | 细节 `115 验活失败：…`（不映射成 `timeout` 枚举） |
+  | 响应非 JSON（网关坏页 / 风控拦截页） | `failed` | `probe:p115` warning 告警 | `netdisk.P115.CheckCookie` 现有语义「无法判定，按无效处理但不算错误」，细节 `115 Cookie 无效` |
+
+  - `netdisk:115_rate_limited` 与 `p115` 探测**相互独立**：由 `p115OnRateLimit`（Lister/Mover/目录浏览命中风控特征，`internal/server/p115_throttle.go`）Raise，由 `organize.Service.Scan` 能正常列举待整理目录时 Resolve（`internal/organize/service_ext.go`）；离线 Raise→Resolve→重开闭环见 `internal/server/silent_alerts_test.go` `TestP115RateLimitAlertRaiseResolveClosure`、`internal/organize/silent_alerts_test.go` `TestScanResolves115RateLimitAlert`，`transfer.Service` 侧同键 Raise→Resolve 见 `internal/transfer/silent_alerts_test.go`。
+  - 离线回归入口：`internal/server/health_units_test.go` 的 `TestP115ProbeOfflineBehaviorMatrix`（httptest 假 115 `check/sso` 覆盖上表全部分支）与 `TestP115ProbeAlertRaiseResolveClosure`（no_signal 不告警 → failed Raise → ok Resolve），注入点 `p115CheckCookieFn` / `server.SetP115CheckCookieFn`（默认仍走真实 `*netdisk.P115.CheckCookie`）；`internal/health/probe_loop_test.go` 的 `TestFirstFailureAndDurationSkipsNoSignal`；`pandanexus verify` BR-7 末尾 3 条离线断言（PASS=161）。
+- **115 异常分支为何无法在不影响线上前提下真机演练 + 真机只读验证步骤**：线上 Cookie 有效，制造失效/限流必须改线上 Cookie 或触发风控（会写 `account_cooldown` / 凭据 `rate_limited` 状态，影响转存与整理扫描，且真机一跑就改线上状态），因此异常分支只能用本地 httptest 假 `check/sso` + 真实 `CheckCookie`/`p115Probe`/`ProbeLoop` 做离线回归；真机只做只读核对（不改 `config.yaml`、不碰 Cookie、不手动触发探测）：
+  1. 定位库路径（按线上 `config.yaml` 的 `data.dir`，常见 `/opt/pandanexus/data/pandanexus.db`）：`sqlite3 <db> "SELECT result, detail, created_at FROM probe_record WHERE target='p115' ORDER BY id DESC LIMIT 5;"` → 应见 `ok` / `115 Cookie 有效`；
+  2. `sqlite3 <db> "SELECT dedupe_key, level, state, first_seen_at, updated_at FROM alert_state WHERE dedupe_key IN ('probe:p115','netdisk:115_rate_limited');"` → 不应有常驻 `open` 误报；
+  3. `curl -s http://127.0.0.1:8080/healthz` 返回 ok；登录 `/health` 或带会话 `GET /api/v1/health/units` → `p115` 单元 function=ok、无「无信号」标记；
+  4. `journalctl -u pandanexus --since -1h | grep -E 'p115|115 探测|巡检'` → 无「115 验活失败 / 未绑定 115 凭据」；如需离线复跑 `pandanexus verify`（不联网、不写生产库，PASS=163 FAIL=0，含持久化 2 条与 115 异常分支 3 条）。
 - **已部署并真机验收（commit `ef5e64a`，2026-12-30，xibei16g）**：重启后日志出现「健康周期巡检已启用（alive=60s function=300s deep=600s backoff=30s..600s）」；`probe_record` 12 个目标全部落库且均 ok——`central`/`proxy`(127.0.0.1:7890)/`emby`(8096)/`mihomo`(9090) 每 60s 一条、`tmdb`(669ms)/`p115`/`quark`/`emby_api` 走 function 周期、`invalid_ratio`（失效 0.00%，已检测 182 条）/`transfer_failed`（0 条）/`organize_backlog`（无滞留）/`cross_validate_tmdb` 走 deep 周期；`alert_state` 仍只有三条已 resolved 的 INV-1/2/3，**无新增误报**；`/healthz`=ok、`/api/v1/health` db=ok、`/api/v1/health/units` 匿名 401、`/health` 匿名 303→`/login`，公网入口同路径均正常。
 
 - **代理可达性判定不读 Clash API**：直接用 TMDB 实际请求是否成功判断（更贴近业务真实，也不耦合代理面板 API）。

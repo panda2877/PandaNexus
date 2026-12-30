@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"pandanexus/internal/health"
+	"pandanexus/internal/netdisk"
 	"pandanexus/internal/store"
 )
 
@@ -283,5 +285,160 @@ func TestHealthLoopSpecsRegistered(t *testing.T) {
 	}
 	if s.Alerts() == nil {
 		t.Error("shared alert manager should be non-nil")
+	}
+}
+
+// fake115CheckSSO 是离线 115 passport 假服务器（只响应 /app/1.0/web/1.0/check/sso）。
+type fake115CheckSSO struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	body string
+	wait time.Duration
+
+	lastPath   string
+	lastCookie string
+}
+
+func newFake115CheckSSO(t *testing.T, body string) *fake115CheckSSO {
+	t.Helper()
+	f := &fake115CheckSSO{body: body}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		body, wait := f.body, f.wait
+		f.lastPath, f.lastCookie = r.URL.Path, r.Header.Get("Cookie")
+		f.mu.Unlock()
+		if wait > 0 {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(wait):
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fake115CheckSSO) setBody(body string) {
+	f.mu.Lock()
+	f.body = body
+	f.mu.Unlock()
+}
+
+func (f *fake115CheckSSO) p115() *netdisk.P115 {
+	return &netdisk.P115{UA: netdisk.DefaultUA, HTTP: f.srv.Client(), PassBase: f.srv.URL}
+}
+
+// BR-7 #4：115 探测离线行为矩阵（httptest 假 115，不真连线上接口）。
+func TestP115ProbeOfflineBehaviorMatrix(t *testing.T) {
+	const (
+		validBody   = `{"state":0,"error":"","check_ssd":true,"data":{"user_id":594267360}}`
+		invalidBody = `{"state":1,"code":40101032,"message":"请重新登录","error":"请重新登录"}`
+	)
+	s, _ := newTestServer(t)
+
+	// 1) Cookie 缺失（凭据库无记录且配置为空）→ no_signal。
+	s.cfg.Netdisk.P115Cookie = ""
+	if res := s.p115Probe(time.Second)(context.Background()); res.Result != health.ResultNoSignal || !strings.Contains(res.Detail, "未绑定 115 凭据") {
+		t.Errorf("missing cookie probe=%+v", res)
+	}
+
+	// 2) 有 Cookie 但 115 客户端未初始化 → no_signal。
+	s.cfg.Netdisk.P115Cookie = "UID=1_A1_x; CID=c; SEID=s; KID=k"
+	saved := s.p115
+	s.p115 = nil
+	if res := s.p115Probe(time.Second)(context.Background()); res.Result != health.ResultNoSignal || !strings.Contains(res.Detail, "未初始化") {
+		t.Errorf("nil client probe=%+v", res)
+	}
+	s.p115 = saved
+
+	fake := newFake115CheckSSO(t, validBody)
+	s.p115 = fake.p115()
+
+	// 3) Cookie 有效 → ok，且请求打到 check/sso 并带上 Cookie。
+	if res := s.p115Probe(time.Second)(context.Background()); res.Result != health.ResultOK || !strings.Contains(res.Detail, "115 Cookie 有效") {
+		t.Errorf("valid cookie probe=%+v", res)
+	}
+	fake.mu.Lock()
+	gotPath, gotCookie := fake.lastPath, fake.lastCookie
+	fake.mu.Unlock()
+	if gotPath != "/app/1.0/web/1.0/check/sso" || gotCookie != s.cfg.Netdisk.P115Cookie {
+		t.Errorf("check/sso 请求 path=%q cookie=%q", gotPath, gotCookie)
+	}
+
+	// 4) Cookie 失效（state=1/code=40101032）→ failed（有凭据但验活判定失效）。
+	fake.setBody(invalidBody)
+	if res := s.p115Probe(time.Second)(context.Background()); res.Result != health.ResultFailed || !strings.Contains(res.Detail, "115 Cookie 无效：请重新登录") {
+		t.Errorf("invalid cookie probe=%+v", res)
+	}
+
+	// 5) 非 JSON 响应（网关坏页/风控拦截页，无法判定）→ 按现有 CheckCookie 语义归 failed。
+	fake.setBody("<html>502 Bad Gateway</html>")
+	if res := s.p115Probe(time.Second)(context.Background()); res.Result != health.ResultFailed || !strings.Contains(res.Detail, "115 Cookie 无效") {
+		t.Errorf("non-json probe=%+v", res)
+	}
+
+	// 6) 验活请求失败（服务不可达）→ failed。
+	dead := newFake115CheckSSO(t, validBody)
+	s.p115 = dead.p115()
+	dead.srv.Close()
+	if res := s.p115Probe(time.Second)(context.Background()); res.Result != health.ResultFailed || !strings.Contains(res.Detail, "115 验活失败") {
+		t.Errorf("request error probe=%+v", res)
+	}
+
+	// 7) 验活超时 → failed（带验活失败细节，不映射成 timeout 枚举）。
+	slow := newFake115CheckSSO(t, validBody)
+	slow.mu.Lock()
+	slow.wait = 300 * time.Millisecond
+	slow.mu.Unlock()
+	s.p115 = slow.p115()
+	if res := s.p115Probe(30 * time.Millisecond)(context.Background()); res.Result != health.ResultFailed || !strings.Contains(res.Detail, "115 验活失败") {
+		t.Errorf("timeout probe=%+v", res)
+	}
+}
+
+// BR-7 #4：p115 探测经 ProbeLoop 的告警闭环：no_signal 不告警，失效 Raise(warning)，恢复 Resolve。
+func TestP115ProbeAlertRaiseResolveClosure(t *testing.T) {
+	ctx := context.Background()
+	s, st := newTestServer(t)
+	fake := newFake115CheckSSO(t, `{"state":1,"code":40101032,"message":"请重新登录"}`)
+	s.p115 = fake.p115()
+	mgr := health.NewManager(st, nil)
+	loop := health.NewProbeLoop(mgr, []health.ProbeSpec{
+		{Name: "p115", Kind: health.KindFunction, Prober: s.p115Probe(time.Second)},
+	}, health.LoopConfig{})
+
+	// 缺凭据 → no_signal，不落告警。
+	s.cfg.Netdisk.P115Cookie = ""
+	res := loop.RunOnce(ctx)
+	if len(res) != 1 || res[0].Result != health.ResultNoSignal {
+		t.Fatalf("no cookie results=%+v", res)
+	}
+	if _, err := st.GetAlertState(ctx, "probe:p115"); err == nil {
+		t.Fatalf("no_signal 不应落告警")
+	}
+
+	// 凭据失效 → failed + warning 告警 open。
+	s.cfg.Netdisk.P115Cookie = "UID=bad; CID=c; SEID=s; KID=k"
+	res = loop.RunOnce(ctx)
+	if res[0].Result != health.ResultFailed {
+		t.Fatalf("invalid cookie results=%+v", res)
+	}
+	a, err := st.GetAlertState(ctx, "probe:p115")
+	if err != nil || a.State != "open" || a.Level != health.LevelWarning {
+		t.Fatalf("失效应 open/warning: %+v err=%v", a, err)
+	}
+
+	// 恢复有效 → ok + Resolve。
+	fake.setBody(`{"state":0,"error":"","check_ssd":true,"data":{"user_id":594267360}}`)
+	res = loop.RunOnce(ctx)
+	if res[0].Result != health.ResultOK {
+		t.Fatalf("recovered results=%+v", res)
+	}
+	a, err = st.GetAlertState(ctx, "probe:p115")
+	if err != nil || a.State != "resolved" {
+		t.Fatalf("恢复后应 resolved: %+v err=%v", a, err)
 	}
 }

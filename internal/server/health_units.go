@@ -22,6 +22,7 @@ import (
 
 	"pandanexus/internal/health"
 	"pandanexus/internal/httpclient"
+	"pandanexus/internal/netdisk"
 	"pandanexus/internal/organize"
 	"pandanexus/internal/store"
 )
@@ -254,6 +255,20 @@ func (s *Server) p115Cookie(ctx context.Context) string {
 	return strings.TrimSpace(s.cfg.Netdisk.P115Cookie)
 }
 
+// p115CheckCookieFn 可被测试 / 离线 verify 覆盖（115 验活；默认走 *netdisk.P115.CheckCookie）。
+var p115CheckCookieFn = func(ctx context.Context, p *netdisk.P115, cookie string) (bool, string, error) {
+	return p.CheckCookie(ctx, cookie)
+}
+
+// SetP115CheckCookieFn 覆盖 115 验活函数，返回恢复原实现的函数（离线 verify / 测试注入用，不真连 115）。
+func SetP115CheckCookieFn(fn func(ctx context.Context, p *netdisk.P115, cookie string) (bool, string, error)) func() {
+	orig := p115CheckCookieFn
+	if fn != nil {
+		p115CheckCookieFn = fn
+	}
+	return func() { p115CheckCookieFn = orig }
+}
+
 func (s *Server) p115Probe(timeout time.Duration) health.Prober {
 	return func(ctx context.Context) health.ProbeResult {
 		cookie := s.p115Cookie(ctx)
@@ -265,7 +280,7 @@ func (s *Server) p115Probe(timeout time.Duration) health.Prober {
 		}
 		cctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		ok, msg, err := s.p115.CheckCookie(cctx, cookie)
+		ok, msg, err := p115CheckCookieFn(cctx, s.p115, cookie)
 		if err != nil {
 			return health.ProbeResult{Result: health.ResultFailed, Detail: "115 验活失败：" + err.Error()}
 		}

@@ -238,3 +238,29 @@ func TestProbeLoopCustomAlertKey(t *testing.T) {
 		t.Fatalf("expected alert under custom key: %v", err)
 	}
 }
+
+// BR-7.12：FirstFailureAndDuration 跳过 no_signal（只统计 failed/timeout）。
+func TestFirstFailureAndDurationSkipsNoSignal(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	mgr := NewManager(st, nil)
+	target := "p115"
+
+	// 只有 no_signal：不算失败 → 没有首次失败时间。
+	if err := st.InsertProbeRecord(ctx, store.ProbeRecord{RoundID: "r1", Target: target, Kind: KindFunction, Result: ResultNoSignal, Detail: "未绑定 115 凭据"}); err != nil {
+		t.Fatal(err)
+	}
+	if first, dur, err := mgr.FirstFailureAndDuration(ctx, target, time.Now().UTC().Add(-time.Hour)); err != nil || !first.IsZero() || dur != 0 {
+		t.Fatalf("仅 no_signal 不应算失败: first=%v dur=%v err=%v", first, dur, err)
+	}
+
+	// no_signal 在前、failed 在后：首次失败时间取 failed 记录。
+	beforeFailed := time.Now().UTC()
+	if err := st.InsertProbeRecord(ctx, store.ProbeRecord{RoundID: "r2", Target: target, Kind: KindFunction, Result: ResultFailed, Detail: "115 Cookie 无效：请重新登录"}); err != nil {
+		t.Fatal(err)
+	}
+	first, dur, err := mgr.FirstFailureAndDuration(ctx, target, beforeFailed.Add(-time.Hour))
+	if err != nil || first.Before(beforeFailed) || dur < 0 {
+		t.Fatalf("应返回 failed 记录的首次失败时间: first=%v before=%v dur=%v err=%v", first, beforeFailed, dur, err)
+	}
+}

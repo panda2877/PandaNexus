@@ -28,6 +28,7 @@ import (
 	"pandanexus/internal/library"
 	"pandanexus/internal/linkprovider"
 	"pandanexus/internal/metadata"
+	"pandanexus/internal/netdisk"
 	"pandanexus/internal/onboard"
 	"pandanexus/internal/organize"
 	"pandanexus/internal/report"
@@ -1660,6 +1661,79 @@ func verifyBR7(ctx context.Context, st *store.Store, v *verifier) {
 			_ = stB.Close()
 		}
 		v.check("BR-7", "BR-7.5 跨盘成功清零与条目消失清理持久化状态", cleared)
+	}
+	// BR-07 #4：115 探测异常分支离线断言（httptest 假 115，不真连线上接口）：
+	// 缺凭据 → no_signal（不告警）；凭据失效 → failed + warning 告警；恢复有效 → ok + 解除告警。
+	var p115BodyMu sync.Mutex
+	p115Body := `{"state":1,"code":40101032,"message":"请重新登录","error":"请重新登录"}`
+	p115Fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p115BodyMu.Lock()
+		body := p115Body
+		p115BodyMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer p115Fake.Close()
+	restoreP115Check := server.SetP115CheckCookieFn(func(ctx context.Context, p *netdisk.P115, cookie string) (bool, string, error) {
+		// 仍走真实 netdisk.P115.CheckCookie，仅把 passport 地址指向本地假 115。
+		fake := &netdisk.P115{UA: p.UA, HTTP: p115Fake.Client(), PassBase: p115Fake.URL}
+		return fake.CheckCookie(ctx, cookie)
+	})
+	defer restoreP115Check()
+
+	p115Dir, _ := os.MkdirTemp("", "pandanexus-verify-115-*")
+	defer os.RemoveAll(p115Dir)
+	p115SpecOf := func(s *server.Server) (health.ProbeSpec, bool) {
+		for _, sp := range s.HealthLoop().Specs() {
+			if sp.Name == "p115" {
+				return sp, true
+			}
+		}
+		return health.ProbeSpec{}, false
+	}
+	if p115St, p115StErr := store.Open(filepath.Join(p115Dir, "p115probe.db")); p115StErr == nil {
+		defer p115St.Close()
+		_ = p115St.Migrate(ctx)
+		pmgr := health.NewManager(p115St, nil)
+		runP115 := func(cookie string) (health.ProbeResult, bool) {
+			cfg115 := config.Default()
+			cfg115.Data.Dir = p115Dir
+			cfg115.Netdisk.P115Cookie = cookie
+			s115 := server.New(cfg115, p115St, "verify")
+			spec, found := p115SpecOf(s115)
+			if !found {
+				return health.ProbeResult{}, false
+			}
+			out := health.NewProbeLoop(pmgr, []health.ProbeSpec{spec}, health.LoopConfig{}).RunOnce(ctx)
+			if len(out) != 1 {
+				return health.ProbeResult{}, false
+			}
+			return out[0], true
+		}
+
+		noSig, okNoSig := runP115("")
+		_, noSigAlertErr := p115St.GetAlertState(ctx, "probe:p115")
+		v.check("BR-7", "115 探测缺凭据标 no_signal 且不告警",
+			okNoSig && noSig.Result == health.ResultNoSignal && strings.Contains(noSig.Detail, "未绑定 115 凭据") && noSigAlertErr != nil,
+			fmt.Sprintf("ok=%v result=%s detail=%q alert_err=%v", okNoSig, noSig.Result, noSig.Detail, noSigAlertErr))
+
+		failRes, okFail := runP115("UID=bad; CID=c; SEID=s; KID=k")
+		failAlert, failAlertErr := p115St.GetAlertState(ctx, "probe:p115")
+		v.check("BR-7", "115 探测凭据失效标 failed 并落 warning 告警",
+			okFail && failRes.Result == health.ResultFailed && strings.Contains(failRes.Detail, "115 Cookie 无效") &&
+				failAlertErr == nil && failAlert.State == "open" && failAlert.Level == health.LevelWarning,
+			fmt.Sprintf("ok=%v result=%s detail=%q alert=%s/%s err=%v", okFail, failRes.Result, failRes.Detail, failAlert.State, failAlert.Level, failAlertErr))
+
+		p115BodyMu.Lock()
+		p115Body = `{"state":0,"error":"","check_ssd":true,"data":{"user_id":594267360}}`
+		p115BodyMu.Unlock()
+		okRes, okRecover := runP115("UID=good; CID=c; SEID=s; KID=k")
+		recoveredAlert, recoveredErr := p115St.GetAlertState(ctx, "probe:p115")
+		v.check("BR-7", "115 探测恢复有效标 ok 并解除告警",
+			okRecover && okRes.Result == health.ResultOK && recoveredErr == nil && recoveredAlert.State == "resolved",
+			fmt.Sprintf("ok=%v result=%s alert=%s err=%v", okRecover, okRes.Result, recoveredAlert.State, recoveredErr))
+	} else {
+		v.check("BR-7", "115 探测异常分支离线断言（临时库初始化）", false, fmt.Sprintf("store open: %v", p115StErr))
 	}
 }
 
