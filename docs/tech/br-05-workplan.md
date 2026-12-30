@@ -1,0 +1,152 @@
+# BR-5 媒体库与播放入口 · 工作项与实施计划
+
+| 项 | 内容 |
+|---|---|
+| 状态 | 🟨 待执行（方案已定稿、核心链路已落地并在 xibei16g 实测通过；本表列出**剩余**工作项） |
+| 依据 | [br-05-library-playback.md](br-05-library-playback.md)（业务约束 / §1 方案 / §13 演练记录）、[docs/todo.md](../todo.md) BR-5 段 |
+| 口径 | 文档口径以 `docs/requirements/`（业务）与 `docs/tech/`（技术）为准；每轮改动落地后回填对应文档与 `docs/todo.md` |
+| 铁律 | 任何改动完成后交叉编译 linux/amd64 部署 **xibei16g** 验证（healthz / api/v1/health / 页面与 API 实测）；部署对象必须是**干净 HEAD 的已提交内容** |
+
+## 0. 现状结论（BR-5.1–5.7 对照）
+
+| 约束 | 要求 | 现状 | 结论 | 剩余工作项 |
+|---|---|---|---|---|
+| BR-5.1 | 整理完成的条目产出媒体库索引 | `internal/library.Index` 写 `.strm`（原子 rename）+ `strm_link` + `library_index_task`；真机已生成 `电影/华语电影/扬名立万 (2021)/…1080p.strm` | ✅ | — |
+| BR-5.2 | 中枢换 115 直链并跳转，流量不经盒子 | `GET /play/{pickcode}` → 302 到 CDN（不代理载荷）；入口层 `internal/server/emby_play.go` 拦截拉流发 302 | ✅ | W-4（库刷新）、W-5（Host 派生） |
+| BR-5.3 | 播放地址客户端可达、返回媒体内容 | 实测 `/play/<pc>` → 302 → CDN 206；SenPlayer 真机起播（B-3.3） | ✅ | W-7（局域网端补验） |
+| BR-5.4 | 直链失效能感知，**失效比例可见** | 单条判定已实现（403→`link_invalid`、404→`resource_deleted`、超时→`unknown`）；巡检落 `probe_record`/`strm_link.check_result` | ⚠️ **只到单条，缺比例与告警** | **W-3** |
+| BR-5.5 / BR-R4 | 中枢不可用时已入库内容仍可播 | 入口层拆独立网关（`pandanexus gateway`），停中枢后 `/emby` 200、拉流 302、`/play` 换链 302 正常（B-4.4/B-4.5） | ✅ | W-6（降级自动恢复） |
+| BR-5.6 | 媒体库视图：总数、分类分布、最近新增 | **无** `/library` 页、无 `/api/v1/library/*`；store 只有 `CountMediaItemsByState`/`ListMediaItemCategories` | ❌ **空白** | **W-1** |
+| BR-5.7 | 按名称搜索条目，给出可播地址与元数据状态 | **未实现**（无按名查询、无可播地址输出） | ❌ **空白** | **W-2** |
+| BR-A5 / BR-A9 | 播放成功率 ≥99% / 降级可播 ≥99% | 有单条演练证据（B-4.x），**无比例统计** | ⚠️ | W-3 + P5 全量统计 |
+| INV-1/2/4 | 不刮削 / 禁转码 / 不连 Emby 原生端口 | BR-8 已接真实 Inspector 并修掉 10 项开关破坏 | ✅ | — |
+
+**结论**：BR-5 的"技术方案 + 核心播放链路"不需要重做；剩余 = **两片界面/查询空白（W-1/W-2）+ 一项失效可见（W-3）+ 三项收尾（W-4/W-5/W-6）+ 真机收口（W-7~W-9）+ 文档对齐（W-10~W-12）**。
+
+---
+
+## 1. 工作项清单
+
+### A 组 · 补业务约束空白
+
+#### W-1 媒体库视图（BR-5.6）
+
+| 字段 | 内容 |
+|---|---|
+| 目标 | 提供条目总数、分类分布、状态分布、最近新增四类统计，供页面与 API 读取 |
+| 改动面 | ① `internal/store/p3_ext.go`（或新 `internal/store/library_view.go`）：`CountMediaItemsTotal`、`CountMediaItemsByCategory`（`GROUP BY category`）、`ListRecentMediaItems`（`ORDER BY created_at DESC LIMIT n`）、复用已有 `CountMediaItemsByState`；② 新增 `internal/server/library_api.go`：`GET /api/v1/library/overview` → `{total, by_state, by_category, recent[]}`；③ 新增 `internal/server/library_web.go`：`GET /library` SSR 页（沿用 `addPage`/`render` 机制） |
+| 验收 | 线上 `/api/v1/library/overview` 返回真实库统计（xibei16g 的 `media_item` 现有条目）；`/library` 200 且四类统计与 DB 一致；未登录 303 → 登录 |
+| 依赖 | 无（纯只读） |
+| 风险 | 低 |
+
+#### W-2 条目搜索 + 可播地址 + 元数据状态（BR-5.7）
+
+| 字段 | 内容 |
+|---|---|
+| 目标 | 按名称（中文片名/原名）搜索条目，输出**可播地址**与**元数据状态** |
+| 改动面 | ① store：`SearchMediaItemsByTitle(ctx, kw, limit)`（`media_item` JOIN `strm_link` JOIN `metadata_task`）；② `GET /api/v1/library/search?q=`，每条返回：`title/year/kind/category/strm_rel_path`、**可播地址**（redirect 模式给 `<play_base>/<pickcode>`；direct 模式只给"已回写直链"标记）、**元数据状态**（`metadata_task.state`：done/missing/suspended_network/…）、**链路状态**（`mode`、`check_result`、`expires_at`） |
+| 红线 | **直链 URL 视同凭据（BR-R5）** → API/页面**不吐** `strm_link.url` 原文，只给模式与是否已回写；页面不打印完整直链 |
+| 验收 | 搜"扬名立万"返回条目 + 可播地址 + 元数据状态 + 链路状态；响应体中不含完整 CDN 直链 |
+| 依赖 | 依赖 W-1 的页面骨架（同一页两个区块，可合并提交） |
+| 风险 | 低（注意 URL 脱敏口径） |
+
+#### W-3 失效比例可见 + 阈值告警（BR-5.4）
+
+| 字段 | 内容 |
+|---|---|
+| 目标 | 聚合"直链有效 / 直链失效 / 资源删除 / 未知"**比例**与条目列表；比例超阈值落 critical 告警状态 |
+| 改动面 | ① store：`CountStrmLinksByCheckResult`、`ListStrmLinksByCheckResult(result, limit)`；② `GET /api/v1/library/health` → 计数 + 比例 + 条目列表；③ `internal/patrol` 每轮算比例 → 超阈值走 `health.Manager.Raise(dedupe_key="library:invalid_ratio", level=critical)`（沿用 BR-8 同一套 `alert_state` 落库口径；**U-7 告警渠道未拍板前只落状态不发通知**）；④ 配置 `playback.invalid_alert_ratio`（默认 0.01）+ `playback.invalid_alert_enabled`；⑤ `/library` 页加"链路健康"区块 |
+| 验收 | 线上已有 1 条降级 + 1 条失效样本 → 比例与列表正确；人工把一条 `check_result` 改 `link_invalid` → 比例变化且 `alert_state` 落 critical（去重不重复告警） |
+| 依赖 | W-1（同一页面） |
+| 风险 | 中——阈值初值 1% 需用户拍板（U 系列既有悬空项），实现先给可配置默认值 |
+
+### B 组 · 播放链路收尾
+
+#### W-4 入库后触发 Emby 库刷新（br-05 §6.1）
+
+| 字段 | 内容 |
+|---|---|
+| 目标 | `.strm` 写入成功后调用 `POST /Library/Refresh`，让 Emby 及时发现新条目（失败只记降级，不改条目状态） |
+| 改动面 | 新增 Emby 客户端小工具（复用 `internal/guard/emby.go` 的 Emby HTTP 访问方式，或抽 `internal/embyclient`）；在 `library.Index` 成功后按 `emby.library_refresh`（配置项已存在，代码未用）触发；节流：批量入库时合并为一次刷新 |
+| 验收 | 真机入库一条 → Emby `/Items` 能查到该条目（当前靠 Emby 定时扫库）；刷新调用失败只留日志/降级标记 |
+| 依赖 | 需一次**允许写入**的实测窗口确认响应码与耗时（br-08 文档记为"已知未调用"） |
+| 风险 | 中——写操作，只在服务器实测窗口内做 |
+
+#### W-5 play_base_url 按请求 Host 派生（§5 遗留）
+
+| 字段 | 内容 |
+|---|---|
+| 目标 | 局域网客户端的 302 不再指向公网地址（当前硬编码公网 `http://103.39.66.167:60725`） |
+| 改动面 | `internal/server/emby_play.go`：Location 由静态 `cfg.PlayBaseURL()` 改为**按请求 Host 派生**（`X-Forwarded-Host` 优先 → `r.Host` → 兜底配置值）；scheme 判定（公网入口 http、需 TLS 时 https） |
+| 口径 | `.strm` 内 redirect 模式内容是**入库时写死**的公网换链地址，本次不改写存量 `.strm`（改写属批量动作，单独评估）；入口层发出的 302 Location 才是客户端实际跟随的地址 |
+| 验收 | 局域网客户端（Host=内网 IP）→ 302 Location 指向内网入口；公网客户端 → 仍指公网；两条均可起播 |
+| 依赖 | W-7（要在局域网实机验） |
+| 风险 | 中——派生逻辑与 NAT/反代多层场景相关，需 LAN + WAN 各验一次 |
+
+#### W-6 降级条目自动恢复（§4.3 / §13 遗留）
+
+| 字段 | 内容 |
+|---|---|
+| 目标 | 现在"降级/失效"是终态（`library.CanTransition` 不允许回滚）；续签成功后应能回到"已入库" |
+| 改动面 | `internal/library/state.go`：放开 `降级 → 已入库`（仅当 `failure_kind=link_invalid` 且续签成功）；`resource_deleted` **保持终态**（不可续期）；`Renew/Refresh` 成功后回写状态与 `check_result=ok` |
+| 验收 | 把线上降级条目重签 → 状态回到"已入库"、`check=ok`、`.strm` 可播（补 BR-4.1 遗留项） |
+| 依赖 | 无（状态机 + 巡检） |
+| 风险 | 低——但要确认不会与"失效即终态"语义打架 |
+
+### C 组 · 真机收口
+
+| 编号 | 工作项 | 做法 | 验收 | 阻塞 |
+|---|---|---|---|---|
+| W-7 | V-1 完整口径（局域网端） | 局域网客户端（SenPlayer/Infuse）连内网入口 `http://<LAN_IP>:8080/emby`，起播 + 拖动 + 抓 302 Location 原样 | 内外网均起播、可拖动、不经中枢代理、不触发转码 | 需在局域网内实测（当前只验了公网端） |
+| W-8 | M-7 剩余子项 | 内网读取 MP 插件清单、Emby 插件目录，确认"现状 `.strm` 由谁生成、神医助手是否涉续期" | 明确结论并回填 br-05 §3.3 与 M-7 | 需内网访问；神医助手子项已确认"未安装"（不适用） |
+| W-9 | V-2 Emby 凭据链回归 | 用现有可用 key 调 `/System/Info/Public`、`/Items`、`/Sessions`、`POST /Library/Refresh` | 4 种传法均 200，ServerId 与实例一致 | `/Library/Refresh` 是写操作（并入 W-4 窗口） |
+
+### D 组 · 文档口径对齐（低成本，先做）
+
+| 编号 | 缺口 | 修法 |
+|---|---|---|
+| W-10 | br-05 文档头状态仍写"🟨 需重议（V-1 不成立…待用户选 302 换链方案）" | 改为"已定 + 已落地（302 换链 + UA 学习回写，xibei16g 实测通过）"，并更新"未决问题"清单（M-6 ✅、M-8 ✅、V-2 ✅、M-7 部分） |
+| W-11 | `docs/todo.md` BR-5 段开头的现状描述过期（"linkprovider 只有 FakeProvider"、"服务器上还没有 Emby"） | 改为现状实况，并把剩余待办指向本计划 |
+| W-12 | `docs/tech/README.md` 看板 BR-5 依赖列仍写"V-1 / V-2 / M-6~M-8 待实测" | 更新为"已实测（2026-12-27~30）" + 剩余缺口 |
+
+---
+
+## 2. 分阶段实施计划
+
+| 阶段 | 工作项 | 产出 | 验证 | 部署 |
+|---|---|---|---|---|
+| **P0** 文档对齐 | W-10 / W-11 / W-12 | 文档三处修正 + 本计划入库 | 自查链接与口径一致 | 不部署（纯文档） |
+| **P1** 只读视图与搜索 | W-1 / W-2（+ W-3 的统计部分） | `/library` 页 + `/api/v1/library/overview` + `/api/v1/library/search` | 单测（store 聚合、API 输出、SSR 渲染、无完整直链泄露断言）+ `go build/vet/test ./...` + `pandanexus verify` 新增断言 | 干净 HEAD 构建 → xibei16g → `/healthz`、`/api/v1/health`、页面/API 实测 |
+| **P2** 失效可见与告警 | W-3 | 比例聚合 + `/api/v1/library/health` + `alert_state` critical | 人工构造失效样本 → 比例与告警状态正确（去重不重复） | 同上 |
+| **P3** Emby 库刷新接线 | W-4 + W-9（写入窗口） | 入库自动触发 `POST /Library/Refresh` | 真机入库一条 → Emby `/Items` 可见 | 需写入窗口，单独一轮 |
+| **P4** 遗留收口 | W-5 / W-6 | Host 派生 302 + 降级自动恢复 | LAN + WAN 各一次起播；重签后状态回"已入库" | 与 W-7 合并验 |
+| **P5** 真机收口与全量证据 | W-7 / W-8 + BR-A5/BR-A9 统计 | 内网客户端起播证据、M-7 结论、比例统计报告 | 降级演练样本统计 + 报告落 `report` 表 | 与 P4 合并 |
+
+**每阶段通用动作**：
+1. `go build ./... && go vet ./... && go test -count=1 ./...` 全过；
+2. `pandanexus verify` 断言数只增不减（当前文档记 110 项全 PASS）；
+3. 提交（提交信息带 `feat(br-5):` / `docs(br-5):` 前缀）；
+4. **部署**（项目铁律，见 [deploy/README.md](../../deploy/README.md)）：`git archive HEAD` 干净检出 → `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build` → `scp` 成 `.new` → 原子替换 → `systemctl restart pandanexus`（网关同步换二进制）→ `/healthz`、`/api/v1/health`、页面与 API 实测；
+5. 在 `docs/todo.md` 记录部署版本（commit / 日期 / 验证结果）。
+
+---
+
+## 3. 通用执行纪律（红线）
+
+- **不得打包工作区未提交 WIP**：当前工作区有 BR-3 回滚三件（`cmd/pandanexus/probe_rollback.go`、`internal/organize/p115_mover.go` 的 `MoveFromLibraryToInbox`、`deploy/rules.json`）未提交 → 部署必须用 `git archive HEAD` 的干净内容。
+- **CLI 需 `sudo -u pandanexus`**：否则 `/opt/pandanexus/data/{raw,derived}/` 当天文件会写成 root 属主，巡检轮报 permission denied。
+- **115 调用纪律**：新增任何取链/探测都走 `internal/ratelimit`（单并发 + 间隔 + 抖动 + 指数退避），禁止全库高频 HEAD（BR-R1）。
+- **凭据不落明文**：直链/密钥视同凭据（BR-R5），页面与 API 一律脱敏；文档不贴完整直链。
+- **不变量不碰**：INV-1 不刮削、INV-2 禁转码、INV-4 不连 Emby 原生端口 —— BR-5 的改动不得让 Emby 刮削或转码开关被打开。
+- **入口层不代理 115 流量**：302 Location 原样透传、不缓冲（BR-5 §1 / BR-10 §1）。
+
+## 4. 风险与待拍板
+
+| 项 | 说明 | 处置建议 |
+|---|---|---|
+| 失效比例告警阈值 | 初值 1% 悬空（U 系列） | 先落可配置默认 1%，实测后再调；不阻塞 P2 |
+| 告警通知渠道 | U-7 未拍板（飞书/微信） | P2 只落 `alert_state`，不接通知发送 |
+| `POST /Library/Refresh` | 写操作，未在真机调过 | P3 单独窗口，调用前后抓 Emby 侧扫描状态 |
+| V-1 局域网端 | 需真实客户端 + 局域网地址 | P4/P5 与用户约时间，客户端由用户操作、我给判定口径与抓包方法 |
+| M-7 | 需内网读取 MP/Emby 插件清单 | 与 U-2（内网采集）合并执行 |
+| 降级自动恢复语义 | 与"失效即终态"边界 | 明确只有 `link_invalid` 可回滚，`resource_deleted` 不回滚 |

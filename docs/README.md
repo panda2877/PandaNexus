@@ -19,6 +19,7 @@ docs/
     ├── br-03-organize-classify.md
     ├── br-04-metadata-scraping.md
     ├── br-05-library-playback.md
+    ├── br-05-workplan.md
     ├── br-06-client-onboarding.md
     ├── br-07-health-alerting.md
     ├── br-08-invariant-guard.md

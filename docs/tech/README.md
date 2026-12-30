@@ -147,7 +147,7 @@
 | BR-2 | 转存与跨盘复制 | [br-02-transfer-copy.md](br-02-transfer-copy.md) | 🟩 已定 | 接口与限速待实测 |
 | BR-3 | 整理与分类 | [br-03-organize-classify.md](br-03-organize-classify.md) | 🟩 已定 | 分类规则口径待后续校准 |
 | BR-4 | 元数据刮削与人工修正 | [br-04-metadata-scraping.md](br-04-metadata-scraping.md) | 🟩 已定 | TMDB Key 待注册 |
-| BR-5 | 媒体库与播放入口 | [br-05-library-playback.md](br-05-library-playback.md) | 🟩 已定（`.strm` 落地已细化） | V-1 / V-2 / M-6~M-8 待实测 |
+| BR-5 | 媒体库与播放入口 | [br-05-library-playback.md](br-05-library-playback.md)、[br-05-workplan.md](br-05-workplan.md) | 🟩 已定 + 已落地（302 换链 + UA 学习回写已真机实测） | 剩余缺口 W-1~W-9：库视图/条目搜索/失效比例、库刷新触发、Host 派生 302、降级自动恢复、局域网端 V-1、M-7 剩余子项 |
 | BR-6 | 客户端接入 | [br-06-client-onboarding.md](br-06-client-onboarding.md) | 🟩 已定 | — |
 | BR-7 | 健康与告警 | [br-07-health-alerting.md](br-07-health-alerting.md) | 🟩 已定 | — |
 | BR-8 | 不变量守护 | [br-08-invariant-guard.md](br-08-invariant-guard.md)、[br-08-emby-api-probe.md](br-08-emby-api-probe.md) | 🟩 已定（Emby 字段已只读实测） | Emby 字段待实测 |
