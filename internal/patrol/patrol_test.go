@@ -201,6 +201,50 @@ func TestPatrol_RunOnce_skipsNotDue(t *testing.T) {
 	}
 }
 
+// 重置回 redirect 后，巡检不再把它当 direct 续期（即使时间超过原 expires_at）。
+func TestPatrol_RunOnce_skipsResetDirect(t *testing.T) {
+	env := newPatrolEnv(t, 15*time.Minute)
+	ctx := context.Background()
+	if _, err := env.st.UpdateMediaItemPickcodeAndFileID(ctx, env.item, "pc-patrol", ""); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := library.NewService(env.st, env.fake, library.Config{
+		Root:        env.root,
+		PlayBaseURL: "http://entry.test:60725/play",
+		Now:         func() time.Time { return env.now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc.ResetDirectToRedirect(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Reset != 1 {
+		t.Fatalf("重置统计 = %+v，期望 reset=1", res)
+	}
+	// 推到原 expires_at 之后。
+	env.now = env.now.Add(24 * time.Hour)
+	pt := New(env.st, svc, env.rep, Config{
+		Sample:  1,
+		Limiter: fastLimiter(),
+		probeFn: playableProbe,
+		Now:     func() time.Time { return env.now },
+	})
+	round, err := pt.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	for _, it := range round.Items {
+		if it.Kind == "renew" {
+			t.Fatalf("redirect 条目不应触发续期：%+v", round.Items)
+		}
+	}
+	if env.fake.Calls(testFileID) != 1 {
+		t.Fatalf("取链调用次数 = %d，期望 1（仅入库，无续期取链）", env.fake.Calls(testFileID))
+	}
+}
+
 // Loop 在 ctx 取消后退出（不阻塞）。
 func TestPatrol_LoopStopsOnCancel(t *testing.T) {
 	pt := New(nil, nil, nil, Config{

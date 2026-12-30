@@ -33,8 +33,8 @@ import (
 func runLibrary(args []string) error {
 	fs := flag.NewFlagSet("library", flag.ExitOnError)
 	cfgPath := fs.String("config", "/opt/pandanexus/config.yaml", "config.yaml 路径")
-	action := fs.String("action", "index", "index | show | reset | refresh | play | check | probe | backfill-pickcode | index-batch")
-	pickcode := fs.String("pickcode", "", "115 pickcode（单条动作必填）")
+	action := fs.String("action", "index", "index | show | reset | reset-direct | refresh | play | check | probe | backfill-pickcode | index-batch")
+	pickcode := fs.String("pickcode", "", "115 pickcode（单条动作必填；reset-direct 可省略表示全部 direct 条目）")
 	ua := fs.String("ua", "", "模拟播放器 UA（play/probe 用，缺省用已学习的 PlayerUA）")
 	fileID := fs.String("file-id", "", "115 file_id（可选）")
 	rel := fs.String("rel", "", "媒体库内 .strm 相对路径（index 必填）")
@@ -45,8 +45,9 @@ func runLibrary(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	// 批量动作（backfill-pickcode / index-batch）不按单条条目走：要跑很久，且要能 Ctrl-C 中断。
-	batch := *action == "backfill-pickcode" || *action == "index-batch"
+	// 批量动作（backfill-pickcode / index-batch / reset-direct）不按单条条目走：
+	// 前两者要跑很久，且都要能 Ctrl-C 中断；reset-direct 可全量执行。
+	batch := *action == "backfill-pickcode" || *action == "index-batch" || *action == "reset-direct"
 	if !batch && strings.TrimSpace(*pickcode) == "" {
 		return errors.New("library: --pickcode 必填")
 	}
@@ -100,6 +101,8 @@ func runLibrary(args []string) error {
 		return runBackfillPickcode(ctx, cfg, st, svc, cred, *rootCID, *limit)
 	case "index-batch":
 		return runIndexBatch(ctx, cfg, st, svc, *limit)
+	case "reset-direct":
+		return runResetDirect(ctx, svc, strings.TrimSpace(*pickcode))
 	}
 
 	item, err := st.GetMediaItemByPickcode(ctx, *pickcode)
@@ -312,6 +315,31 @@ func probeStrm(ctx context.Context, cfg config.Config, st *store.Store, item sto
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	fmt.Printf("probe: ua=%q status=%d location=%s\n", ua, resp.StatusCode, probe.Mask(resp.Header.Get("Location")))
 	fmt.Printf("probe: accept-ranges=%q content-range=%q\n", resp.Header.Get("Accept-Ranges"), resp.Header.Get("Content-Range"))
+	return nil
+}
+
+// runResetDirect 批量把 mode=direct 的老条目重置回 redirect（BR-5 待办 #8）。
+// --pickcode 可单条过滤；省略则处理全部 direct 条目。只写本地（.strm + strm_link），不调 115。
+func runResetDirect(ctx context.Context, svc *library.Service, pickcode string) error {
+	res, err := svc.ResetDirectToRedirect(ctx, pickcode)
+	if err != nil {
+		return fmt.Errorf("reset-direct: %w", err)
+	}
+	for _, it := range res.Items {
+		fmt.Printf("重置为 redirect: item=%d pickcode=%s written=%v url_changed=%v\n",
+			it.MediaItemID, it.Pickcode, it.Written, it.LinkChanged)
+	}
+	for _, f := range res.Failures {
+		fmt.Fprintf(os.Stderr, "重置失败: %s\n", f)
+	}
+	fmt.Printf("reset-direct 统计: candidates=%d reset=%d written=%d unchanged=%d failed=%d\n",
+		res.Candidates, res.Reset, res.Written, res.Unchanged, res.Failed)
+	if res.Candidates == 0 {
+		fmt.Println("没有 direct 模式条目")
+	}
+	if res.Failed > 0 {
+		return fmt.Errorf("reset-direct: %d 条失败", res.Failed)
+	}
 	return nil
 }
 

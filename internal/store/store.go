@@ -342,6 +342,32 @@ FROM strm_link ORDER BY media_item_id`)
 	return out, rows.Err()
 }
 
+// ListStrmLinksByMode 返回指定 mode 的 strm_link（按 media_item_id 升序）。
+// 用于批量把 direct 模式条目重置回 redirect（BR-5 待办 #8）。
+func (s *Store) ListStrmLinksByMode(ctx context.Context, mode string) ([]Link, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT media_item_id, file_id, pickcode, mode, player_ua, player_ua_hits, multi_ua, url, url_hash, issued_at, expires_at,
+       renewed_at, check_result, failure_kind, raw_error
+FROM strm_link WHERE mode = ? ORDER BY media_item_id`, mode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Link
+	for rows.Next() {
+		var l Link
+		var multiUA int
+		if err := rows.Scan(
+			&l.MediaItemID, &l.FileID, &l.Pickcode, &l.Mode, &l.PlayerUA, &l.PlayerUAHits, &multiUA, &l.URL, &l.URLHash,
+			&l.IssuedAt, &l.ExpiresAt, &l.RenewedAt, &l.CheckResult, &l.FailureKind, &l.RawError); err != nil {
+			return nil, err
+		}
+		l.MultiUA = multiUA != 0
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
 // LinkPatrolRow 是巡检抽检用的 strm_link 快照（含最近检测时间，用于样本轮转）。
 type LinkPatrolRow struct {
 	MediaItemID int64
