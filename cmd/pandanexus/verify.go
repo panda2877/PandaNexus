@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"pandanexus/internal/auth"
@@ -1480,6 +1481,112 @@ func verifyBR7(ctx context.Context, st *store.Store, v *verifier) {
 	// 交叉验证
 	conflict, _ := health.CrossValidate(true, false, "内网探测 ok", "外网探测 failed")
 	v.check("BR-7", "内外网探测结果冲突可识别", conflict)
+
+	// 周期巡检器：按 kind 调度、失败退避、no_signal 不告警（BR-7 §4 已落地）
+	loopMgr := health.NewManager(st, nil)
+	var aliveRuns, failRuns, noSignalRuns int32
+	loop := health.NewProbeLoop(loopMgr, []health.ProbeSpec{
+		{Name: "verify_loop_alive", Kind: health.KindAlive, Prober: func(_ context.Context) health.ProbeResult {
+			atomic.AddInt32(&aliveRuns, 1)
+			return health.ProbeResult{Kind: health.KindAlive, Result: health.ResultOK, Detail: "ok"}
+		}},
+		{Name: "verify_loop_deep_fail", Kind: health.KindDeep, Prober: func(_ context.Context) health.ProbeResult {
+			atomic.AddInt32(&failRuns, 1)
+			return health.ProbeResult{Kind: health.KindDeep, Result: health.ResultFailed, Detail: "boom"}
+		}},
+		{Name: "verify_loop_no_signal", Kind: health.KindDeep, Prober: func(_ context.Context) health.ProbeResult {
+			atomic.AddInt32(&noSignalRuns, 1)
+			return health.ProbeResult{Kind: health.KindDeep, Result: health.ResultNoSignal, Detail: "缺凭据"}
+		}},
+	}, health.LoopConfig{})
+	if len(loop.Specs()) != 3 {
+		v.check("BR-7", "巡检器注册探测项", false, fmt.Sprintf("specs=%d", len(loop.Specs())))
+	}
+	results := loop.RunOnce(ctx)
+	alerts, _ := st.ListAlertStates(ctx, "")
+	var failOpen, noSignalOpen bool
+	for _, a := range alerts {
+		switch a.DedupeKey {
+		case "probe:verify_loop_deep_fail":
+			failOpen = a.State == "open"
+		case "probe:verify_loop_no_signal":
+			noSignalOpen = true
+		}
+	}
+	v.check("BR-7", "巡检器按 kind 调度并执行全部探测项",
+		len(results) == 3 && atomic.LoadInt32(&aliveRuns) == 1 && atomic.LoadInt32(&failRuns) == 1 && atomic.LoadInt32(&noSignalRuns) == 1,
+		fmt.Sprintf("results=%d alive=%d fail=%d no_signal=%d", len(results), aliveRuns, failRuns, noSignalRuns))
+	v.check("BR-7", "探测失败落告警、no_signal 不告警且不算失败",
+		failOpen && !noSignalOpen,
+		fmt.Sprintf("fail_open=%v no_signal_open=%v", failOpen, noSignalOpen))
+
+	// 首次失败时间只统计 failed/timeout（no_signal 不算失败，BR-7.12）
+	now := time.Now().UTC()
+	firstFailTarget := fmt.Sprintf("verify_first_fail_%d", now.UnixNano())
+	_ = st.InsertProbeRecord(ctx, store.ProbeRecord{RoundID: "verify", Target: firstFailTarget, Kind: health.KindDeep, Result: "no_signal", Detail: "缺凭据"})
+	_, errNoSignalOnly := st.FirstFailureSince(ctx, firstFailTarget, now.Add(-time.Hour))
+	_ = st.InsertProbeRecord(ctx, store.ProbeRecord{RoundID: "verify", Target: firstFailTarget, Kind: health.KindDeep, Result: "failed", Detail: "boom"})
+	firstFail, ferr := st.FirstFailureSince(ctx, firstFailTarget, now.Add(-time.Hour))
+	v.check("BR-7", "首次失败时间跳过 no_signal 记录",
+		errNoSignalOnly != nil && ferr == nil && time.Since(firstFail) < 2*time.Minute,
+		fmt.Sprintf("no_signal_only_err=%v first_fail=%s err=%v", errNoSignalOnly, firstFail.Format(time.RFC3339), ferr))
+
+	// 应用单元页面与 JSON API（BR-7.1/7.2）
+	unitCfg := config.Default()
+	unitCfg.Search.Sources = nil
+	unitCfg.Emby.BaseURL = "http://127.0.0.1:8096"
+	unitSrv := server.New(unitCfg, st, "verify")
+	func() {
+		r := httptest.NewRequest(http.MethodPost, "/setup", strings.NewReader("username=verifyadmin&password=Password123"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		unitSrv.Handler().ServeHTTP(httptest.NewRecorder(), r)
+	}()
+	loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=verifyadmin&password=Password123"))
+	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginRec := httptest.NewRecorder()
+	unitSrv.Handler().ServeHTTP(loginRec, loginReq)
+	var unitSess *http.Cookie
+	if cs := loginRec.Result().Cookies(); len(cs) > 0 {
+		unitSess = cs[0]
+	}
+	unitsCode, unitsBody := 0, ""
+	healthCode, healthBody := 0, ""
+	if unitSess != nil {
+		uReq := httptest.NewRequest(http.MethodGet, "/api/v1/health/units", nil)
+		uReq.AddCookie(unitSess)
+		uRec := httptest.NewRecorder()
+		unitSrv.Handler().ServeHTTP(uRec, uReq)
+		unitsCode, unitsBody = uRec.Code, uRec.Body.String()
+
+		hReq := httptest.NewRequest(http.MethodGet, "/health", nil)
+		hReq.AddCookie(unitSess)
+		hRec := httptest.NewRecorder()
+		unitSrv.Handler().ServeHTTP(hRec, hReq)
+		healthCode, healthBody = hRec.Code, hRec.Body.String()
+	}
+	var unitsPayload struct {
+		Units []server.HealthUnitJSON `json:"units"`
+	}
+	_ = json.Unmarshal([]byte(unitsBody), &unitsPayload)
+	var hasAlive, hasFunction, hasDeep bool
+	for _, u := range unitsPayload.Units {
+		if u.Alive != "" {
+			hasAlive = true
+		}
+		if u.Function != "" {
+			hasFunction = true
+		}
+		if u.Deep != "" {
+			hasDeep = true
+		}
+	}
+	v.check("BR-7", "GET /api/v1/health/units 返回存活 / 功能 / 深探测三类应用单元",
+		unitsCode == http.StatusOK && len(unitsPayload.Units) >= 10 && hasAlive && hasFunction && hasDeep,
+		fmt.Sprintf("code=%d units=%d alive=%v function=%v deep=%v", unitsCode, len(unitsPayload.Units), hasAlive, hasFunction, hasDeep))
+	v.check("BR-7", "/health 页展示应用单元（端口 / 最近探测 / 异常原因 / 无信号标记）",
+		healthCode == http.StatusOK && strings.Contains(healthBody, "应用单元") &&
+			strings.Contains(healthBody, "最近探测") && strings.Contains(healthBody, "无信号"),
+		fmt.Sprintf("code=%d", healthCode))
 }
 
 func lenRounds(ctx context.Context, st *store.Store) int {

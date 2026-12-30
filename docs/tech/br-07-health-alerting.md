@@ -114,6 +114,15 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 | 功能可用 | TMDB 请求成功、115 Cookie 接口可用、夸克可用、Emby API 可用 | 5 min |
 | 深探测 | 直链失效比例统计、失败任务统计、待整理滞留统计 | 10 min |
 
+#### 已落地（2026-12-31）
+
+- **巡检器**：`internal/health/probe_loop.go` 的 `ProbeLoop`（独立于 `Manager`；构造时把 `ProbeSpec` 注册进共享 `health.Manager`，告警复用 `srv.Alerts()`）。每轮只跑到期项，失败按 kind 单独计算指数退避（`backoff_base_sec`=30 起 ×2，封顶 `backoff_max_sec`=600）；`no_signal` 不告警、也不清零退避计数。启动在 `cmd/pandanexus/serve.go`（`cfg.Health.Enabled` 时起 `srv.HealthLoop().Loop(ctx)`）。
+- **探测项（12 个，`internal/server/health_units.go`）**：alive — `central`（DB ping）、`emby`（TCP）、`proxy`（`cfg.Proxy.URL` host:port TCP）、`mihomo`（`cfg.Proxy.Controller` TCP）；function — `tmdb`（经 `httpclient.Routing` 出网，支持 env `TMDB_API_KEY`）、`p115`（Cookie + `p115.CheckCookie`）、`quark`（凭据存在才探测）、`emby_api`（有 API Key 走 `/System/Info` + `X-Emby-Token`，否则 `/System/Info/Public`）；deep — `invalid_ratio`（`SummarizeStrmLinkHealth` vs `invalid_ratio_threshold`）、`transfer_failed`（失败任务数 vs `failed_task_threshold`）、`organize_backlog`（待整理滞留 vs `organize_stuck_minutes`）、`cross_validate_tmdb`（TMDB 最新探测快照 vs `metadata.Suspended()`，用 `health.CrossValidate` 判矛盾）。
+- **周期与阈值全部可配**：`health.enabled` / `alive_interval_sec` / `function_interval_sec` / `deep_interval_sec` / `backoff_base_sec` / `backoff_max_sec` / `probe_timeout_sec` / `invalid_ratio_threshold` / `failed_task_threshold` / `organize_stuck_minutes`（默认 60 / 300 / 600 / 30 / 600 / 8 / 0.01 / 5 / 60）；另 `organize.stuck_threshold_sec`（默认 3600）与 `transfer.crosspan_fail_threshold`（默认 3）供 BR-7.5 静默故障用。示例见 `deploy/config.example.yaml:165-175`。
+- **告警去重键**：默认 `probe:<target>`，交叉验证固定 `cross_validate:tmdb_metadata`，静默故障固定 `netdisk:115_rate_limited` / `transfer:crosspan_failed` / `organize:inbox_stuck`。
+- **应用单元视图（BR-7.1/7.2）**：`/health` 页「应用单元」卡片 + `GET /api/v1/health/units`，每单元给名称、存活、功能、深探测、端口、最近探测时间、最近异常原因、`first_failure_at`/`failure_duration`、无信号标记。
+- **已知边界**：115 探测依赖真实 Cookie（无凭据时只走 `no_signal` 分支）；跨盘失败计数与待整理首次出现时间目前是进程内存态，重启后重计（告警落库恢复语义不受影响）。
+
 - **代理可达性判定不读 Clash API**：直接用 TMDB 实际请求是否成功判断（更贴近业务真实，也不耦合代理面板 API）。
 - 失败指数退避；具体数值与预算待实测调（T-5.2，遵守 BR-R1 与宿主限流约束）。
 - 覆盖静默故障（BR-7.5）：
@@ -130,15 +139,19 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - info：状态变化（服务重启、恢复、配置变更）
 - **去重**：故障标识作为 dedupe key，状态机 `open → resolved`；同一故障 open 期间不重复推（BR-7.8）
 - **恢复通知**：critical 与 warning 从故障恢复时也通知（BR-7.7）
+- **已落地实现**：`internal/health` 的 `Manager.Raise(level,key,detail)/Resolve(key)`，状态落 `alert_state`（含首次发现时间、resolved 时间），通知走 `notifier` 适配器（含重试与 `notify_log`）；服务层不依赖 `*server.Server`，统一经 `health.Alerter` 最小接口注入（`internal/server/silent_alerts.go` 的 `lazyAlerter` 兜 nil）
 
 ### 5. 交叉验证（BR-7.4）
 
 - 内部任务状态与外部探测结果都记录；两者矛盾（内部成功但外部探测失败，或反之）→ 判定异常并告警，附带两边各自的取值与时间。
+- **已落地（2026-12-31）**：`internal/health` 的 `CrossValidate` + 深探测项 `cross_validate_tmdb`——取最近一次 TMDB 外部探测快照与 `metadata.Suspended()`（刮削挂起状态）比对，矛盾时 `Raise` 到固定去重键 `cross_validate:tmdb_metadata`，一致时 `Resolve`。其他内外矛盾组合（115/夸克）可按同一模式追加探测项。
 
 ### 6. 历史值与无信号源
 
 - 每条探测记录 `(时间, 目标, 结果, 耗时, 详情)`，据此给出**首次失败时间与持续时长**（BR-7.11）。
-- 采集不到的信号（如读不到某开关）显式标 `无信号源`，不当「正常」（BR-7.12）。
+- **已落地**：`probe_record` 每轮落库；`FirstFailureAndDuration` / `FormatFirstFailure` 供应用单元视图输出 `first_failure_at`、`failure_duration`。`internal/store/ext.go` 的 `FirstFailureSince` 只统计 `failed`/`timeout`，`no_signal` 不算失败（BR-7.12 口径）。
+- 采集不到的信号（如读不到某开关）显式标 `无信号源`，不当「正常」（BR-7.12）
+- **已落地**：探测结果枚举含 `no_signal`；该结果既不判 ok 也不判 failed，不告警、不清零退避计数，页面单独标注。
 
 ### 7. 存储对象
 
@@ -161,7 +174,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 ## 未决问题
 
 - [ ] 短期先接飞书还是微信服务号（实现时按配置选）→ **已定：先用同服务器的 AstrBot 通道**（见 §1「已落地」）；飞书/服务号作为后续并列通道。**2026-12-30 用户决定：先搁置、回头再说**——`notifier.astrbot.enabled` 保持 false、通道不发消息，代码与配置原样保留待续
-- [ ] 巡检周期与请求预算数值（实测后定，T-5.2）
+- [ ] 巡检周期与请求预算数值（实测后定，T-5.2）→ **已落默认值（2026-12-31）**：60s / 5min / 10min，退避 30s 起、封顶 600s，单次探测超时 8s；仍待线上实测微调（对应待办 I-3 / V-5）
 - [ ] agent 转发的具体形态（远期，仅接口留位）
 
 ## 风险

@@ -3,7 +3,7 @@
 > 十二项业务能力（BR-1–BR-12）的技术方案已全部定稿（`docs/tech/`），跨能力选型已确认（`docs/tech/cross-cutting.md`）。
 > 本表汇总所有**还没有结论、需要后续实测或拍板**的项。按「谁能做」分成四类。
 
-最后更新：2026-12-30（BR-4 收尾：可选落地项 + 缺失分类 + Emby 库刷新闭环已落地并部署 xibei16g 验证——commit `6535349` 构建上线，服务器开 `metadata.assets`，全量重刮 182 条（25 分钟、命中率 0.9945、缺失 1→0），附加图片真机落地且 Emby 侧读到 `ImageTags.Logo`；同时回填需求/技术文档口径（BR-4.7 / BR-4.8 / BR-7.13 需求条目、Emby 凭据自取自持、AstrBot 通道暂搁置）。此前：BR-6 客户端接入 S1–S5 已落地并部署 xibei16g 验证：commit `14dd8b1`，verify PASS=146 FAIL=0，`/healthz` ok、`/api/v1/health` db=ok、`/emby/System/Info/Public` 公网 200 且 ServerId 一致、`/emby/Users/Public` 公网 `[]`、`/onboard` 匿名 303→`/login`；服务器 config 已补 `lan_base_url=http://172.16.0.13:8080` / `wan_base_url=http://103.39.66.167:60725`）。
+最后更新：2026-12-31（BR-07 健康与告警收尾：周期巡检框架 + 12 个真实探测项 + `/health` 应用单元视图 + `GET /api/v1/health/units`（BR-7.1/7.2/7.11/7.12）、TMDB×刮削挂起交叉验证（BR-7.4）、BR-7.5 剩余三个静默故障（115 限流 / 跨盘连续失败 / 待整理滞留）、外部 watchdog（`deploy/watchdog/`，frp 侧探活 + 状态机 + 可配通道）。配置段 `health.*`、`organize.stuck_threshold_sec`、`transfer.crosspan_fail_threshold`。本地 `go build`/`go test ./...` 全绿。此前 2026-12-30（BR-4 收尾：可选落地项 + 缺失分类 + Emby 库刷新闭环已落地并部署 xibei16g 验证——commit `6535349` 构建上线，服务器开 `metadata.assets`，全量重刮 182 条（25 分钟、命中率 0.9945、缺失 1→0），附加图片真机落地且 Emby 侧读到 `ImageTags.Logo`；同时回填需求/技术文档口径（BR-4.7 / BR-4.8 / BR-7.13 需求条目、Emby 凭据自取自持、AstrBot 通道暂搁置）。此前：BR-6 客户端接入 S1–S5 已落地并部署 xibei16g 验证：commit `14dd8b1`，verify PASS=146 FAIL=0，`/healthz` ok、`/api/v1/health` db=ok、`/emby/System/Info/Public` 公网 200 且 ServerId 一致、`/emby/Users/Public` 公网 `[]`、`/onboard` 匿名 303→`/login`；服务器 config 已补 `lan_base_url=http://172.16.0.13:8080` / `wan_base_url=http://103.39.66.167:60725`）。
 
 ## 一、需要用户侧动作（阻塞在你这）
 
@@ -48,7 +48,7 @@
 | V-2 ✅ | Emby 凭据链能否打通（Emby API Key 生成与验证，含库读取/会话读取/库刷新） | **已通过（2026-12-30）**：Key 四种传法均 200、ServerId `27eb353a39c645a7931e577727156acd` 与实例一致、`POST /Library/Refresh` 已知并在刮削/入库链路真发；Key 由中枢自取自持（Emby `Tokens_2` 表），不向用户索取 | 无需改凭据注入方式 | BR-5 / BR-8 |
 | V-3 | 观看记录与收藏可跨实例迁移 | 进度可续、收藏可见 | 改为分项导出方案 | BR-12 |
 | V-4 ✅ | 网盘接口限速实测 | 不触发风控（只读 4 req/s + 写 1s 间隔均无异常，2026-12-29 `probe p115 --rate`） | 降并发/加间隔（当前默认值已留余量） | BR-2 |
-| V-5 | 巡检对宿主负载影响 | 宿主不掉线 | 拉长周期 | BR-7 |
+| V-5 | 巡检对宿主负载影响 | 宿主不掉线 | 拉长周期 | BR-7；**巡检器已上线（2026-12-31，默认 60s/300s/600s）**，负载待线上观察 |
 | V-6 ✅ | 风控边界实测 | 2026-12-31 `probe p115 --rate --rate-burst` 真机高频试探（只读 8/16 req/s、零间隔连发×20、写 300ms/100ms 间隔）全部成功 fail=0，**未触发任何风控响应**（真机风控响应仍未见过，`ClassifyError` 对 429/403/405/418/590075/770004 为单测覆盖）；不再加压 | 已完成，无待办 | BR-2 |
 
 ## 四、实现期才能定的数值/默认值
@@ -57,7 +57,7 @@
 |---|---|---|---|
 | I-1 ✅ | 匹配阈值与候选打分权重 **已定并上线（2026-12-30）**：`organize.weights` 默认 `contains 0.45` / `year_mismatch -0.6`（仅 movie 生效）/ `c.Score` 封顶 0.3；Kind 双查加短名闸门 | BR-3 已落地（`8db2d40`） |
 | I-2 ✅ | 刮削并发与间隔 | **已定并实测（2026-12-30）**：单并发 + 最小间隔 800ms±50% 抖动（比方案 §4 的「2 并发」更保守，符合 BR-R1 风控优先）；开启附加图片后全量重刮 182 条实测 25 分钟（平均 10.4s/条，剧集分集约 8s/条）；**2 并发未开**（需要时改 `metadata.min_gap_ms` 与并发闸） | BR-4 |
-| I-3 | 巡检周期与请求预算 | 框架已定（60s / 5min / 10min），数值实测后定 | BR-7 |
+| I-3 ✅ | 巡检周期与请求预算 **已落默认值（2026-12-31）**：`health.*` 默认 alive 60s / function 300s / deep 600s，失败退避 30s 起 ×2 封顶 600s，单次探测超时 8s；深探测阈值 `invalid_ratio_threshold` 0.01 / `failed_task_threshold` 5 / `organize_stuck_minutes` 60（另有 `organize.stuck_threshold_sec` 3600、`transfer.crosspan_fail_threshold` 3）。仍待线上实测微调（对应 V-5） | BR-7 已落地（BR-07 核心） |
 | I-4 | 中枢资源预算 | 常驻 ≤300MB，实测后调 | T-5.1 |
 | I-5 | 报告总量上限 | 默认 200MB，实测后调 | BR-11 |
 | I-6 | 磁盘阈值 80% / 90% | 待确认是否调整 | BR-9 |
@@ -65,6 +65,8 @@
 | I-8 | agent 转发形态 | 远期，仅接口留位 | BR-7 |
 
 ## 五、最近的下一步
+
+- **BR-07 健康与告警：已本地落地（2026-12-31，待部署）**。① 周期巡检器 `internal/health/probe_loop.go`（`ProbeLoop`，按 kind 调度 alive 60s / function 300s / deep 600s，失败指数退避 30s→600s，每轮写 `probe_record`、失败 `Raise`、恢复 `Resolve`，`no_signal` 不告警不清零），`cmd/pandanexus/serve.go` 在 `health.enabled` 时启动；② 12 个真实探测项（中枢 DB / Emby TCP / 代理口 / mihomo、TMDB 出网 / 115 Cookie / 夸克 / Emby API、直链失效比例 / 失败任务数 / 待整理滞留 / TMDB×刮削挂起交叉验证）在 `internal/server/health_units.go`；③ `/health` 页「应用单元」卡片 + `GET /api/v1/health/units`（存活/功能/深探测/端口/最近探测/最近异常原因/首次失败与持续时长/无信号）；④ BR-7.5 剩余三个静默故障接线（`netdisk:115_rate_limited`、`transfer:crosspan_failed`、`organize:inbox_stuck`），经 `health.Alerter` 注入、通道未启用时仍落 `alert_state`；⑤ 外部 watchdog `deploy/watchdog/`（POSIX sh 探活 + systemd timer，状态机/去重/恢复/可配通道 astrbot|webhook|none，默认 none 只记日志）；⑥ 配置段 `health.*`（10 项）、`organize.stuck_threshold_sec`、`transfer.crosspan_fail_threshold`；⑦ `internal/store/ext.go` 的 `FirstFailureSince` 只算 `failed/timeout`（`no_signal` 不算失败）。`go build ./...` + `go test ./...` 全绿（含 `internal/health`、`internal/server`、`internal/transfer`、`internal/organize` 新增用例）。文档：`docs/tech/br-07-health-alerting.md`（§3 已落地、§4/§5/§6 已落地）、`docs/requirements/v2.md`（BR-7.1–7.8/7.11/7.12 落地口径）。**待部署 xibei16g 验证**。离线 `pandanexus verify` **PASS=157 FAIL=0**（新增 6 条断言：巡检器调度/退避、`no_signal` 不告警、首次失败口径、应用单元 API 与 `/health` 页面）。
 
 - **BR-6 客户端接入：已本地落地（2026-12-31，S1–S5，本地/主干）**。S1–S3 代码 + S5 文档回填：① 配置 `server.lan_base_url` / `server.wan_base_url`（空回退 `server.base_url`，`EntryBaseURL()` / `LanBase()` / `WanBase()`，`deploy/config.example.yaml` 补示例）；② `internal/onboard/onboard.go` 重写 `Info`（推荐/LAN/WAN 地址、二维码 payload=推荐地址、差异说明、认证方式、地址硬要求、3 类设备步骤、矩阵含家外与局域网行、5 分钟自测清单）与 `Snippet()`；③ `/onboard` SSR 页面（推荐/LAN/WAN 地址、二维码 PNG data URI、差异说明、认证方式、硬要求、各设备步骤、矩阵、配置片段、5 分钟自测清单）；④ 单测 `internal/onboard/onboard_test.go`、`internal/server/web_test.go:TestOnboardPageContent`、`internal/config/config_test.go:TestServerAccessURLs`；`go build/vet/test` 全过，BR-6 断言已扩充，见 `docs/tech/verify-offline.md`。文档：`docs/tech/br-06-client-onboarding.md`（新增「实现落地」、未决问题勾掉入口形态）、`docs/tech/br-08-emby-api-probe.md`（§4 标注已由 BR-6 吸收、内网入口形态更新）、`docs/requirements/v2.md`（BR-6.2 口径对齐）、`docs/tech/README.md`。**已部署 xibei16g 验证（2026-12-30，commit `14dd8b1`）**：干净 HEAD 交叉编译 linux/amd64 → `.new` 原子替换 → `pandanexus` + `pandanexus-gateway` 重启（均 active）；`/healthz`=ok、`/api/v1/health` db=ok；公网 `http://103.39.66.167:60725/emby/System/Info/Public` 200（ServerId `27eb353a39c645a7931e577727156acd`、4.10.3.0）、公网 `/emby/Users/Public`=`[]`（需手输账号）、`/onboard` 匿名 303→`/login`；服务器 `config.yaml` 已补 `lan_base_url: "http://172.16.0.13:8080"` / `wan_base_url: "http://103.39.66.167:60725"`（先备份）；离线 `pandanexus verify` PASS=146 FAIL=0。**验收口径**：以 xibei16g 公网入口验证为准，不要求盒子/内网实测（用户 2026-12-30 确认）。
 
@@ -126,7 +128,7 @@
 | 连内网实测 | M-10 盒子磁盘容量 / M-11 配额接口能力 / M-12 入口端口号 / M-13 账号创建与凭据交付 | 迁盒子前需补 |
 | 连内网实测 | V-1 客户端起播与拖动（内外网各一台真客户端） | 公网链路已验证，**内网真客户端**待测 |
 | 迁移时 | V-3 观看记录与收藏能否跨实例迁移 | 不通则改分项导出方案 |
-| **实测后定数值** | V-5 巡检对宿主负载的影响 / I-3 巡检周期与请求预算 | 框架已定（60s/5min/10min），数值待实测 |
+| **实测后定数值** | V-5 巡检对宿主负载的影响 / I-3 巡检周期与请求预算 | 巡检器已上线（默认 60s/300s/600s、退避 30s→600s），负载与周期是否要调待线上实测 |
 | 实测后定数值 | I-4 中枢资源预算（≤300MB）/ I-5 报告总量上限（200MB）/ I-6 磁盘阈值 80%/90% | 待实测后调 |
 | **代码层 backlog** | ~~剧集级图片按剧聚合写一次~~ **已完成（2026-12-30）**：写盘层加内容指纹缓存（路径 → sha256 + size/mtime），同一部剧的剧集级文件（nfo/海报/背景/logo/剧照/演员头像）只读盘一次，后续分集零读盘命中；内容变了照样更新、外部手改仍被纠正。overview 暴露 `write_hits`/`write_misses`，verify 新增 3 条断言 |
 | 迁盒子时 | BR-4 台账外的遗留目录：`剧集/华语/坑王驾到 (2016)`（与 `{tmdbid=74747}` 新目录同一剧，重复布局）、`电影/华语/人间正道 (2014)`(tmdb 1289049)、`电影/华语/封神第一部：朝歌风云 (2023)`(856289)、`电影/未分类/全家福 (1984)`(449349)、`电影/未分类/因果报应 (2024)`(1118224) | 有 nfo 与 tmdbid，但**无 `media_item` 行、无 `.strm`**，因此不进刮削队列、Emby 侧也不存在这些条目；单独补刮削意义有限，要真正可见须走「重新整理 + 入库」（BR-3/BR-5），随迁盒子一并做 |
