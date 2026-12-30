@@ -23,22 +23,22 @@ search:                       # BR-1 检索来源（可插拔；不写则用内�
       enabled: true
       priority: 50
       tags: "anime,bt,torrent"
-    - name: dmhy             # 直连超时；配代理或换镜像后再启用
+    - name: dmhy             # 直连超时；2026-12-30 xibei16g mihomo 出口加规则后经代理实测可达，默认启用
       kind: dmhy
       url: "https://share.dmhy.org/topics/rss/rss.xml"
-      enabled: false
+      enabled: true
       priority: 50
       tags: "anime,bt,magnet,torrent"
-    - name: acgrip           # 直连超时；配代理或换镜像后再启用
+    - name: acgrip           # 同上，经代理可达，默认启用
       kind: acgrip
       url: "https://acg.rip/.xml"
-      enabled: false
+      enabled: true
       priority: 40
       tags: "anime,bt,magnet,torrent"
-    - name: nyaa             # 直连超时；配代理后再启用
+    - name: nyaa             # 同上，经代理可达，默认启用
       kind: nyaa
       url: "https://nyaa.si/?page=rss"
-      enabled: false
+      enabled: true
       priority: 40
       tags: "anime,bt,magnet,torrent"
     - name: anibt            # /rss 返回 404，待核对 Torznab 端点后再启用

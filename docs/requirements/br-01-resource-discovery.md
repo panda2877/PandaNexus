@@ -158,9 +158,9 @@
 | melost（melost.cn，影盘社） | 200（0.4s；POST /v1/search/disk，30 条） | 已接 `panhub` 适配器，**默认启用** |
 | quark4k（quark4k.com） | 200（0.8s；Flarum JSON:API） | 已接 `quark4k` 适配器，**默认启用** |
 | dyyjv（dyyjv.com，电影云集） | 200（约 6.7s，偶发慢；WP 两段式） | 已接 `panhub` 适配器，**默认启用**（`max_details=2` 控尾延迟） |
-| pansearch（pansearch.me） | `www.pansearch.me` DNS 解析失败、`pansearch.me` 直连超时（2026-12-28 补测） | 已接 `panhub` 适配器，**保留清单、默认停用**（站点恢复后可直接启用） |
+| pansearch（pansearch.me） | 直连 DNS 解析失败/超时（2026-12-28）；2026-12-30 经 mihomo 出口实测 TLS 握手被对端拒（decode error 562） | 已接 `panhub` 适配器，**保留清单、默认停用**（站点恢复后可直接启用） |
 | ouge / wanou（woog.nxog.eu.org） | 200（约 3.0s）；同上游可解析（夸克/百度等）（2026-12-28 补测） | 已接 `panhub` 适配器，**默认启用**（两者为同一上游，聚合去重） |
-| TG 频道（`tg-channel`） | t.me/s/<频道> 预览页与公共 RSSHub 实例在开发机与 xibei16g 直连均超时/503（2026-12-29 补测）；未找到免鉴权可直连入口 | 适配器保留，**默认停用**（预置 `tg-quanku123` / `tg-aliyundrive` 两条停用条目；配代理/自建 RSSHub 后可启用） |
+| TG 频道（`tg-channel`） | 直连超时/503（2026-12-29）；2026-12-30 xibei16g 经 mihomo 出口实测：`t.me/s/<频道>` 302→频道主页，预览页无 `tgme_widget_message` 内容，仍无法解析条目 | 适配器保留，**默认停用**（预置 `tg-quanku123` / `tg-aliyundrive` 两条停用条目；待自建 RSSHub 或其他抓取通道后可启用） |
 
 **番剧 BT 候选（公开免登录 RSS/API）**：
 
@@ -168,8 +168,9 @@
 |---|---|---|
 | 蜜柑 mikanime.tv（墙内镜像） | 200，搜索结果正常（约 10s，慢） | **默认启用**（mikanani.me 超时，默认地址改 mikanime.tv） |
 | AnimeGarden API（api.animes.garden） | 200，JSON 正常（约 1s；Go 默认 HTTP/2 会卡死，适配器用 HTTP/1.1） | 已接 `animegarden` 适配器，**默认启用** |
-| 动漫花园 dmhy | 超时 | 默认停用，配代理/镜像后可启用 |
-| ACG.RIP | 超时 | 默认停用，配代理/镜像后可启用 |
+| 动漫花园 dmhy | 直连超时；2026-12-30 xibei16g 经 mihomo 出口实测 200（RSS 2.7MB） | **默认启用**（需出口代理，见 `deploy/mihomo/`） |
+| ACG.RIP | 直连超时；2026-12-30 经出口实测 200（27KB） | **默认启用**（需出口代理） |
+| nyaa（nyaa.si） | 直连超时；2026-12-30 经出口实测 200（约 1s） | **默认启用**（需出口代理） |
 | Nyaa | 超时 | 默认停用，配代理/镜像后可启用 |
 | Bangumi Moe | 超时 | 默认停用，配代理/镜像后可启用 |
 | AniBT（anibt.net） | `/rss/magnets.xml?q=<关键词>` 200（4.8–16.8s，偶发慢流；旧 `/rss` 与 `/api/torznab` 404；无 Torznab） | 已接 `anibt` 适配器，**默认启用**（单源超时默认 20s） |
@@ -364,7 +365,7 @@ v2 BR-1 原验收标准「给定一个已存在资源的片名，能找到至少
 | # | 问题 | 影响 | 建议/下一步 |
 |---|---|---|---|
 | 1 | **网盘搜盘首发清单**：已定——PanHub 插件站点 melost/quark4k/dyyjv 已接适配器并默认启用 | 决定网盘搜盘首发覆盖 | 完成；后续新站点按“实测通过才启用”增补 |
-| 2 | **番剧 BT 源首发清单**：已定——蜜柑、AnimeGarden、AniBT 已接适配器并默认启用；dmhy/acgrip/nyaa/bangumi.moe 直连超时保留停用 | 决定番剧渠道覆盖 | 完成；代理/镜像可用后再启用其余 |
+| 2 | **番剧 BT 源首发清单**：已定——蜜柑、AnimeGarden、AniBT、dmhy、ACG.RIP、nyaa 已接适配器并默认启用（dmhy/acgrip/nyaa 依赖出口代理，2026-12-30 实测可达后启用）；bangumi.moe 未接适配器 | 决定番剧渠道覆盖 | 完成 |
 | 3 | **`.torrent` 直链能否直接提交 115 云离线**，还是需先取种子文件；infohash base32/hex 归一 | 种子落地成功率 | **已实测（2026-12-28）**：`.torrent` 直链与磁力均可直接提交（`add_task_url`），infohash 归一已实现；115 网页版无种子文件上传接口，只有种子文件时提示用直链/磁力（见 §5.3） |
 | 4 | **Mikan 只给 `.torrent` 直链、不给可靠 infohash**（魔改种子），硬拼磁力会失败 | 蜜柑种子落地方式 | 按 `.torrent` 形态处理，不硬拼磁力 |
 | 5 | 跨来源同一资源是否去重展示 | 结果可读性 | **已定（2026-12-29）**：不做跨来源合并去重、不排序/加权；已实现「其他来源也有」提示（`also_in_sources` + 页面小字），提高可读性 |

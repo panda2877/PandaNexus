@@ -67,4 +67,10 @@ rules:
   - DOMAIN-SUFFIX,github.com,出口
   - DOMAIN-SUFFIX,githubusercontent.com,出口
   - DOMAIN-SUFFIX,objects.githubusercontent.com,出口
+  # BR-1 检索来源（直连超时/DNS 不可达的境外源走出口）
+  - DOMAIN-SUFFIX,dmhy.org,出口
+  - DOMAIN-SUFFIX,acg.rip,出口
+  - DOMAIN-SUFFIX,nyaa.si,出口
+  - DOMAIN-SUFFIX,pansearch.me,出口
+  - DOMAIN-SUFFIX,t.me,出口
   - MATCH,DIRECT
