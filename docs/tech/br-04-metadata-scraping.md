@@ -182,7 +182,7 @@
 - [x] 线上代理地址与凭据 → **已解决（2026-12-30）**：宿主跑 mihomo（只绑 127.0.0.1），中枢 `proxy.url` + `proxy.routes` + 控制口出网管理（详见 [br-07-health-alerting.md](br-07-health-alerting.md) §2）
 - [x] 刮削并发与间隔数值 → **已定（2026-12-30 实测）**：单并发 + 最小间隔 800ms±50% 抖动（比方案 §4 的「2 并发」保守，符合 BR-R1 风控优先）；实测单条电影 6–17s、剧集 70–80s
 - [x] 可选落地项（logo / 演员头像 / 剧照）是否开启 → **已决定开启**（2026-12-30 用户拍板）。实现形态：`metadata.assets` 开关段（默认全关，服务器上打开），logo 落 `clearlogo.png`、剧照落 `fanart_2.jpg` 起、演员头像落 `person/<名>.jpg`，与 nfo 同目录；图片取不到**不影响** nfo 落地（降级只记日志）
-- [ ] 缺失记录的类型区分：「网络故障导致的缺失」与「TMDB 真断供」目前靠 `metadata_missing.reason` 文本区分（`fetch_error:` / `tmdb_not_found`），未做显式分类与页面筛选
+- [x] 缺失记录的类型区分 → **已落地（2026-12-30）**：`metadata_missing` 增 `kind` 列（`not_found` / `fetch_error` / `write_error` / `unknown`），接口支持 `?kind=` 过滤、overview 返回 `missing_by_kind`、页面加类型列与过滤下拉；出网不可达仍只挂起不写缺失记录
 - [ ] 2 并发：方案 §4 的目标值，当前按 BR-R1 取单并发；若全量重刮耗时吃紧（181 条按单并发约 45 分钟起），可调 `metadata.min_gap_ms` 与并发闸
 
 ### 可选落地项与缺失分类（2026-12-30 落地）
@@ -198,7 +198,8 @@
 - 全部与 nfo/poster/fanart **同目录**；数量上限 `max_stills`（默认 3）/ `max_headshots`（默认 5）。
 - **取图失败不影响 nfo 落地**（只记日志并计入 `WriteResult.AssetErrors`）；写盘失败同样不判刮削失败。
 - 下载全部经既有 ratelimit 节流器；附加图片有 5 分钟短期缓存，避免语言回退时重复出网。
-- 真机实测（xibei16g，真实 TMDB）：`扬名立万` 落 `clearlogo.png`(135K) + `fanart_2.jpg`(45K) + `person/尹正.jpg`、`person/邓家佳.jpg`、`person/喻恩泰.jpg`，单条耗时 8.6s。
+- 真机实测（xibei16g，真实 TMDB）：打开 `metadata.assets` 后全量重刮 182 条（25 分钟，命中率 0.9945，缺失 0，平均 10.4s/条）——`扬名立万 (2021)` 落 `clearlogo.png`(135K) + `fanart_2.jpg`(45K) + `person/` 5 张（尹正/邓家佳/喻恩泰/杨皓宇/陈明昊）；`坑王驾到 (2016) {tmdbid=74747}` 落 `clearlogo.png`(123K) + `fanart_2/3/4.jpg` + `person/郭德纲.jpg`。
+- 已知边界：只有**在 media_item 台账里的条目**会进刮削队列；磁盘上存在但未入库的遗留目录（如 `电影/未分类/全家福 (1984)`）不会被重刮，要补附加图片得先补录条目（W-13 存量批量补录入口）。
 
 **缺失记录按类型区分**（BR-4.4：网络故障 ≠ 源断供）：
 
