@@ -72,7 +72,9 @@ func usage() {
   pandanexus demo run [--db FILE] [--root DIR] [--renew-policy expire|on_invalid]
   pandanexus demo p3  [--db FILE] [--root DIR]
   pandanexus probe url  --url URL [--range R] [--cookie C] [--follow] [--json]
-  pandanexus library --config FILE --pickcode PC [--action index|show|reset] [--rel REL] [--file-id ID] [--title T] [--year Y]
+  pandanexus library --config FILE --pickcode PC [--action index|show|reset|refresh|play|check|probe|backfill-pickcode|index-batch] [--rel REL] [--file-id ID] [--title T] [--year Y]
+  pandanexus library --config FILE --action backfill-pickcode   # 回填条目的 115 pickcode（按整理目标路径精确匹配）
+  pandanexus library --config FILE --action index-batch        # 批量把「已刮削且有 pickcode」的条目入库
   pandanexus probe strm --file FILE.strm [--json]
   pandanexus probe emby --base URL --item ID [--apikey K] [--expect-file FILE.strm]
   pandanexus probe serve --addr 127.0.0.1:8888 [--ttl 30m] [--emit-strm FILE]

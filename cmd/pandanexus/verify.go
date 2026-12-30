@@ -317,6 +317,7 @@ func runVerify(args []string) error {
 	verifyBR4(ctx, st, v, *rootDir)
 	verifyBR5(ctx, st, v, *rootDir)
 	verifyBR5Library(ctx, st, v)
+	verifyBR5AutoIndex(ctx, st, v, *rootDir)
 	verifyBR6(v)
 	verifyBR7(ctx, st, v)
 	verifyBR8(ctx, st, v)
@@ -1149,6 +1150,73 @@ func verifyBR5Library(ctx context.Context, st *store.Store, v *verifier) {
 	v.check("BR-5", "媒体库页面渲染且不含直链原文",
 		rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "媒体库") && !strings.Contains(rec.Body.String(), "SUPERSECRETDIRECT"),
 		fmt.Sprintf("code=%d", rec.Code))
+}
+
+// verifyBR5AutoIndex 覆盖 W-13 的入库自动化：刮削落定 → 自动入库 → 条目推进到「已入库」。
+// 断言 .strm 写的是中枢 302 换链地址（不是 115 直链），且入库任务幂等。
+func verifyBR5AutoIndex(ctx context.Context, st *store.Store, v *verifier, root string) {
+	fmt.Println("BR-5 刮削落定自动入库（W-13）")
+	fakeScraper := &metadata.FakeScraper{
+		Cards: map[int64]metadata.Card{
+			157336: {TMDBID: 157336, Kind: "movie", Title: "自动入库用例", Year: 2020,
+				Overview: "端到端用例。", Genres: []string{"科幻"}, Language: "zh", Country: "CN"},
+		},
+	}
+	metaSvc := metadata.NewService(st, fakeScraper, metadata.Config{Root: root})
+	fakeLink := linkprovider.NewFake(linkprovider.FakeScript{URL: "https://cdn.example.invalid/w13-direct"})
+	libSvc, lerr := library.NewService(st, fakeLink, library.Config{
+		Root: root, RenewPolicy: library.RenewExpire, RenewSkew: 10 * time.Minute,
+		PlayBaseURL: "http://127.0.0.1:8080/play",
+	})
+	if lerr != nil {
+		v.fail++
+		return
+	}
+	rel := "电影/科幻/自动入库用例 (2020)/自动入库用例 (2020) - 1080p.strm"
+	itemID, ierr := st.InsertMediaItem(ctx, store.MediaItem{
+		Kind: "movie", Title: "自动入库用例", Year: 2020,
+		P115FileID: "f-w13", P115Pickcode: "pc-w13",
+		P115Path:    "/电影/科幻/自动入库用例 (2020)/自动入库用例 (2020) - 1080p.mkv",
+		StrmRelPath: rel, Category: "科幻", State: library.StateOrganized,
+	})
+	if ierr != nil {
+		v.fail++
+		return
+	}
+	// 钩子形态与 internal/server/metadata.go 的自动入库一致：入库（幂等），失败只记日志。
+	var indexed int
+	metaSvc.SetOnScraped(func(ctx context.Context, mediaItemID int64) error {
+		if _, err := libSvc.Index(ctx, mediaItemID, 0); err != nil {
+			return err
+		}
+		indexed++
+		return nil
+	})
+	res, err := metaSvc.Scrape(ctx, metadata.Request{
+		MediaItemID: itemID, TMDBID: 157336, Kind: "movie", DirRel: "电影/科幻/自动入库用例 (2020)",
+	})
+	mi, _ := st.GetMediaItem(ctx, itemID)
+	link, _ := st.GetStrmLink(ctx, itemID)
+	body, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	v.check("BR-5", "刮削落定自动入库：条目推进到已入库并写入 .strm",
+		err == nil && res.State == metadata.StateDone && mi.State == library.StateIndexed &&
+			strings.Contains(string(body), "/play/pc-w13"),
+		fmt.Sprintf("err=%v res=%s state=%s body=%s", err, res.State, mi.State, string(body)))
+	v.check("BR-5", "自动入库写的是换链地址而非 115 直链（凭据红线）",
+		!strings.Contains(string(body), "cdn.example.invalid"),
+		fmt.Sprintf("body=%s", string(body)))
+	v.check("BR-5", "自动入库落 strm_link 且 mode=redirect",
+		link.MediaItemID == itemID && link.Mode == library.ModeRedirect && link.Pickcode == "pc-w13",
+		fmt.Sprintf("mode=%s pickcode=%s", link.Mode, link.Pickcode))
+
+	// 幂等：再刮一次不产生第二个入库任务行（比对任务行总数前后不变）。
+	rowsBefore, _ := st.CountLibraryIndexTasks(ctx)
+	_, _ = metaSvc.Scrape(ctx, metadata.Request{
+		MediaItemID: itemID, TMDBID: 157336, Kind: "movie", DirRel: "电影/科幻/自动入库用例 (2020)",
+	})
+	rowsAfter, _ := st.CountLibraryIndexTasks(ctx)
+	v.check("BR-5", "自动入库幂等：重复刮削不产生第二个入库任务", rowsAfter == rowsBefore,
+		fmt.Sprintf("before=%d after=%d", rowsBefore, rowsAfter))
 }
 
 // ---------- BR-6 ----------
