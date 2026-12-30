@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"pandanexus/internal/health"
 	"pandanexus/internal/store"
 )
 
@@ -129,7 +131,12 @@ func (s *Service) Scan(ctx context.Context) ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 可正常列举待整理目录 → 说明账号未处于限流冷却，解除 115 限流告警（BR-7.5）。
+	s.resolveAlert(ctx, health.AlertKeyRateLimit115, "115 限流已恢复", "整理扫描可正常列举待整理目录")
+	now := s.cfg.Now()
+	s.trackInboxEntries(entries, now)
 	var results []Result
+	gone := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		var mediaItemID int64
 		if s.st != nil {
@@ -153,9 +160,96 @@ func (s *Service) Scan(ctx context.Context) ([]Result, error) {
 		if err != nil {
 			res = Result{MediaItemID: mediaItemID, State: StateFailed, Reason: err.Error()}
 		}
+		if res.State == StateDone || res.State == StateUnmatched {
+			gone[e.Path] = true // 已移出待整理目录，不再计入滞留
+		}
 		results = append(results, res)
 	}
+	s.checkStuckInInbox(ctx, entries, gone, now)
 	return results, nil
+}
+
+// trackInboxEntries 记录本轮待整理条目的首次出现时间，并清理已消失的条目（BR-7.5）。
+func (s *Service) trackInboxEntries(entries []InboxEntry, now time.Time) {
+	s.stuckMu.Lock()
+	defer s.stuckMu.Unlock()
+	if s.inboxFirstSeen == nil {
+		s.inboxFirstSeen = map[string]time.Time{}
+	}
+	present := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		present[e.Path] = true
+		if _, ok := s.inboxFirstSeen[e.Path]; !ok {
+			s.inboxFirstSeen[e.Path] = now
+		}
+	}
+	for p := range s.inboxFirstSeen {
+		if !present[p] {
+			delete(s.inboxFirstSeen, p)
+		}
+	}
+}
+
+// checkStuckInInbox 判断是否有待整理条目滞留超过阈值：有则 Raise warning，全部清空/恢复则 Resolve。
+func (s *Service) checkStuckInInbox(ctx context.Context, entries []InboxEntry, gone map[string]bool, now time.Time) {
+	threshold := s.cfg.StuckThreshold
+	if threshold <= 0 {
+		threshold = time.Hour
+	}
+	s.stuckMu.Lock()
+	var stuck int
+	var oldestPath string
+	var oldest time.Time
+	for _, e := range entries {
+		if gone[e.Path] {
+			continue
+		}
+		first, ok := s.inboxFirstSeen[e.Path]
+		if !ok {
+			continue
+		}
+		if now.Sub(first) >= threshold {
+			stuck++
+			if oldest.IsZero() || first.Before(oldest) {
+				oldest = first
+				oldestPath = e.Path
+			}
+		}
+	}
+	for p := range gone {
+		delete(s.inboxFirstSeen, p)
+	}
+	s.stuckMu.Unlock()
+	if stuck > 0 {
+		s.raiseAlert(ctx, health.AlertKeyOrganizeStuck, "资源卡在待整理",
+			fmt.Sprintf("待整理目录有 %d 个条目停留超过 %s（最久：%s，已停留 %s）",
+				stuck, threshold, oldestPath, now.Sub(oldest).Round(time.Second)))
+		return
+	}
+	s.resolveAlert(ctx, health.AlertKeyOrganizeStuck, "待整理目录已恢复正常",
+		fmt.Sprintf("待整理目录无停留超过 %s 的条目", threshold))
+}
+
+// raiseAlert 上报 warning 告警（BR-7.5 静默故障；Alerter 为 nil 时静默跳过）。
+func (s *Service) raiseAlert(ctx context.Context, key, title, detail string) {
+	if s.cfg.Alerter == nil {
+		return
+	}
+	if _, err := s.cfg.Alerter.Raise(ctx, health.Alert{
+		Level: health.LevelWarning, Key: key, Title: title, Detail: detail,
+	}); err != nil {
+		log.Printf("organize: 落告警失败（%s）: %v", key, err)
+	}
+}
+
+// resolveAlert 解除告警（BR-7.5 恢复）。
+func (s *Service) resolveAlert(ctx context.Context, key, title, detail string) {
+	if s.cfg.Alerter == nil {
+		return
+	}
+	if _, err := s.cfg.Alerter.Resolve(ctx, key, title, detail); err != nil {
+		log.Printf("organize: 解除告警失败（%s）: %v", key, err)
+	}
 }
 
 // ScanLoop 周期扫描待整理目录（默认 10 分钟，BR-3 §1 兜底触发）。

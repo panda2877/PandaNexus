@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"pandanexus/internal/health"
 	"pandanexus/internal/ratelimit"
 	"pandanexus/internal/store"
 )
@@ -43,24 +44,29 @@ type Config struct {
 	// OnCompleted 是 BR-3 主触发——转存完成事件回调：任务最终态落库为 TransferDone 或
 	// TransferSkipped 且最后一次 UpdateTransferTask 成功后调用（不改变任务状态与返回值）。
 	OnCompleted func(ctx context.Context, t store.TransferTask)
+	// CrossPanFailThreshold 是跨盘复制连续失败告警阈值（默认 3）。
+	CrossPanFailThreshold int
+	// Alerter 是静默故障告警注入点（BR-7.5）；nil 安全（不告警）。
+	Alerter health.Alerter
 }
 
 // DefaultConfig 返回默认参数。
 func DefaultConfig() Config {
 	return Config{
-		Backoff:            []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute},
-		MaxAttempts:        4,
-		MinWriteInterval:   3 * time.Second,
-		MinReadGap:         time.Second,
-		ReadConcurrency:    1,
-		PartSize:           4 << 20,
-		QuarkTempDir:       "/pandanexus-transfer",
-		P115OrganizeCID:    "0",
-		StagingDir:         filepath.Join(os.TempDir(), "pandanexus-staging"),
-		SimpleUploadLimit:  maxSimpleUploadSize,
-		PollInterval:       30 * time.Second,
-		StaleTransferAfter: 15 * time.Minute,
-		Now:                time.Now,
+		Backoff:               []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute},
+		MaxAttempts:           4,
+		MinWriteInterval:      3 * time.Second,
+		MinReadGap:            time.Second,
+		ReadConcurrency:       1,
+		PartSize:              4 << 20,
+		QuarkTempDir:          "/pandanexus-transfer",
+		P115OrganizeCID:       "0",
+		StagingDir:            filepath.Join(os.TempDir(), "pandanexus-staging"),
+		SimpleUploadLimit:     maxSimpleUploadSize,
+		PollInterval:          30 * time.Second,
+		StaleTransferAfter:    15 * time.Minute,
+		CrossPanFailThreshold: 3,
+		Now:                   time.Now,
 	}
 }
 
@@ -102,6 +108,9 @@ func (c *Config) applyDefaults() {
 	if c.StaleTransferAfter <= 0 {
 		c.StaleTransferAfter = d.StaleTransferAfter
 	}
+	if c.CrossPanFailThreshold <= 0 {
+		c.CrossPanFailThreshold = d.CrossPanFailThreshold
+	}
 	if c.Now == nil {
 		c.Now = time.Now
 	}
@@ -116,10 +125,12 @@ type Service struct {
 	cred  *CredStore
 	cfg   Config
 
-	taskMu  sync.Mutex         // 全局单 worker：同一时刻只处理一个任务（BR-2 §6）
-	write   *ratelimit.Limiter // 网盘写操作：单并发 + 间隔抖动 + 失败退避
-	read    *ratelimit.Limiter // 网盘只读业务请求：单并发 + 最小间隔（≤1 req/s）
-	readSem chan struct{}      // 只读并发上限（BR-2 §6）
+	alertMu       sync.Mutex         // 跨盘连续失败计数（BR-7.5）
+	crosspanFails int                // 跨盘复制连续失败次数
+	taskMu        sync.Mutex         // 全局单 worker：同一时刻只处理一个任务（BR-2 §6）
+	write         *ratelimit.Limiter // 网盘写操作：单并发 + 间隔抖动 + 失败退避
+	read          *ratelimit.Limiter // 网盘只读业务请求：单并发 + 最小间隔（≤1 req/s）
+	readSem       chan struct{}      // 只读并发上限（BR-2 §6）
 }
 
 // NewService 构造服务。
@@ -345,6 +356,8 @@ func (s *Service) accountBlocked(ctx context.Context, kind string) bool {
 			if st == "rate_limited" {
 				// 冷却已到期：自动恢复到 ok，允许下一轮任务（不手动解封）。
 				_ = s.cred.SetStatus(ctx, name, "ok")
+				s.resolveAlert(ctx, rateLimitAlertKey(name), "网盘账号限流已恢复",
+					fmt.Sprintf("账号 %s 冷却已到期，自动恢复为 ok", name))
 			}
 		}
 	}
@@ -394,6 +407,10 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 			t.FailureReason = ""
 		}
 		s.clearCooldown(ctx, accountsFor(t.Kind))
+		for _, name := range accountsFor(t.Kind) {
+			s.resolveAlert(ctx, rateLimitAlertKey(name), "网盘账号限流已恢复",
+				fmt.Sprintf("账号 %s 任务执行成功，限流已解除", name))
+		}
 	} else {
 		f := ClassifyError(0, "", runErr)
 		account := f.Account
@@ -440,6 +457,7 @@ func (s *Service) processOne(ctx context.Context, t store.TransferTask) error {
 	defer pcancel()
 	err := s.st.UpdateTransferTask(pctx, t)
 	log.Printf("transfer: 任务 %d 结束 state=%s elapsed=%s err=%v", t.ID, t.State, time.Duration(t.ElapsedMS)*time.Millisecond, runErr)
+	s.trackCrossPanAlert(pctx, t)
 	if err == nil && (t.State == store.TransferDone || t.State == store.TransferSkipped) {
 		s.notifyCompleted(pctx, t)
 	}
@@ -480,6 +498,65 @@ func (s *Service) markRateLimited(ctx context.Context, account string, f *Failur
 	s.markCredential(ctx, account, "rate_limited")
 	log.Printf("transfer: 账号 %s 触发风控（%s），冷却 %s（第 %d 档，至 %s）",
 		account, f.Error(), CooldownFor(next), next, until.Format(time.RFC3339))
+	s.raiseAlert(ctx, rateLimitAlertKey(account), "网盘账号触发风控限流",
+		fmt.Sprintf("账号 %s 触发风控（%s），冷却 %s（第 %d 档，至 %s）",
+			account, f.Error(), CooldownFor(next), next, until.Format(time.RFC3339)))
+}
+
+// rateLimitAlertKey 返回账号限流告警去重键（115 固定键，其它账号按名区分）。
+func rateLimitAlertKey(account string) string {
+	if account == "p115" {
+		return health.AlertKeyRateLimit115
+	}
+	return "netdisk:" + account + "_rate_limited"
+}
+
+// raiseAlert 上报 warning 告警（BR-7.5 静默故障；Alerter 为 nil 时静默跳过）。
+func (s *Service) raiseAlert(ctx context.Context, key, title, detail string) {
+	if s.cfg.Alerter == nil {
+		return
+	}
+	if _, err := s.cfg.Alerter.Raise(ctx, health.Alert{
+		Level: health.LevelWarning, Key: key, Title: title, Detail: detail,
+	}); err != nil {
+		log.Printf("transfer: 落告警失败（%s）: %v", key, err)
+	}
+}
+
+// resolveAlert 解除告警（BR-7.5 恢复）。
+func (s *Service) resolveAlert(ctx context.Context, key, title, detail string) {
+	if s.cfg.Alerter == nil {
+		return
+	}
+	if _, err := s.cfg.Alerter.Resolve(ctx, key, title, detail); err != nil {
+		log.Printf("transfer: 解除告警失败（%s）: %v", key, err)
+	}
+}
+
+// trackCrossPanAlert 统计跨盘复制连续失败并在达到阈值时告警；成功则清零并解除告警。
+func (s *Service) trackCrossPanAlert(ctx context.Context, t store.TransferTask) {
+	if t.Kind != "crosspan" {
+		return
+	}
+	s.alertMu.Lock()
+	defer s.alertMu.Unlock()
+	switch t.State {
+	case store.TransferFailed:
+		s.crosspanFails++
+		threshold := s.cfg.CrossPanFailThreshold
+		if threshold <= 0 {
+			threshold = 3
+		}
+		if s.crosspanFails >= threshold {
+			s.raiseAlert(ctx, health.AlertKeyCrossPanFailed, "跨盘复制连续失败",
+				fmt.Sprintf("跨盘复制连续失败 %d 次（阈值 %d），最近任务 #%d：%s",
+					s.crosspanFails, threshold, t.ID, t.RawError))
+		}
+	case store.TransferDone, store.TransferSkipped:
+		s.crosspanFails = 0
+		s.resolveAlert(ctx, health.AlertKeyCrossPanFailed, "跨盘复制已恢复",
+			fmt.Sprintf("跨盘复制任务 #%d 成功，连续失败计数已清零", t.ID))
+	}
 }
 
 // clearCooldown 在任务成功（冷却已到期后正常完成）时清零升级档位，避免长期惩罚。

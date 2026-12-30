@@ -129,6 +129,7 @@ organize:
   inbox_dir: "待整理"          # 115「待整理目录」（相对媒体库根或独立名）
   scan_interval_sec: 600      # 兜底扫描待整理目录的间隔（秒，默认 10 分钟）
   max_subdir_depth: 3         # 待整理目录递归扫描的最大子目录层级；0=仅顶层文件；默认 3（显式写 -1 也归一为仅顶层）
+  stuck_threshold_sec: 3600   # BR-7.5 静默故障：条目在待整理目录停留超过该秒数触发 warning 告警（默认 3600=1h）
   weights:                    # 候选项打分权重（留空用默认；外部 c.Score 封顶 0.3）
     exact: 1.0                # 标题完全匹配
     contains: 0.45            # 标题包含（低于 threshold 0.5，防单边包含误配）
@@ -184,3 +185,4 @@ transfer:                     # BR-2 转存 / 跨盘复制（115 风控保守值
   poll_interval_sec: 30       # 常驻 worker 轮询间隔（秒）
   night_window: ""            # 夜间执行窗口（HH:MM-HH:MM，支持跨午夜如 "23:00-06:00"；空 = 不限制）
   night_window_tz: "Asia/Shanghai"  # 窗口判定时区（IANA 名；空 = 服务器本地时区。服务器是 UTC 时必须指定，否则按 UTC 判定）
+  crosspan_fail_threshold: 3  # BR-7.5 静默故障：跨盘复制连续失败达到该次数触发 warning 告警（默认 3）

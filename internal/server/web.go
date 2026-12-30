@@ -780,6 +780,8 @@ func (s *Server) prepareWeb() {
 		}
 		quark := transfer.NewQuarkAdapter(s.cred, s.cfg.Transfer.QuarkTempDir)
 		tcfg := transfer.FromConfig(s.cfg.Transfer, s.cfg.Netdisk)
+		// BR-7.5 静默故障：注入共享告警管理器（惰性取 s.alerts，prepareNotifiers 尚未执行也安全）。
+		tcfg.Alerter = s.alertSink()
 		// BR-1 云下载目录：app_setting（/netdisk 页面选择的 netdisk.p115.dir.download）优先，config 兜底。
 		if ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second); cancel != nil {
 			tcfg.P115OrganizeCID = s.p115DownloadCID(ctx)

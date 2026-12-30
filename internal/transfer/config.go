@@ -43,6 +43,9 @@ func FromConfig(c config.Transfer, nd config.Netdisk) Config {
 	if c.PollIntervalSec > 0 {
 		cfg.PollInterval = time.Duration(c.PollIntervalSec) * time.Second
 	}
+	if c.CrossPanFailThreshold > 0 {
+		cfg.CrossPanFailThreshold = c.CrossPanFailThreshold
+	}
 	// 夜间窗口解析失败**不静默**：写错时区名等会退化成「不限制」= 7×24 全天转存，
 	// 限速保护凭空消失（BR-R1 风控优先）。这里明确记日志（配置加载期的 Validate 也会拦）。
 	if strings.TrimSpace(c.NightWindow) != "" {

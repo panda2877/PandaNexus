@@ -147,6 +147,23 @@ type Alert struct {
 	Detail string
 }
 
+// Alerter 是告警上报/恢复的最小接口（*Manager 实现）。
+// 服务层通过它注入告警能力，避免直接依赖 *Manager 或 server；nil 时调用方自行忽略。
+type Alerter interface {
+	Raise(ctx context.Context, a Alert) (bool, error)
+	Resolve(ctx context.Context, dedupeKey, title, detail string) (bool, error)
+}
+
+// 静默故障（BR-7.5）告警去重键。
+const (
+	// AlertKeyRateLimit115：115（或其它网盘账号）触发风控限流。
+	AlertKeyRateLimit115 = "netdisk:115_rate_limited"
+	// AlertKeyCrossPanFailed：跨盘复制连续失败超阈值。
+	AlertKeyCrossPanFailed = "transfer:crosspan_failed"
+	// AlertKeyOrganizeStuck：资源卡在待整理目录超过阈值。
+	AlertKeyOrganizeStuck = "organize:inbox_stuck"
+)
+
 // Raise 上报一条告警：按 dedupe key 去重（BR-7.8），去重期间不重复推送。
 // 返回是否实际触发了推送。
 func (m *Manager) Raise(ctx context.Context, a Alert) (bool, error) {

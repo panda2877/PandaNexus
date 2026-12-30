@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"pandanexus/internal/health"
 	"pandanexus/internal/store"
 	"pandanexus/internal/strm"
 )
@@ -144,6 +145,10 @@ type Config struct {
 	// OnOrganized 是整理完成事件回调（BR-4 §4 触发：整理完成 → 自动刮削）。
 	// 回调内失败不影响整理结果。
 	OnOrganized func(ctx context.Context, res Result)
+	// StuckThreshold 是「资源卡在待整理」告警阈值（条目在待整理目录停留超过该时长触发 warning），默认 1 小时。
+	StuckThreshold time.Duration
+	// Alerter 是静默故障告警注入点（BR-7.5）；nil 安全（不告警）。
+	Alerter health.Alerter
 }
 
 // Service 是整理服务。
@@ -162,6 +167,9 @@ type Service struct {
 	mu          sync.RWMutex
 	rules       RuleSet
 	rulesLoaded bool
+
+	stuckMu        sync.Mutex
+	inboxFirstSeen map[string]time.Time // 待整理条目首次被扫描看到的时间（BR-7.5 滞留判定）
 }
 
 // NewService 构造整理服务；Threshold<=0 用默认 0.5，Rules 为空时首用播种 DefaultRules()。
@@ -181,10 +189,13 @@ func NewService(st *store.Store, searcher Searcher, mover Mover, cfg Config) *Se
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.StuckThreshold <= 0 {
+		cfg.StuckThreshold = time.Hour
+	}
 	if mover == nil {
 		mover = LocalMover{}
 	}
-	return &Service{st: st, searcher: searcher, mover: mover, cfg: cfg, moverAbsPathPrefix: strings.TrimRight(cfg.MoverAbsPathPrefix, "/"), trigger: make(chan struct{}, 1)}
+	return &Service{st: st, searcher: searcher, mover: mover, cfg: cfg, moverAbsPathPrefix: strings.TrimRight(cfg.MoverAbsPathPrefix, "/"), trigger: make(chan struct{}, 1), inboxFirstSeen: map[string]time.Time{}}
 }
 
 // TriggerScan 非阻塞触发一次整理扫描（BR-2 转存完成事件主触发；队列满则丢弃，兜底仍靠 ScanLoop）。

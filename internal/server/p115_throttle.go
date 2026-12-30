@@ -6,8 +6,10 @@ package server
 import (
 	"context"
 	"log"
+	"strconv"
 	"time"
 
+	"pandanexus/internal/health"
 	"pandanexus/internal/organize"
 	"pandanexus/internal/transfer"
 )
@@ -37,6 +39,9 @@ func (s *Server) p115OnRateLimit(ctx context.Context, rlErr error) {
 		_ = s.cred.SetStatus(ctx, "p115", "rate_limited")
 	}
 	log.Printf("p115: 触发风控（%v），升级冷却第 %d 档至 %s", rlErr, next, until.Format(time.RFC3339))
+	// BR-7.5 静默故障：115 限流信号告警（warning；不依赖通知通道启用，仍落 alert_state）。
+	s.raiseSilentAlert(ctx, health.AlertKeyRateLimit115, "115 触发风控限流",
+		"命中 115 风控特征（"+rlErr.Error()+"），冷却第 "+strconv.Itoa(next)+" 档至 "+until.Format(time.RFC3339))
 }
 
 // p115Pacer 返回共享的 115 请求节流器（懒构造；organize mover 与目录浏览 API 共用同一实例）。

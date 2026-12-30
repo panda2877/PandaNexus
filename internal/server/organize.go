@@ -79,6 +79,8 @@ func (s *Server) prepareOrganize() {
 		// 与 115 mover 选用同口径：115 凭据可用即视为 115 场景（与下方 SetLister 判定一致）。
 		MoverAbsPathPrefix: p115MoverAbsPrefix(s.cred, s.cfg.Media.Root),
 		OnOrganized:        s.onOrganized,
+		StuckThreshold:     time.Duration(oc.StuckThresholdSec) * time.Second,
+		Alerter:            s.alertSink(),
 	}
 	if len(oc.SeriesBindings) > 0 {
 		cfg.SeriesBindings = make([]organize.SeriesBinding, 0, len(oc.SeriesBindings))

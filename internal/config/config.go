@@ -331,6 +331,8 @@ type Organize struct {
 	// SeriesBindings 是父栏目绑定：inbox 子目录/季目录 → TMDB 剧集（BR-3 分类规则 §2.4）。
 	// 例：{path: "S02", tmdb_id: 74747, title: "坑王驾到"} 使 待整理/S02/** 直接绑定该剧集。
 	SeriesBindings []OrganizeSeriesBinding `yaml:"series_bindings" json:"series_bindings"`
+	// StuckThresholdSec 是「资源卡在待整理」告警阈值（秒）：条目在待整理目录停留超过该时长触发 warning，默认 3600。
+	StuckThresholdSec int `yaml:"stuck_threshold_sec" json:"stuck_threshold_sec"`
 }
 
 // OrganizeSeriesBinding 是父栏目绑定配置（路径相对 organize.inbox_dir）。
@@ -382,6 +384,8 @@ type Transfer struct {
 	// NightWindowTZ 是夜间窗口的判定时区（IANA 名如 "Asia/Shanghai"；空 = 服务器本地时区）。
 	// 服务器多为 UTC，写 "02:00-08:00" 时应同时指定该时区，否则按 UTC 判定。
 	NightWindowTZ string `yaml:"night_window_tz" json:"night_window_tz"`
+	// CrossPanFailThreshold 是「跨盘复制失败」告警阈值：连续失败达到该次数触发 warning，默认 3。
+	CrossPanFailThreshold int `yaml:"crosspan_fail_threshold" json:"crosspan_fail_threshold"`
 }
 
 // Default 返回缺省配置。
@@ -396,7 +400,8 @@ func Default() Config {
 		Playback: Playback{InvalidAlertRatio: 0.01, TrustedProxies: DefaultTrustedProxies()},
 		Organize: Organize{
 			Enabled: true, Threshold: 0.5, InboxDir: "待整理", ScanIntervalSec: 600, MaxSubdirDepth: 3,
-			Weights: OrganizeWeights{Exact: 1.0, Contains: 0.45, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.6},
+			StuckThresholdSec: 3600,
+			Weights:           OrganizeWeights{Exact: 1.0, Contains: 0.45, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.6},
 		},
 		Patrol: Patrol{
 			Enabled: true, IntervalSec: 600, Sample: 2,
@@ -405,6 +410,7 @@ func Default() Config {
 		Transfer: Transfer{
 			BackoffSec: []int{60, 120, 240, 480}, MaxAttempts: 4, MinWriteGapMS: 3000, MinReadGapMS: 1000,
 			ReadConcurrency: 1, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
+			CrossPanFailThreshold: 3,
 		},
 		Search: Search{TimeoutSec: 20, HistoryDays: 90, Sources: DefaultSearchSources()},
 		// Proxy 的 URL/Routes 在下面统一设置（出网代理 + 域名分流 + mihomo 控制口）
