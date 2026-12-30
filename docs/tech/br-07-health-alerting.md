@@ -177,7 +177,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 
 - [ ] 短期先接飞书还是微信服务号（实现时按配置选）→ **已定：先用同服务器的 AstrBot 通道**（见 §1「已落地」）；飞书/服务号作为后续并列通道。**2026-12-30 用户决定：先搁置、回头再说**——`notifier.astrbot.enabled` 保持 false、通道不发消息，代码与配置原样保留待续
 - [ ] 巡检周期与请求预算数值（实测后定，T-5.2）→ **已落默认值（2026-12-31）**：60s / 5min / 10min，退避 30s 起、封顶 600s，单次探测超时 8s；仍待线上实测微调（对应待办 I-3 / V-5）
-- [ ] agent 转发的具体形态（远期，仅接口留位）
+- [ ] agent 转发的具体形态（远期，仅接口留位）→ **已出接口留位设计（2026-12-30）：[br-07-agent-relay.md](br-07-agent-relay.md)**——复用现有 `Notifier` 接口（`Name()` / `Send(ctx, Message)`），预留 `Message.Event/FirstSeenAt/OccurredAt/Retryable` 与 `notifier.agent.*`（`enabled`/`endpoint`/`api_key`/`timeout_sec`/`min_level`/`route_hint`，默认关闭 + 缺配置跳过不报错），投递契约 `POST {endpoint}` + `Idempotency-Key: <dedupe_key>:<event>:<first_seen_at|resolved_at>` + `version:1` JSON，重试剖 3 次、失败落 `notify_log`。**未判的 10 条（选哪家 agent / 授权与凭据 / 多通道扇出与主兜底 / `min_level` 默认 / 回写与值班升级 / 携带上下文与模板 / 是否用 `notifier` 表 / agent 自身故障暴露 / 协议演进与 4xx 策略 / 双向能力）已列在该文档「未决问题」，待用户拍板；本期不做实现**
 
 ## 风险
 
