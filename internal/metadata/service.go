@@ -74,6 +74,8 @@ type Overview struct {
 	Source       string  `json:"source"`
 	// StateCounts 是媒体条目按状态的分布（展示用）。
 	StateCounts map[string]int `json:"state_counts,omitempty"`
+	// MissingByKind 是缺失元数据按类型的分布（BR-4.4：区分「源断供」与「网络故障」）。
+	MissingByKind map[string]int `json:"missing_by_kind,omitempty"`
 }
 
 // Service 是刮削服务（BR-4）：串行队列 + 挂起/恢复 + 缺失标记 + 字段级锁定。
@@ -316,15 +318,16 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 			res.Alerted = s.alertedOnce()
 			return finish(StateSuspendedNetwork, "出网不可达: "+err.Error(), LangZhCN)
 		}
-		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "fetch_error: "+err.Error())
+		// 取数失败（网络/上游异常）→ fetch_error：这类缺失不等于源断供（BR-4.4）
+		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "fetch_error: "+err.Error(), store.MissingKindFetchError)
 		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, LangZhCN, false, elapsed)
 		s.advanceScraped(ctx, req.MediaItemID)
 		return finish(StateFailed, err.Error(), LangZhCN)
 	}
 
-	// 未命中：不出文件，记 metadata_missing，仍算「已刮削」（BR-4 §9）
+	// 未命中：不出文件，记 metadata_missing（kind=not_found，源真断供），仍算「已刮削」（BR-4 §9）
 	if strings.TrimSpace(card.Title) == "" {
-		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "tmdb_not_found")
+		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "tmdb_not_found", store.MissingKindNotFound)
 		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, lang, false, s.cfg.Now().Sub(start).Milliseconds())
 		s.advanceScraped(ctx, req.MediaItemID)
 		return finish(StateMissing, "tmdb 未命中", lang)
@@ -361,7 +364,8 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 
 	wres, werr := Write(s.cfg.Root, req.DirRel, req.EpisodeDir, card, locked)
 	if werr != nil {
-		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "write_error: "+werr.Error())
+		// 落盘失败 → write_error：元数据拿到了但没写下去，与源断供是两回事（BR-4.4）
+		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "write_error: "+werr.Error(), store.MissingKindWriteError)
 		_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, lang, false, s.cfg.Now().Sub(start).Milliseconds())
 		s.advanceScraped(ctx, req.MediaItemID)
 		return finish(StateFailed, werr.Error(), lang)
@@ -501,6 +505,10 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 	}
 	if n, err := s.st.CountMetadataMissing(ctx); err == nil {
 		ov.MissingCount = n
+	}
+	// 缺失按类型分布（BR-4.4）：页面据此区分「源断供」与「网络故障导致的缺失」。
+	if counts, err := s.st.MissingKindCounts(ctx); err == nil {
+		ov.MissingByKind = counts
 	}
 	if n, err := s.st.CountLockedFields(ctx); err == nil {
 		ov.LockedFields = n

@@ -9,12 +9,14 @@ import (
 // ===== BR-4 刮削：查询与统计（配合 p3.go 的写入方法） =====
 
 // MetadataMissingRecord 是一条缺失元数据记录（附条目标题，便于界面展示）。
+// MissingKind 是缺失类型（BR-4.4：区分源断供与网络故障），Kind 是条目的媒体类型（movie/series）。
 type MetadataMissingRecord struct {
 	ID          int64
 	MediaItemID int64
 	Title       string
 	Kind        string
 	Year        int
+	MissingKind string
 	Reason      string
 	CreatedAt   string
 }
@@ -56,14 +58,27 @@ FROM metadata_task WHERE media_item_id = ? ORDER BY id DESC LIMIT 1`, mediaItemI
 
 // ListMetadataMissing 返回缺失元数据记录（附条目标题）。
 func (s *Store) ListMetadataMissing(ctx context.Context, limit int) ([]MetadataMissingRecord, error) {
+	return s.ListMetadataMissingByKind(ctx, "", limit)
+}
+
+// ListMetadataMissingByKind 按缺失类型过滤记录（kind 为空返回全部）。
+// 过滤的是 metadata_missing.kind（缺失类型），不是条目的媒体类型。
+func (s *Store) ListMetadataMissingByKind(ctx context.Context, kind string, limit int) ([]MetadataMissingRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	q := `
 SELECT m.id, m.media_item_id, COALESCE(i.title, ''), COALESCE(i.kind, ''), COALESCE(i.year, 0),
-       m.reason, m.created_at
-FROM metadata_missing m LEFT JOIN media_item i ON i.id = m.media_item_id
-ORDER BY m.id DESC LIMIT ?`, limit)
+       m.kind, m.reason, m.created_at
+FROM metadata_missing m LEFT JOIN media_item i ON i.id = m.media_item_id`
+	var args []any
+	if k := strings.TrimSpace(kind); k != "" {
+		q += " WHERE m.kind = ?"
+		args = append(args, k)
+	}
+	q += " ORDER BY m.id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -71,10 +86,49 @@ ORDER BY m.id DESC LIMIT ?`, limit)
 	var out []MetadataMissingRecord
 	for rows.Next() {
 		var m MetadataMissingRecord
-		if err := rows.Scan(&m.ID, &m.MediaItemID, &m.Title, &m.Kind, &m.Year, &m.Reason, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.MediaItemID, &m.Title, &m.Kind, &m.Year, &m.MissingKind, &m.Reason, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// CountMetadataMissingByKind 统计指定缺失类型的记录数（kind 为空统计全部）。
+func (s *Store) CountMetadataMissingByKind(ctx context.Context, kind string) (int, error) {
+	var n int
+	var err error
+	if k := strings.TrimSpace(kind); k != "" {
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM metadata_missing WHERE kind = ?`, k).Scan(&n)
+	} else {
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM metadata_missing`).Scan(&n)
+	}
+	return n, err
+}
+
+// MissingKindCounts 返回各缺失类型的记录数（键固定四类，未出现的类型为 0）。
+// 旧库遗留的空 kind（以及任何非法值）统一计入 unknown，保证分布口径稳定。
+func (s *Store) MissingKindCounts(ctx context.Context) (map[string]int, error) {
+	out := map[string]int{}
+	for _, k := range MissingKinds() {
+		out[k] = 0
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT CASE WHEN kind IN ('not_found', 'fetch_error', 'write_error') THEN kind ELSE 'unknown' END AS k,
+       COUNT(*)
+FROM metadata_missing
+GROUP BY CASE WHEN kind IN ('not_found', 'fetch_error', 'write_error') THEN kind ELSE 'unknown' END`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var n int
+		if err := rows.Scan(&k, &n); err != nil {
+			return out, err
+		}
+		out[k] += n
 	}
 	return out, rows.Err()
 }

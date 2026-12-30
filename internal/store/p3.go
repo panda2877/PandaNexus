@@ -187,11 +187,49 @@ func (s *Store) DeleteLockedField(ctx context.Context, mediaItemID int64, field 
 	return err
 }
 
+// ===== BR-4.4 缺失元数据的类型（区分「网络故障导致的缺失」与「TMDB 真断供」）=====
+
+// 缺失类型取值域：
+//   - not_found：TMDB 未命中（源真断供，可作为断供证据）
+//   - fetch_error：取数/网络失败（我们出网或上游异常，不等于源断供）
+//   - write_error：落盘失败（元数据拿到了但没写下去）
+//   - unknown：兜底（旧库历史记录或无法归类的情形）
+const (
+	MissingKindNotFound   = "not_found"
+	MissingKindFetchError = "fetch_error"
+	MissingKindWriteError = "write_error"
+	MissingKindUnknown    = "unknown"
+)
+
+// MissingKinds 返回全部缺失类型（页面下拉与统计口径的固定顺序）。
+func MissingKinds() []string {
+	return []string{MissingKindNotFound, MissingKindFetchError, MissingKindWriteError, MissingKindUnknown}
+}
+
+// ValidMissingKind 判断 kind 是否属于合法取值域（空值不合法，需显式给 unknown）。
+func ValidMissingKind(kind string) bool {
+	switch kind {
+	case MissingKindNotFound, MissingKindFetchError, MissingKindWriteError, MissingKindUnknown:
+		return true
+	}
+	return false
+}
+
+// NormalizeMissingKind 把任意输入归一到合法取值域（空值/非法值 → unknown）。
+func NormalizeMissingKind(kind string) string {
+	if ValidMissingKind(kind) {
+		return kind
+	}
+	return MissingKindUnknown
+}
+
 // InsertMetadataMissing 记录缺失元数据（幂等：同条目同原因不重复插入）。
-func (s *Store) InsertMetadataMissing(ctx context.Context, mediaItemID int64, reason string) error {
+// kind 标明缺失类型（BR-4.4）：not_found / fetch_error / write_error / unknown；
+// 空值或非法值统一归为 unknown，避免出现无法归类的脏类型。
+func (s *Store) InsertMetadataMissing(ctx context.Context, mediaItemID int64, reason, kind string) error {
 	_, err := s.db.ExecContext(ctx, `
-INSERT OR IGNORE INTO metadata_missing (media_item_id, reason, created_at) VALUES (?, ?, ?)`,
-		mediaItemID, reason, nowRFC3339())
+INSERT OR IGNORE INTO metadata_missing (media_item_id, kind, reason, created_at) VALUES (?, ?, ?, ?)`,
+		mediaItemID, NormalizeMissingKind(kind), reason, nowRFC3339())
 	return err
 }
 

@@ -141,6 +141,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_locked_field_item ON metadata_locked_field
 CREATE TABLE IF NOT EXISTS metadata_missing (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     media_item_id INTEGER NOT NULL,
+    kind          TEXT    NOT NULL DEFAULT '',   -- 缺失类型：not_found(TMDB 未命中) | fetch_error(取数失败) | write_error(落盘失败) | unknown(兜底)
     reason        TEXT    NOT NULL DEFAULT '',
     created_at    TEXT    NOT NULL
 );

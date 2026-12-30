@@ -77,9 +77,18 @@ func init() {
 
 <div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">缺失元数据（BR-4.4）</h3>
+  <form class="inline" method="get" action="/metadata">
+    <span class="sub">类型</span>
+    <select name="kind">
+      <option value=""{{if eq .MissingKind ""}} selected{{end}}>全部（{{.MissingTotal}}）</option>
+      {{range .MissingKindOptions}}<option value="{{.Value}}"{{if eq $.MissingKind .Value}} selected{{end}}>{{.Label}}（{{.Count}}）</option>{{end}}
+    </select>
+    <button>筛选</button>
+    <span class="sub">「未命中」= TMDB 真断供；「取数失败」= 取数/网络异常，不等于源断供。</span>
+  </form>
   {{if .Missing}}
-  <table><tr><th>条目</th><th>类型</th><th>原因</th><th>时间</th></tr>
-  {{range .Missing}}<tr><td>{{.Title}} <span class="sub">#{{.MediaItemID}}</span></td><td>{{.Kind}}</td><td><span class="warn">{{.Reason}}</span></td><td class="sub">{{.CreatedAt}}</td></tr>{{end}}
+  <table><tr><th>条目</th><th>条目类型</th><th>类型</th><th>原因</th><th>时间</th></tr>
+  {{range .Missing}}<tr><td>{{.Title}} <span class="sub">#{{.MediaItemID}}</span></td><td>{{.Kind}}</td><td><span class="{{if eq .MissingKind "not_found"}}bad{{else}}warn{{end}}">{{.KindLabel}}</span></td><td><span class="warn">{{.Reason}}</span></td><td class="sub">{{.CreatedAt}}</td></tr>{{end}}
   </table>
   {{else}}<p class="sub">没有缺失记录。</p>{{end}}
 </div>
@@ -110,6 +119,19 @@ type metadataItemView struct {
 	Locks       map[string]string
 }
 
+// metadataMissingKindOption 是缺失类型的下拉项（值 + 中文标签 + 当前数量）。
+type metadataMissingKindOption struct {
+	Value string
+	Label string
+	Count int
+}
+
+// metadataMissingView 是缺失记录的行视图（补上中文类型标签，便于页面直接展示）。
+type metadataMissingView struct {
+	store.MetadataMissingRecord
+	KindLabel string
+}
+
 // metadataView 是 /metadata 页面的视图数据。
 type metadataView struct {
 	Msg        string
@@ -117,9 +139,31 @@ type metadataView struct {
 	Enabled    bool
 	Ov         metadata.Overview
 	Items      []metadataItemView
-	Missing    []store.MetadataMissingRecord
+	Missing    []metadataMissingView
 	Tasks      []store.MetadataTask
 	FieldNames []string
+	// MissingKind 是当前按类型过滤的取值（空 = 全部）。
+	MissingKind string
+	// MissingKindOptions 是类型下拉的候选项（附各类型数量）。
+	MissingKindOptions []metadataMissingKindOption
+	// MissingTotal 是缺失记录总数（下拉「全部」项展示）。
+	MissingTotal int
+}
+
+// missingKindLabels 是缺失类型的中文标签（页面展示用）。
+var missingKindLabels = map[string]string{
+	store.MissingKindNotFound:   "未命中",
+	store.MissingKindFetchError: "取数失败",
+	store.MissingKindWriteError: "落盘失败",
+	store.MissingKindUnknown:    "未知",
+}
+
+// missingKindLabel 返回缺失类型的中文标签（未知/空类型统一显示「未知」）。
+func missingKindLabel(kind string) string {
+	if label, ok := missingKindLabels[kind]; ok {
+		return label
+	}
+	return missingKindLabels[store.MissingKindUnknown]
 }
 
 // metadataViewFor 构造页面视图。
@@ -132,9 +176,18 @@ func (s *Server) metadataViewFor(r *http.Request) metadataView {
 		Enabled:    s.Metadata() != nil,
 		FieldNames: metadata.FieldNames(),
 		Items:      []metadataItemView{},
-		Missing:    []store.MetadataMissingRecord{},
+		Missing:    []metadataMissingView{},
 		Tasks:      []store.MetadataTask{},
 	}
+	// 缺失类型过滤（?kind=）：非法值退回「全部」，并给出提示。
+	kind := strings.TrimSpace(q.Get("kind"))
+	if kind != "" && !store.ValidMissingKind(kind) {
+		if v.Err == "" {
+			v.Err = "缺失类型参数非法：" + kind
+		}
+		kind = ""
+	}
+	v.MissingKind = kind
 	if s.Metadata() != nil {
 		ov, err := s.Metadata().Overview(ctx)
 		if err != nil && v.Err == "" {
@@ -152,8 +205,24 @@ func (s *Server) metadataViewFor(r *http.Request) metadataView {
 		} else if v.Err == "" {
 			v.Err = "条目加载失败: " + err.Error()
 		}
-		if rows, err := s.st.ListMetadataMissing(ctx, 30); err == nil {
-			v.Missing = rows
+		// 缺失记录：按类型过滤 + 补中文标签 + 统计各类型数量。
+		if counts, err := s.st.MissingKindCounts(ctx); err == nil {
+			for _, k := range store.MissingKinds() {
+				v.MissingKindOptions = append(v.MissingKindOptions, metadataMissingKindOption{
+					Value: k, Label: missingKindLabel(k), Count: counts[k],
+				})
+			}
+		}
+		if n, err := s.st.CountMetadataMissing(ctx); err == nil {
+			v.MissingTotal = n
+		}
+		if rows, err := s.st.ListMetadataMissingByKind(ctx, kind, 30); err == nil {
+			for _, m := range rows {
+				v.Missing = append(v.Missing, metadataMissingView{
+					MetadataMissingRecord: m,
+					KindLabel:              missingKindLabel(m.MissingKind),
+				})
+			}
 		}
 		if tasks, err := s.st.ListMetadataTasks(ctx, 30); err == nil {
 			v.Tasks = tasks

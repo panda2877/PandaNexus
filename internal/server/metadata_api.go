@@ -52,6 +52,9 @@ func (s *Server) handleAPIMetadataOverview(w http.ResponseWriter, r *http.Reques
 		if n, err := s.st.CountMetadataMissing(r.Context()); err == nil {
 			ov.MissingCount = n
 		}
+		if counts, err := s.st.MissingKindCounts(r.Context()); err == nil {
+			ov.MissingByKind = counts
+		}
 	}
 	writeJSON(w, http.StatusOK, ov)
 }
@@ -80,14 +83,22 @@ func (s *Server) handleAPIMetadataTasks(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"items": tasks})
 }
 
-// GET /api/v1/metadata/missing?limit=50
+// GET /api/v1/metadata/missing?limit=50&kind=not_found
+// kind 不传返回全部；传则只返回该缺失类型（BR-4.4：区分源断供与网络故障）。
 func (s *Server) handleAPIMetadataMissing(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.ListMetadataMissing(r.Context(), parseQueryLimit(r, 50))
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	if kind != "" && !store.ValidMissingKind(kind) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "kind 取值非法（可选：" + strings.Join(store.MissingKinds(), ", ") + "）",
+		})
+		return
+	}
+	rows, err := s.st.ListMetadataMissingByKind(r.Context(), kind, parseQueryLimit(r, 50))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": rows})
+	writeJSON(w, http.StatusOK, map[string]any{"items": rows, "kind": kind})
 }
 
 // GET /api/v1/metadata/locks?media_item_id=1
