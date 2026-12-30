@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定 + 已落地（原始层 gzip 分档写盘与按日回看、健康摘要导出、配置快照脱敏 + SHA + 差异对比） |
+| 状态 | 🟩 已定 + 已落地并部署验证（xibei16g，2026-12-31，主干 `d59d265`；原始层 gzip 分档与按日/按服务回看、健康摘要导出增强、配置快照真实采集脱敏 + SHA + 差异对比、留存配置化 + 每日清理） |
 | 业务需求 | [BR-11 报告、留存与配置快照](../requirements/v2.md#br-11-报告留存与配置快照) |
 | 相关议题 | T-5.4 原始与派生分离、T-5.5 日志与可观测、T-4.1 业务数据存储 |
 | 前置验证 | 无 |
@@ -62,10 +62,18 @@
 | 配置快照范围 | 全量含凭据 / 脱敏 | **含配置与规则，凭据一律不进快照；代理订阅只存脱敏摘要** | 用户同意；BR-R5 |
 | 导出格式 | 私有格式 / JSON+Markdown | **JSON + Markdown** | BR-R6 不绑定实现 |
 
+## 实现落地（2026-12-31，主干 `d59d265`）
+
+- **报告写入（BR-11.1）**：`internal/report`（`AppendRound` 原始层 `raw/<day>.jsonl.gz` + 派生层 `derived/<day>.json` + `report`/`report_artifact` 表）；调用方 = `internal/patrol`（BR-5 巡检）与 `internal/health.ProbeLoop`（BR-7 周期巡检，经 `RoundReporter` 接口注入 `*report.Service`，不反向依赖 server；每轮探测凑齐后落一份轮次，轮次 ID `health-<时间>-<序号>`）。
+- **回看与导出（BR-11.2 / 11.3）**：`report.ReadDay(day, service)`（日期校验，缺档 `os.ErrNotExist`）、`report.Export(from, to, format, service)`（json/md，补 rounds / no_signal / 耗时统计，未按服务过滤时附当天 `probe_record` 计数）。入口：`GET /api/v1/reports/day`、`GET /api/v1/reports/export`（withAuth，匿名 401）、`/reports` 页回看表单 + 导出入口、`GET /reports/export`、CLI `pandanexus report --action day|list|export`。
+- **配置快照（BR-11.4）**：`internal/report.CollectSnapshot` 真实采集中枢配置、Emby 不变量开关（guard 配置 + 最近 `invariant_check` 观测）、暴露面（`exposure_item`）、分类规则（`organize_rule`）、代理订阅脱敏摘要（`internal/proxy.Summary()`，只存计数）；凭据先在 `Config.Redacted()` 屏蔽再统一 `report.Redact`，`SaveSnapshot` 落库前再做一次兜底。入口：`GET/POST /api/v1/snapshots`、`GET /api/v1/snapshots/{id}`、`GET /api/v1/snapshots/diff?a=&b=`、`/snapshots` 页（列表/创建/对比）、CLI `pandanexus snapshot --action save|list|show|diff|export`。
+- **留存与上限**：`report.*` 配置段（`raw_retention_days`=7 / `summary_retention_days`=90 / `max_total_bytes`=200MB，`<=0` 关闭该项，两层都开时 raw 不得大于摘要）；`serve` 启动清一次 + 每 24h 定时清理；`EnforceRetention` 删过期文件并同步删 `report` / `report_artifact` 行，超总量按最旧一天优先删档（同日 raw 先于 derived，删 derived 时删当天 report 主记录），当前策略 upsert 到 `retention_policy`（`name="report"`）。仅 `kind` 口径为 `raw` / `derived`（schema 注释里的 `summary` 为历史写法，以代码为准）。
+- **断言**：`verify` BR-11 共 28 条（上报、回看、导出、快照采集脱敏、API 401/登录可用、diff、留存清理与上限），全量 PASS=210 FAIL=0。
+
 ## 未决问题
 
 - [ ] 盒子磁盘实际容量（与 BR-9 同一项，装机前实测）
-- [ ] 200MB 上限是否合适（实测后调）
+- [ ] 200MB 上限是否合适（实测后调；已可配 `report.max_total_bytes`，I-5）
 
 ## 风险
 

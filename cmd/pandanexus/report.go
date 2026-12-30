@@ -52,7 +52,8 @@ func runReport(args []string) error {
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
-	rep := report.NewService(st, report.Config{Dir: cfg.Data.Dir})
+	rawRet, sumRet, maxBytes := cfg.Report.RetentionDurations()
+	rep := report.NewService(st, report.Config{Dir: cfg.Data.Dir, RawRetention: rawRet, SumRetention: sumRet, MaxBytes: maxBytes})
 
 	switch strings.ToLower(strings.TrimSpace(*action)) {
 	case "day":

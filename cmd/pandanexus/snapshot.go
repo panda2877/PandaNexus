@@ -51,7 +51,8 @@ func runSnapshot(args []string) error {
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
-	svc := report.NewService(st, report.Config{Dir: cfg.Data.Dir})
+	rawRet, sumRet, maxBytes := cfg.Report.RetentionDurations()
+	svc := report.NewService(st, report.Config{Dir: cfg.Data.Dir, RawRetention: rawRet, SumRetention: sumRet, MaxBytes: maxBytes})
 
 	switch *action {
 	case "save":
