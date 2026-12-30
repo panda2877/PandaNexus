@@ -160,7 +160,7 @@
 | dyyjv（dyyjv.com，电影云集） | 200（约 6.7s，偶发慢；WP 两段式） | 已接 `panhub` 适配器，**默认启用**（`max_details=2` 控尾延迟） |
 | pansearch（pansearch.me） | 直连 DNS 解析失败/超时（2026-12-28）；2026-12-30 经 mihomo 出口实测 TLS 握手被对端拒（decode error 562） | 已接 `panhub` 适配器，**保留清单、默认停用**（站点恢复后可直接启用） |
 | ouge / wanou（woog.nxog.eu.org） | 200（约 3.0s）；同上游可解析（夸克/百度等）（2026-12-28 补测） | 已接 `panhub` 适配器，**默认启用**（两者为同一上游，聚合去重） |
-| TG 频道（`tg-channel`） | 直连超时/503（2026-12-29）；2026-12-30 xibei16g 经 mihomo 出口实测：`t.me/s/<频道>` 302→频道主页，预览页无 `tgme_widget_message` 内容，仍无法解析条目 | 适配器保留，**默认停用**（预置 `tg-quanku123` / `tg-aliyundrive` 两条停用条目；待自建 RSSHub 或其他抓取通道后可启用） |
+| TG 频道（`tg-channel`） | 直连超时/503（2026-12-29）；2026-12-30 xibei16g 经 mihomo 出口实测：预览机制本身可用（durov 198 条 / telegram 225 条 widgets），失败原因是具体频道未开放预览（302→落地页无内容）；QuarkShare / yunpanxunlei 开放预览且回盘多 | `tg-quarkshare` / `tg-yunpanxunlei` **默认启用**；`tg-quanku123` / `tg-aliyundrive` 未开放预览保留停用示例（抓取明确报错）；用户可在 `/sources` 自配任意频道 |
 
 **番剧 BT 候选（公开免登录 RSS/API）**：
 
