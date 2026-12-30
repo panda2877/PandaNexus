@@ -6,7 +6,7 @@
 | 命令 | `pandanexus verify [--db FILE] [--root DIR]` |
 | 代码 | `cmd/pandanexus/verify.go` |
 | 运行环境 | xibei16g（Debian 13，`/opt/pandanexus/bin/pandanexus`，`0.0.1-dev`） |
-| 结果 | **163 项断言全部通过（PASS=163 FAIL=0，2026-12-31：BR-7 补「BR-7.5 跨盘失败计数与待整理首见时间 SQLite 持久化（重开库读回、清零/清理）」2 条 + 「115 探测异常分支（缺凭据 no_signal / 失效 failed 并落 warning 告警 / 恢复 ok 解除告警）」3 条断言；此前 158 项含 BR-4 语言回退附加图片断言，157 项含 BR-07 巡检器/退避/`no_signal`/应用单元 API 与 `/health` 页面断言，146 项含 BR-6 与 BR-5 W-13）**，本地执行通过 |
+| 结果 | **169 项断言全部通过（PASS=169 FAIL=0，2026-12-31：本轮 BR-7 增补 11 条——「BR-7.5 跨盘失败计数与待整理首见时间 SQLite 持久化」2 条 + 「115 探测异常分支（缺凭据 no_signal / 失效 failed 并落 warning 告警 / 恢复 ok 解除告警）」3 条 + 「115 / 夸克链路内外矛盾交叉验证」6 条；此前 158 项含 BR-4 语言回退附加图片断言，157 项含 BR-07 巡检器/退避/`no_signal`/应用单元 API 与 `/health` 页面断言，146 项含 BR-6 与 BR-5 W-13）**，本地执行通过 |
 
 ## 1. 这个命令做什么
 
@@ -34,7 +34,7 @@ pandanexus verify --db /tmp/v.db --root /tmp/v-media
 | BR-4 元数据刮削 | 刮削写本地 NFO 与海报/背景图；NFO 含标题年份；zh-CN 缺字段回退 en-US；字段级锁定优先；出网不可达挂起且只告警一次、不写任何文件；恢复后队列自动续跑 |
 | BR-5 入库与续期 | 入库写 `.strm` 并落 strm_link；入库任务幂等键不重复建行；续期窗口内 URL 不变 → unchanged；URL 变化 → 原子覆盖并记 renewed_at；403 → 降级且保留 `.strm`；状态机禁止跨级跳转 |
 | BR-6 客户端接入 | 推荐地址 = 入口 + `/emby`；二维码数据 = 推荐地址；配置片段含推荐/局域网/家外三个地址、`Emby`、`/emby`、认证与自动发现提示；客户端矩阵覆盖手机/PC/电视等 ≥3 类；`/emby/*` 路径校验通过、非 Emby 路径被拒；Build 用互不相同的 entry/lan/wan/native 参数，局域网与家外地址分别按各自基地址拼接 `/emby`、原生 Emby 地址保留；认证说明覆盖 Emby 自认证 / 公网 `Users/Public` 空列表需手输 / 中枢页面走中枢会话；差异说明写明 `:8096` 不推荐与 `:18096` 废弃；地址硬要求覆盖 `/emby` 只带一层、禁止 `:8096`/`:18096`、漏 `/emby` 症状（中枢登录页）、自动发现失效需手填、`System/Info/Public` 核对；SenPlayer 步骤含「不要选 Jellyfin」与「主机 / 端口 / 路径」分栏；通用步骤含家外地址 / 直连 115 / 不转码；PC 步骤含手填地址；自测清单 ≥4 条且含 `System/Info/Public` 与 `/emby/Sessions`；`config.Server` 的 `lan_base_url`/`wan_base_url` 空回退 `EntryBaseURL`、显式值去尾斜杠；真实 `/onboard` 页面渲染 200 且含推荐/LAN/家外地址、二维码 `data:image/png;base64`、认证说明、自测清单关键词 |
-| BR-7 健康巡检 | 探测执行并落 probe_record；同故障 open 期间去重不重复推；告警推送通知通道；恢复推送恢复通知；通知首次失败重试成功；内外网探测结果冲突可识别；巡检器 `ProbeLoop` 按 kind 调度并执行全部探测项；探测失败落告警且 `no_signal` 不告警；`FirstFailureSince` 跳过 `no_signal` 记录；`GET /api/v1/health/units` 返回存活/功能/深探测三类应用单元；`/health` 页展示应用单元（端口/最近探测/异常原因/无信号标记）；BR-7.5 跨盘失败计数与待整理首见时间 SQLite 持久化（重开库读回、清零/清理） ；115 探测异常分支离线断言（缺凭据标 `no_signal` 且不告警；凭据失效标 `failed` 并落 warning 告警；恢复有效标 `ok` 并解除告警） |
+| BR-7 健康巡检 | 探测执行并落 probe_record；同故障 open 期间去重不重复推；告警推送通知通道；恢复推送恢复通知；通知首次失败重试成功；内外网探测结果冲突可识别；巡检器 `ProbeLoop` 按 kind 调度并执行全部探测项；探测失败落告警且 `no_signal` 不告警；`FirstFailureSince` 跳过 `no_signal` 记录；`GET /api/v1/health/units` 返回存活/功能/深探测三类应用单元；`/health` 页展示应用单元（端口/最近探测/异常原因/无信号标记）；BR-7.5 跨盘失败计数与待整理首见时间 SQLite 持久化（重开库读回、清零/清理） ；115 探测异常分支离线断言（缺凭据标 `no_signal` 且不告警；凭据失效标 `failed` 并落 warning 告警；恢复有效标 `ok` 并解除告警）；115 / 夸克链路内外矛盾交叉验证（内部凭据/冷却/限流告警 × 外部探测快照判定，矛盾告警、一致解除、无信号不告警） |
 | BR-8 不变量守护 | 四项不变量执行、正常配置全 ok、取值来源留证写入 invariant_check；刮削开关被打开判 violated 并触发 critical 告警；读不到取值判 no_signal 不判 ok；一次性初始化写入留审计 |
 | BR-9 容量 | 快照采集成功；覆盖 115 / 夸克 / 宿主盘 / 索引体积四目标；配额查询按 TTL 缓存不重复调用；配额超阈值触发告警 |
 | BR-10 统一入口与认证 | 创建单账号并检出；正确口令登录签发会话、会话校验通过；错误口令拒绝；连续失败触发临时锁定；登出后会话失效；暴露面清单落库且含入口与 Emby 协议路径；登录成败均留日志 |
