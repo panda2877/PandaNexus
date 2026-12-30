@@ -59,6 +59,10 @@ func (s *Server) prepareMetadata() {
 	})
 	svc := metadata.NewService(s.st, scraper, metadata.Config{Root: s.cfg.Media.Root})
 	svc.SetProber(scraper)
+	// 出网不可达时先自愈（换代理节点）再重试，而不是直接挂起队列（BR-4 §5）。
+	if s.proxyMgr != nil {
+		svc.SetRecover(s.proxyRecoverHook)
+	}
 	s.metadata = svc
 	log.Printf("metadata: 刮削服务已就绪（代理 %s，间隔 %dms±%.0f%%，连续失败阈值 %d，恢复探测 %ds）",
 		proxyState(s.cfg.Proxy.URL), s.cfg.Metadata.MinGapMS, s.cfg.Metadata.Jitter*100,

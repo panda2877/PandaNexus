@@ -375,6 +375,28 @@ CREATE TABLE IF NOT EXISTS emby_sync_audit (
     created_at  TEXT    NOT NULL
 );
 
+-- ===== BR-7 出网代理（mihomo 节点健康与切换记录）=====
+
+CREATE TABLE IF NOT EXISTS proxy_node_state (
+    name        TEXT PRIMARY KEY,
+    group_name  TEXT    NOT NULL DEFAULT '',
+    alive       INTEGER NOT NULL DEFAULT 0,
+    latency_ms  INTEGER NOT NULL DEFAULT 0,
+    last_check  TEXT    NOT NULL DEFAULT '',
+    detail      TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS proxy_switch_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_name TEXT    NOT NULL DEFAULT '',
+    from_node  TEXT    NOT NULL DEFAULT '',
+    to_node    TEXT    NOT NULL DEFAULT '',
+    reason     TEXT    NOT NULL DEFAULT '',
+    created_at TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_proxy_switch_log_time ON proxy_switch_log(created_at);
+
 -- ===== BR-9 容量与配额 =====
 CREATE TABLE IF NOT EXISTS capacity_snapshot (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

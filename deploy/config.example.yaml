@@ -16,6 +16,13 @@ proxy:
   # routes：走代理的域名后缀（子域也算命中），其余目标一律直连——
   #        115 / 夸克 / Emby / 302 播放永远直连。显式写 [] 可关闭分流。
   routes: ["dmhy.org", "acg.rip", "nyaa.si", "pansearch.me", "t.me", "github.com", "githubusercontent.com", "objects.githubusercontent.com", "themoviedb.org"]
+  # ---- 出网管理（mihomo 控制口；用于目标站探活与换节点自愈）----
+  controller: "http://127.0.0.1:9090"   # mihomo external-controller；留空 = 不做节点管理
+  controller_secret: ""                 # 控制口 secret；留空则从凭据库读（credential 名 mihomo_secret）
+  group: "自动选择"                      # 可手动切节点的组（mihomo 的 URLTest/Fallback 组也能切）
+  probe_url: "https://api.themoviedb.org/3/configuration"  # 出网可达性探活目标（真实请求，不测延迟）
+  probe_timeout_sec: 8
+  recover_attempts: 3                    # 自愈最多换几个节点
 
 search:                       # BR-1 检索来源（可插拔；不写则用内置默认清单）
   history_days: 90           # 检索历史保留期（天），默认 90；0 或负数表示不清理；启动时与每日定时各清一次

@@ -59,13 +59,27 @@ AstrBot 4.30 的 Open API 提供了现成的机器对机器通道：
 配置项：`notifier.astrbot.{enabled, base_url, api_key, umo, timeout_sec}`（见 `deploy/config.example.yaml`）。
 CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（列平台）/ `pandanexus notify set-key`（写凭据库）。
 
-### 2. 中枢外部的 watchdog（决策：B）
+### 2. 出网管理（2026-12-30 落地，BR-4 配套）
+
+中枢自己管代理节点，不再只当「被动用代理」的一方：
+
+| 能力 | 说明 |
+|---|---|
+| 控制口 | `internal/proxy` 封装 mihomo external-controller：列组、切节点、订阅 provider、刷新订阅、版本与运行配置 |
+| 目标站探活 | **按目标站真实请求判定**（不是测延迟）：延迟好 ≠ 目标站可达（限流、封锁、节点只通部分站点很常见）。502/503/504 视为不通（那是代理到上游失败的网关错误），401/403 视为可达（链路通、只是凭据问题） |
+| 换节点自愈 | 出网不可达 → 依次切候选节点再探，直到目标站可达或候选用尽（默认 3 次）。切不动的（订阅自带的说明项不是真节点）自动跳过 |
+| 与刮削联动 | BR-4 刮削遇到出网不可达时**先自愈再重试一次**，仍失败才整队挂起（`metadata.Service.SetRecover`） |
+| 可观测 | 节点健康与切换记录落 `proxy_node_state` / `proxy_switch_log`；页面 `/proxy`（出网与节点），接口 `/api/v1/proxy/{status,probe,recover,switch,refresh}` |
+
+实测要点（mihomo v1.19.36，xibei16g）：provider 里的订阅节点**不在顶层 `/proxies`**，节点级 delay 接口（`/proxies/{node}/delay`、`/providers/proxies/{p}/proxies/{node}/delay`）都 404 ⇒ 「按节点测延迟」不可行；可用的是 `PUT /proxies/{group}` 把组切到指定节点（URLTest/Fallback 组也能切，204 立即生效）。
+
+### 3. 中枢外部的 watchdog（决策：B）
 
 - 中枢内置巡检 + **frp 公网服务器上的轻量探活**（systemd timer / cron，周期 1–2 分钟）。
 - 探活连续 N 次失败（默认 3 次）→ 直接推告警（同一通道），解决「中枢挂了告警一起停」的单点。
 - 探活只做健康检查（`/health`）与推送，不做业务操作。
 
-### 3. 探测项与节奏
+### 4. 探测项与节奏
 
 | 类型 | 内容 | 周期 |
 |---|---|---|

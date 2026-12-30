@@ -78,6 +78,8 @@ type Service struct {
 	scraper Scraper
 	prober  Prober
 	cfg     Config
+	// recover 是出网不可达时的自愈钩子（如切换代理节点）；返回 true 表示已恢复，可重试一次。
+	recover func(ctx context.Context) bool
 
 	mu        sync.Mutex
 	suspended bool
@@ -98,6 +100,13 @@ func NewService(st *store.Store, scraper Scraper, cfg Config) *Service {
 func (s *Service) SetProber(p Prober) {
 	s.mu.Lock()
 	s.prober = p
+	s.mu.Unlock()
+}
+
+// SetRecover 设置出网自愈钩子（BR-4 §5：出网不可达时先自愈再重试，而不是直接挂起）。
+func (s *Service) SetRecover(fn func(ctx context.Context) bool) {
+	s.mu.Lock()
+	s.recover = fn
 	s.mu.Unlock()
 }
 
@@ -261,9 +270,19 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 		})
 	}
 
-	card, lang, err := fetchCard(ctx, s.scraper, Query{
+	q := Query{
 		TMDBID: req.TMDBID, Kind: req.Kind, Season: req.Season, Episode: req.Episode, Lang: LangZhCN,
-	})
+	}
+	card, lang, err := fetchCard(ctx, s.scraper, q)
+	// 出网不可达：先尝试自愈（换代理节点等），成功则重试一次；仍失败才挂起队列（BR-4 §5）。
+	if err != nil && errors.Is(err, ErrNetwork) {
+		s.mu.Lock()
+		recover := s.recover
+		s.mu.Unlock()
+		if recover != nil && recover(ctx) {
+			card, lang, err = fetchCard(ctx, s.scraper, q)
+		}
+	}
 	if err != nil {
 		elapsed := s.cfg.Now().Sub(start).Milliseconds()
 		if errors.Is(err, ErrNetwork) {

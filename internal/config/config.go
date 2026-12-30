@@ -150,6 +150,18 @@ type Proxy struct {
 	// Routes 是「走代理的域名后缀」清单（子域也算命中）。命中走 proxy.url，其余直连——
 	// 墙内源（115 / 夸克 / Emby / 播放）永远直连。显式写空数组可关闭分流。
 	Routes []string `yaml:"routes" json:"routes"`
+	// Controller 是 mihomo external-controller 地址（节点管理 + 出网自愈）。留空则不做节点管理。
+	Controller string `yaml:"controller" json:"controller"`
+	// ControllerSecret 是 mihomo 控制口的 secret；留空则从凭据库读（credential 名 mihomo_secret）。
+	ControllerSecret string `yaml:"controller_secret" json:"controller_secret"`
+	// Group 是可手动切换节点的组名（默认「自动选择」；mihomo 的 URLTest/Fallback 组也能切）。
+	Group string `yaml:"group" json:"group"`
+	// ProbeURL 是出网可达性探活的目标地址（默认 TMDB /configuration）。
+	ProbeURL string `yaml:"probe_url" json:"probe_url"`
+	// ProbeTimeoutSec 是探活超时（秒）。
+	ProbeTimeoutSec int `yaml:"probe_timeout_sec" json:"probe_timeout_sec"`
+	// RecoverAttempts 是出网自愈最多换几个节点。
+	RecoverAttempts int `yaml:"recover_attempts" json:"recover_attempts"`
 }
 
 // DefaultProxyRoutes 返回默认走代理的域名后缀：境外搜盘源 + 境外 feed。
@@ -307,7 +319,7 @@ func Default() Config {
 			ReadConcurrency: 1, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
 		},
 		Search: Search{TimeoutSec: 20, HistoryDays: 90, Sources: DefaultSearchSources()},
-		Proxy:  Proxy{URL: "", Routes: DefaultProxyRoutes()},
+		// Proxy 的 URL/Routes 在下面统一设置（出网代理 + 域名分流 + mihomo 控制口）
 		Metadata: Metadata{
 			Enabled: true, ScrapeOnOrganize: true,
 			MinGapMS: 800, Jitter: 0.5, BackoffBaseMS: 20000, BackoffMaxMS: 600000,
@@ -317,6 +329,12 @@ func Default() Config {
 		Notifier: Notifier{AstrBot: AstrBot{
 			Enabled: false, BaseURL: "http://127.0.0.1:16185", TimeoutSec: 15,
 		}},
+		Proxy: Proxy{
+			URL: "", Routes: DefaultProxyRoutes(),
+			Controller: "http://127.0.0.1:9090", Group: "自动选择",
+			ProbeURL:        "https://api.themoviedb.org/3/configuration",
+			ProbeTimeoutSec: 8, RecoverAttempts: 3,
+		},
 		Upstream: Upstream{
 			Enabled: true, IntervalHours: 24,
 			Feeds: DefaultUpstreamFeeds(),
@@ -452,6 +470,21 @@ func (c *Config) ApplyDefaults() {
 	}
 	if strings.TrimSpace(c.Notifier.AstrBot.BaseURL) == "" {
 		c.Notifier.AstrBot.BaseURL = d.Notifier.AstrBot.BaseURL
+	}
+	if strings.TrimSpace(c.Proxy.Controller) == "" {
+		c.Proxy.Controller = d.Proxy.Controller
+	}
+	if strings.TrimSpace(c.Proxy.Group) == "" {
+		c.Proxy.Group = d.Proxy.Group
+	}
+	if strings.TrimSpace(c.Proxy.ProbeURL) == "" {
+		c.Proxy.ProbeURL = d.Proxy.ProbeURL
+	}
+	if c.Proxy.ProbeTimeoutSec <= 0 {
+		c.Proxy.ProbeTimeoutSec = d.Proxy.ProbeTimeoutSec
+	}
+	if c.Proxy.RecoverAttempts <= 0 {
+		c.Proxy.RecoverAttempts = d.Proxy.RecoverAttempts
 	}
 	if c.Notifier.AstrBot.TimeoutSec <= 0 {
 		c.Notifier.AstrBot.TimeoutSec = d.Notifier.AstrBot.TimeoutSec
@@ -593,6 +626,9 @@ func (c Config) Redacted() Config {
 	}
 	if out.Notifier.AstrBot.APIKey != "" {
 		out.Notifier.AstrBot.APIKey = "***"
+	}
+	if out.Proxy.ControllerSecret != "" {
+		out.Proxy.ControllerSecret = "***"
 	}
 	return out
 }

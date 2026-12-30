@@ -19,6 +19,7 @@ import (
 	"pandanexus/internal/netdisk"
 	"pandanexus/internal/onboard"
 	"pandanexus/internal/organize"
+	"pandanexus/internal/proxy"
 	"pandanexus/internal/report"
 	"pandanexus/internal/search"
 	"pandanexus/internal/store"
@@ -48,6 +49,8 @@ type Server struct {
 	// BR-7 通知通道（见 notify.go prepareNotifiers）与共享的告警管理器。
 	notifiers []health.Notifier
 	alerts    *health.Manager
+	// BR-7 出网管理（见 proxy.go prepareProxy）：mihomo 控制口 + 目标站探活 + 换节点自愈。
+	proxyMgr *proxy.Manager
 
 	// 网盘绑定（BR-2/BR-5）：凭据存储 + 115 扫码客户端 + 待确认二维码。
 	cred *transfer.CredStore
@@ -82,6 +85,7 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	}
 	s.prepareWeb()
 	s.prepareNotifiers()
+	s.prepareProxy()
 	s.prepareMetadata()
 	s.prepareOrganize()
 	s.prepareGuard()
@@ -156,6 +160,14 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 
 	// BR-7 通知通道：REST API。
 	s.registerNotifyRoutes()
+
+	// BR-7 出网管理：REST API。
+	s.registerProxyRoutes()
+	s.mux.HandleFunc("GET /proxy", s.withAuth(s.handleProxyPage))
+	s.mux.HandleFunc("POST /proxy/probe", s.withAuth(s.handleProxyProbePage))
+	s.mux.HandleFunc("POST /proxy/recover", s.withAuth(s.handleProxyRecoverPage))
+	s.mux.HandleFunc("POST /proxy/switch", s.withAuth(s.handleProxySwitchPage))
+	s.mux.HandleFunc("POST /proxy/refresh", s.withAuth(s.handleProxyRefreshPage))
 
 	// 网盘绑定（BR-2 §2 / BR-5）：115 扫码登录。
 	s.mux.HandleFunc("GET /netdisk", s.withAuth(s.handleNetdiskPage))
