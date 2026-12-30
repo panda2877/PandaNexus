@@ -130,7 +130,7 @@ func TestOrganizeScanAndOverview(t *testing.T) {
 	if len(resp.Results) != 1 || resp.Results[0].State != organize.StateDone {
 		t.Fatalf("scan results=%+v", resp.Results)
 	}
-	if !strings.HasPrefix(resp.Results[0].TargetPath, "电影/欧美/星际穿越 (2014)/") {
+	if !strings.HasPrefix(resp.Results[0].TargetPath, "电影/外语电影/星际穿越 (2014) {tmdbid=157336}/") {
 		t.Fatalf("目标路径不符: %q", resp.Results[0].TargetPath)
 	}
 	targetAbs := filepath.Join(root, filepath.FromSlash(resp.Results[0].TargetPath))
@@ -149,7 +149,7 @@ func TestOrganizeScanAndOverview(t *testing.T) {
 	if ov.OrganizedCount != 1 || ov.PendingCount != 0 || ov.UnmatchedCount != 0 {
 		t.Fatalf("overview 计数不符: organized=%d pending=%d unmatched=%d", ov.OrganizedCount, ov.PendingCount, ov.UnmatchedCount)
 	}
-	if len(ov.OrganizedRecent) != 1 || !strings.Contains(ov.OrganizedRecent[0].TargetPath, "电影/欧美/") {
+	if len(ov.OrganizedRecent) != 1 || !strings.Contains(ov.OrganizedRecent[0].TargetPath, "电影/外语电影/") {
 		t.Fatalf("organize_recent=%+v", ov.OrganizedRecent)
 	}
 	if len(searcher.calls) != 1 || searcher.calls[0] != "星际穿越" {
@@ -229,10 +229,10 @@ func TestOrganizeUnmatchedCandidatesRematch(t *testing.T) {
 		TargetPath string `json:"target_path"`
 		Category   string `json:"category"`
 	}](t, rec)
-	if !rm.OK || rm.State != organize.StateDone || rm.Category != "华语" {
+	if !rm.OK || rm.State != organize.StateDone || rm.Category != "华语电影" {
 		t.Fatalf("rematch resp=%+v", rm)
 	}
-	if !strings.HasPrefix(rm.TargetPath, "电影/华语/孤岛谜案 (2020)/") {
+	if !strings.HasPrefix(rm.TargetPath, "电影/华语电影/孤岛谜案 (2020) {tmdbid=888}/") {
 		t.Fatalf("rematch target=%q", rm.TargetPath)
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rm.TargetPath))); err != nil {
@@ -307,7 +307,7 @@ func TestOrganizeRematchByQuery(t *testing.T) {
 		State      string `json:"state"`
 		TargetPath string `json:"target_path"`
 	}](t, rec)
-	if !rm.OK || rm.State != organize.StateDone || !strings.Contains(rm.TargetPath, "电影/华语/无名之辈 (2018)/") {
+	if !rm.OK || rm.State != organize.StateDone || !strings.Contains(rm.TargetPath, "电影/华语电影/无名之辈 (2018) {tmdbid=999}/") {
 		t.Fatalf("rematch resp=%+v", rm)
 	}
 }
@@ -510,8 +510,8 @@ func TestOrganizePageRematchForm(t *testing.T) {
 	if !strings.HasPrefix(loc, "/organize?") || !strings.Contains(loc, "msg=") {
 		t.Fatalf("rematch Location=%q", loc)
 	}
-	// 文件已落到 电影/华语/测试影片 (2021)/
-	matches, err := filepath.Glob(filepath.Join(root, "电影", "华语", "测试影片 (2021)", "*.mkv"))
+	// 文件已落到 电影/华语电影/测试影片 (2021) {tmdbid=4242}/
+	matches, err := filepath.Glob(filepath.Join(root, "电影", "华语电影", "测试影片 (2021) {tmdbid=4242}", "*.mkv"))
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("重匹配目标文件应存在: matches=%v err=%v", matches, err)
 	}

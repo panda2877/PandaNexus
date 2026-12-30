@@ -209,15 +209,30 @@ type Organize struct {
 	ScanIntervalSec int             `yaml:"scan_interval_sec" json:"scan_interval_sec"` // 扫描待整理目录间隔（秒），默认 600
 	MaxSubdirDepth  int             `yaml:"max_subdir_depth" json:"max_subdir_depth"`   // 待整理目录递归扫描的最大子目录层级；0=仅顶层文件；默认 3
 	Weights         OrganizeWeights `yaml:"weights" json:"weights"`                     // 候选打分权重（I-1）
+	// SeriesBindings 是父栏目绑定：inbox 子目录/季目录 → TMDB 剧集（BR-3 分类规则 §2.4）。
+	// 例：{path: "S02", tmdb_id: 74747, title: "坑王驾到"} 使 待整理/S02/** 直接绑定该剧集。
+	SeriesBindings []OrganizeSeriesBinding `yaml:"series_bindings" json:"series_bindings"`
+}
+
+// OrganizeSeriesBinding 是父栏目绑定配置（路径相对 organize.inbox_dir）。
+type OrganizeSeriesBinding struct {
+	Path     string   `yaml:"path" json:"path"`         // inbox 子目录/季目录，如 "S02" 或 "S02/天残岭"
+	TMDBID   int64    `yaml:"tmdb_id" json:"tmdb_id"`   // TMDB TV ID
+	Title    string   `yaml:"title" json:"title"`       // 剧名
+	Year     int      `yaml:"year" json:"year"`         // 首播年（可选）
+	Season   int      `yaml:"season" json:"season"`     // 季号兜底（可选）
+	Language string   `yaml:"language" json:"language"` // 原始语言码（可选，详情不可用时分类用）
+	Country  string   `yaml:"country" json:"country"`   // 国家码（可选）
+	Genres   []string `yaml:"genres" json:"genres"`     // 类型（可选）
 }
 
 // OrganizeWeights 是匹配候选打分权重（零值字段用缺省值）。
 type OrganizeWeights struct {
 	Exact        float64 `yaml:"exact" json:"exact"`                 // 标题完全匹配，默认 1.0
-	Contains     float64 `yaml:"contains" json:"contains"`           // 标题包含，默认 0.7
+	Contains     float64 `yaml:"contains" json:"contains"`           // 标题包含，默认 0.45（< 阈值 0.5，防误配）
 	Other        float64 `yaml:"other" json:"other"`                 // 都不命中，默认 0.2
 	YearMatch    float64 `yaml:"year_match" json:"year_match"`       // 年份一致，默认 0.2
-	YearMismatch float64 `yaml:"year_mismatch" json:"year_mismatch"` // 年份冲突，默认 -0.3
+	YearMismatch float64 `yaml:"year_mismatch" json:"year_mismatch"` // 年份冲突，默认 -0.6（仅 movie 生效；series 不扣年份）
 }
 
 // Patrol 是 BR-5 步骤 5 的低频巡检与外部请求节流配置（BR-R1：单并发 + 抖动 + 失败退避）。
@@ -259,7 +274,7 @@ func Default() Config {
 		Netdisk: Netdisk{P115OrganizeCID: "0"},
 		Organize: Organize{
 			Enabled: true, Threshold: 0.5, InboxDir: "待整理", ScanIntervalSec: 600, MaxSubdirDepth: 3,
-			Weights: OrganizeWeights{Exact: 1.0, Contains: 0.7, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.3},
+			Weights: OrganizeWeights{Exact: 1.0, Contains: 0.45, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.6},
 		},
 		Patrol: Patrol{
 			Enabled: true, IntervalSec: 600, Sample: 2,

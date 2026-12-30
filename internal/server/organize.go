@@ -80,6 +80,15 @@ func (s *Server) prepareOrganize() {
 		MoverAbsPathPrefix: p115MoverAbsPrefix(s.cred, s.cfg.Media.Root),
 		OnOrganized:        s.onOrganized,
 	}
+	if len(oc.SeriesBindings) > 0 {
+		cfg.SeriesBindings = make([]organize.SeriesBinding, 0, len(oc.SeriesBindings))
+		for _, b := range oc.SeriesBindings {
+			cfg.SeriesBindings = append(cfg.SeriesBindings, organize.SeriesBinding{
+				Path: b.Path, TMDBID: b.TMDBID, Title: b.Title, Year: b.Year,
+				Season: b.Season, Language: b.Language, Country: b.Country, Genres: append([]string(nil), b.Genres...),
+			})
+		}
+	}
 	if oc.Weights != (config.OrganizeWeights{}) {
 		cfg.Weights = organize.Weights{
 			Exact:        oc.Weights.Exact,

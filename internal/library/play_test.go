@@ -52,7 +52,7 @@ func newPlayEnv(t *testing.T) *playEnv {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	rel, err := strm.MovieRelPath("科幻", testTitle, 2014, "1080p")
+	rel, err := strm.MovieRelPath("科幻", testTitle, 2014, 0, "1080p")
 	if err != nil {
 		t.Fatal(err)
 	}

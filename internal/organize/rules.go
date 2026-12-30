@@ -11,7 +11,8 @@ import (
 // Condition 是分类规则条件；同一条件内各字段之间为 AND，列表字段内为 OR（命中任一）。
 // 空字段 = 不限。
 type Condition struct {
-	Language []string `json:"language,omitempty"` // zh / en / ja / ko
+	Kind     []string `json:"kind,omitempty"`     // movie / series
+	Language []string `json:"language,omitempty"` // zh / cn / en / ja / ko
 	Country  []string `json:"country,omitempty"`  // CN / US / JP / KR ...
 	Genre    []string `json:"genre,omitempty"`
 	YearFrom int      `json:"year_from,omitempty"`
@@ -32,6 +33,7 @@ type RuleSet struct {
 
 // Meta 是分类所需的条目元数据（来自 BR-4 的 TMDB 匹配结果）。
 type Meta struct {
+	Kind     string
 	Language string
 	Country  string
 	Genres   []string
@@ -41,15 +43,19 @@ type Meta struct {
 // DefaultCategory 是规则无一命中时的默认二级目录。
 const DefaultCategory = "未分类"
 
-// DefaultRules 返回缺省示例口径（口径待用户校准，规则表可配置，不写死代码）。
+// DefaultRules 返回 U-6 定稿的缺省分类口径（BR-3 分类规则 §3）。
 func DefaultRules() RuleSet {
 	return RuleSet{Rules: []Rule{
-		{Name: "日语动画", When: Condition{Language: []string{"ja"}, Genre: []string{"动画", "Animation"}}, Target: "动画"},
-		{Name: "华语", When: Condition{Language: []string{"zh"}, Country: []string{"CN", "TW", "HK"}, Genre: []string{"动画", "Animation"}}, Target: "华语动画"},
-		{Name: "华语", When: Condition{Language: []string{"zh"}}, Target: "华语"},
-		{Name: "日韩", When: Condition{Language: []string{"ja", "ko"}}, Target: "日韩"},
-		{Name: "欧美", When: Condition{Language: []string{"en"}, Country: []string{"US", "GB", "CA", "AU", "NZ", "IE"}}, Target: "欧美"},
-		{Name: "欧美", When: Condition{Language: []string{"en"}}, Target: "欧美"},
+		{Name: "综艺", When: Condition{Kind: []string{"series"}, Genre: []string{"脱口秀", "真人秀", "综艺", "评书"}}, Target: "综艺"},
+		{Name: "动画电影", When: Condition{Kind: []string{"movie"}, Genre: []string{"动画", "Animation"}}, Target: "动画电影"},
+		{Name: "国漫", When: Condition{Kind: []string{"series"}, Genre: []string{"动画", "Animation"}, Language: []string{"zh", "cn"}}, Target: "国漫"},
+		{Name: "日番", When: Condition{Kind: []string{"series"}, Genre: []string{"动画", "Animation"}, Language: []string{"ja"}}, Target: "日番"},
+		{Name: "欧美漫", When: Condition{Kind: []string{"series"}, Genre: []string{"动画", "Animation"}, Language: []string{"en"}}, Target: "欧美漫"},
+		{Name: "国产剧", When: Condition{Kind: []string{"series"}, Language: []string{"zh", "cn"}}, Target: "国产剧"},
+		{Name: "日韩剧", When: Condition{Kind: []string{"series"}, Language: []string{"ja", "ko"}}, Target: "日韩剧"},
+		{Name: "欧美剧", When: Condition{Kind: []string{"series"}, Language: []string{"en"}}, Target: "欧美剧"},
+		{Name: "华语电影", When: Condition{Kind: []string{"movie"}, Language: []string{"zh", "cn"}}, Target: "华语电影"},
+		{Name: "外语电影", When: Condition{Kind: []string{"movie"}}, Target: "外语电影"},
 	}}
 }
 
@@ -73,6 +79,9 @@ func LoadRules(path string) (RuleSet, error) {
 
 // Match 判断规则条件是否命中元数据。
 func (c Condition) Match(m Meta) bool {
+	if len(c.Kind) > 0 && !containsFold(c.Kind, m.Kind) {
+		return false
+	}
 	if len(c.Language) > 0 && !containsFold(c.Language, m.Language) {
 		return false
 	}

@@ -76,7 +76,7 @@ func runDemo(args []string) error {
 	runID := time.Now().UnixNano() % 1000000
 	title := fmt.Sprintf("星际穿越-%06d", runID)
 	fileID := fmt.Sprintf("f-demo-%06d", runID)
-	relPath, err := strm.MovieRelPath("科幻", title, 2014, "1080p")
+	relPath, err := strm.MovieRelPath("科幻", title, 2014, 0, "1080p")
 	if err != nil {
 		return err
 	}

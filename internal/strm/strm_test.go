@@ -10,16 +10,16 @@ import (
 const testURL = "https://cdn.example.invalid/video/abc?t=123&sign=deadbeef"
 
 func TestMovieRelPath(t *testing.T) {
-	got, err := MovieRelPath("科幻", "星际穿越", 2014, "1080p")
+	got, err := MovieRelPath("科幻", "星际穿越", 2014, 157336, "1080p")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "电影/科幻/星际穿越 (2014)/星际穿越 (2014) - 1080p.strm"
+	want := "电影/科幻/星际穿越 (2014) {tmdbid=157336}/星际穿越 (2014) - 1080p.strm"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
 
-	got, err = MovieRelPath("", "无副标题: 测试", 2014, "")
+	got, err = MovieRelPath("", "无副标题: 测试", 2014, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,15 +30,23 @@ func TestMovieRelPath(t *testing.T) {
 }
 
 func TestSeriesEpisodeRelPath(t *testing.T) {
-	got, err := SeriesEpisodeRelPath("国产剧", "漫长的季节", 2023, 1, 2, "")
+	got, err := SeriesEpisodeRelPath("国产剧", "漫长的季节", 2023, 1, 2, 12345, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "剧集/国产剧/漫长的季节 (2023)/Season 01/漫长的季节 (2023) - S01E02.strm"
+	want := "电视剧/国产剧/漫长的季节 (2023) {tmdbid=12345}/Season 01/漫长的季节 (2023) - S01E02.strm"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
-	if _, err := SeriesEpisodeRelPath("", "剧", 2023, 0, 1, ""); err == nil {
+	got, err = SeriesEpisodeRelPath("", "剧", 2023, 1, 1, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = "电视剧/剧 (2023)/Season 01/剧 (2023) - S01E01.strm"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	if _, err := SeriesEpisodeRelPath("", "剧", 2023, 0, 1, 0, ""); err == nil {
 		t.Fatal("season=0 应报错")
 	}
 }

@@ -867,7 +867,7 @@ func verifyBR5(ctx context.Context, st *store.Store, v *verifier, root string) {
 	}
 	title := "验证用例"
 	fileID := "f-verify-001"
-	rel, _ := strm.MovieRelPath("科幻", title, 2014, "1080p")
+	rel, _ := strm.MovieRelPath("科幻", title, 2014, 0, "1080p")
 	itemID, _ := st.InsertMediaItem(ctx, store.MediaItem{
 		Kind: "movie", Title: title, Year: 2014, P115FileID: fileID,
 		P115Path:    "/电影/科幻/" + title + " (2014)/" + title + " (2014) - 1080p.mkv",
