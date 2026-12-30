@@ -14,7 +14,7 @@
 | U-3 | 提供代理订阅地址与规则集来源 | BR-8/12 | 缺技术信息 4，迁移时用 |
 | U-4 | 定迁移窗口具体时间 | BR-12 | 低峰时段，可接受 1–2 小时停机 |
 | U-5 | 定非生产演练环境 | BR-12 | 用哪台机器 / 是否复用旧环境快照 |
-| U-6 | 分类规则口径细谈 | BR-3 | 重新校准分类规则（已约后续单独讨论）。**代码已做成可配置**：`organize_rule` 表 + `DefaultRules()` 种子 + `organize.rules_file`，口径定了只改种子/配置文件，不动代码 |
+| U-6 | 分类规则口径细谈 | BR-3 | 重新校准分类规则（已约后续单独讨论）。**代码已做成可配置**：`organize_rule` 表 + `DefaultRules()` 种子 + `organize.rules_file`，口径定了只改种子/配置文件，不动代码；**预研草稿已产出（2026-12-30）**：`docs/tech/br-03-classify-rules-draft.md`（130 条画像 + 3 档处置 + 规则 JSON 草稿 + 权重建议 + 6 个待拍板口径问题） |
 | U-7 | 定告警渠道 | BR-7 | 飞书机器人 / 微信服务号，先选一个 |
 | U-8 | 定可选刮削落地项 | BR-4 | logo / 演员头像 / 剧照是否开启（默认关） |
 
@@ -25,19 +25,20 @@
 | M-1 | ~~PanSou 启用来源基线~~ **已取消（2026-12-28）**：PanSou 停更、已搜不到资源；改为活跃开源仓库公开源清单 + 可达性实测（见 `docs/tech/br-01-resource-discovery.md`「来源实测」） | BR-1 |
 | M-2 | 115 Cookie 接口清单（转存、分片上传、目录列表） | BR-2 |
 | M-2 ✅ | 已实测（2026-12-27）：列目录 `GET webapi.115.com/files?aid=1&cid=…&show_dir=1&limit=1150`（条目含 `fid`/`cid`/`n`/`s`/`pc`）；取直链 `POST proapi.115.com/app/chrome/downurl?t=` + m115 加密 `{"pickcode":…}`，响应解密得 `url/client/oss_id/file_name/file_size`；另测 web（`webapi.115.com/files/download?pickcode=…`，≤200MB，f=3）与 android（`proapi.115.com/android/2.0/ufile/download`）。代码：`internal/netdisk/p115_files.go`，CLI：`pandanexus probe p115`。**未测**：转存（share receive）、分片上传 |
-| M-2 部分 ✅ | 已落地（2026-12-28）：`internal/transfer/p115_adapter.go` 真实实现了 `List`（逐级解析 cid）、`VerifyUpload`、`ShareFiles`（`share/snap`）、`SaveShare`（`share/receive`）、`Delete`（`rb/delete`）、`UploadFile`（极简上传 ≤5GiB）、`UploadFileMultipart`（4.0 分片/秒传，>5GiB，`internal/netdisk/p115_upload4.go`）；115 实现见 `internal/netdisk/p115_share.go` / `p115_upload.go` / `p115_upload4.go`。**已真机跑通**：跨盘全链路（夸克 28 文件 → 115，6m13s）、`probe p115 --write-upload`（4MB）、4.0 分片上传 10MiB / 700MiB / 6GiB（768 片 1h1m，2026-12-29）；**待测**：115 真分享链 `--write-share`、V-6 风控响应真机识别（限速数值已实测见 M-4） |
+| M-2 ✅ | 已落地（2026-12-28）：`internal/transfer/p115_adapter.go` 真实实现了 `List`（逐级解析 cid）、`VerifyUpload`、`ShareFiles`（`share/snap`）、`SaveShare`（`share/receive`）、`Delete`（`rb/delete`）、`UploadFile`（极简上传 ≤5GiB）、`UploadFileMultipart`（4.0 分片/秒传，>5GiB，`internal/netdisk/p115_upload4.go`）；115 实现见 `internal/netdisk/p115_share.go` / `p115_upload.go` / `p115_upload4.go`。**已真机跑通**：跨盘全链路（夸克 28 文件 → 115，6m13s）、`probe p115 --write-upload`（4MB）、4.0 分片上传 10MiB / 700MiB / 6GiB（768 片 1h1m，2026-12-29）；**待测**：115 真分享链 `--write-share`、V-6 风控响应真机识别（限速数值已实测见 M-4）；**分享侧已真机实测（2026-12-30）**：`share/send` 创建、`share/snap` 根层/子目录、`share/updateshare` 取消全链路通过，约 20 次串行请求未触发限流/风控；修复 `ShareSnap` 数字 `cid:0` 解析 bug（根层文件丢失）；详见 `docs/tech/br-02-transfer-copy.md` |
 | M-3 | 夸克 Cookie 接口清单（转存、下载直链有效期） | BR-2 |
 | M-4 ✅ | 已实测（2026-12-29，`probe p115 --rate`）：只读 1 / 2 / 4 req/s 均全部成功（延迟 ~46–264ms）；写（建目录/删目录交替）3s / 1s 间隔均全部成功；**未触发限流/风控响应**（未向更高速率试探，避免账号需人工验证）。保守默认值保留并有余量：`MinReadGapMS=1000`、`MinWriteGapMS=3000`、`ReadConcurrency=1`、`BackoffSec=60/120/240/480`；4.0 分片 `8MiB`（实测 2/88/768 片均通过）；`part_size_mb=4`（仅用于下载分片/进度） | BR-2 / T-2.5 |
 | M-5 | 现有二级分类规则配置导出 | BR-3 | 待连盒子读取；导出后直接转成 `organize_rule` JSON 导入 |
 | M-6 ✅ | 已实测（2026-12-27，BR-5 §2.3 有表）：`t`=过期时间戳，TTL 分档 15min(小文件)/1.25h(74MB)/76.7h(5.6GB)；**直链绑定取链 UA**（`f=1` 必须同 UA，换 UA 或空 UA → 403；`f=3` 还需 cookie）；不绑 IP；不需要 cookie(f=1)；支持 Range(206)；过期/UA 不符均 403。→ **V-1 前提不成立**，纯静态 `.strm` 直链方案被否决 | BR-5 |
-| M-7 | 现状 STRM 生成与神医助手依赖：MP 插件清单、`.strm` 谁生成、神医助手真实职责（是否涉续期、是否依赖 MP 插件体系、115 请求是否走代理） | BR-5 |
-| M-8 | Emby API 实测：API Key 生成、会话播放状态字段、库选项刮削开关字段、UserPolicy/系统转码字段、库刷新接口、ServerId、神医助手配置键 | BR-5 / BR-8 |
-| M-9 | 系统转码设置的读取入口（是否可从 API 读到） | BR-8 |
+| M-7 部分 ✅ | 现状 STRM 生成与神医助手依赖：MP 插件清单、`.strm` 谁生成、神医助手真实职责（是否涉续期、是否依赖 MP 插件体系、115 请求是否走代理） | BR-5；**已实测（2026-12-30，仅部分）**：服务器 Emby 未安装神医助手（`/Plugins`+插件目录+日志三重确认）→ 该子项不适用，其余（MP 插件清单/.strm 生成方）仍待内网确认 |
+| M-8 ✅ | Emby API 实测：API Key 生成、会话播放状态字段、库选项刮削开关字段、UserPolicy/系统转码字段、库刷新接口、ServerId、神医助手配置键 | BR-5 / BR-8；**已实测（2026-12-30）**：见 `docs/tech/br-08-emby-api-probe.md`——Key 已有可用/4 种传法 200、ServerId `27eb353a39c645a7931e577727156acd`、LibraryOptions/UserPolicy/会话字段真实样例、`POST /Library/Refresh` 已知未调用、神医助手未安装 |
+| M-9 ✅ | 系统转码设置的读取入口（是否可从 API 读到） | BR-8；**结论（2026-12-30）**：`/System/Configuration` 无转码段，入口为 `GET /System/Configuration/encoding`；无系统级禁转码总开关 → INV-2 判定用 UserPolicy 六个布尔字段（实测 panda 全为 true，待授权修正） |
 | M-10 | 盒子磁盘容量与可用空间（缺技术信息 6） | BR-9 / BR-11 |
 | M-11 | 配额查询接口实际能力与字段 | BR-9 |
 | M-12 | 中枢入口端口号（避开 80/443） | BR-10 |
 | M-13 | 中枢账号创建方式与初始凭据交付 | BR-10 |
-| M-14 | Emby 协议路径的具体前缀与客户端配置指引 | BR-6 / BR-10 |
+| M-15 | **已刮削 38 条同名误配回滚/重匹配**（2026-12-30 预研发现） | BR-3：51 条已刮削中仅 13 条正确，封神 26/因果报应 5/全家福 4/人间正道 3 被错配到同名 TMDB 电影；需回滚移动/修正状态并重跑，方案待 U-6 口径定后执行；详见 `docs/tech/br-03-classify-rules-draft.md` | BR-3 |
+| M-14 ✅ | Emby 协议路径的具体前缀与客户端配置指引 | BR-6 / BR-10；**结论（2026-12-30）**：入口仅反代一层 `/emby`，客户端地址必须带 `/emby`、公网 `Users/Public` 为 `[]` 需手输账号密码；SenPlayer 配置指引见 `docs/tech/br-08-emby-api-probe.md` |
 
 ## 三、动手前必须验证的假设（V 系列）
 
@@ -54,7 +55,7 @@
 
 | # | 项 | 现状 | 相关 |
 |---|---|---|---|
-| I-1 | 匹配阈值与候选打分权重 | **已可配置**：`organize.threshold`（默认 0.5）、`organize.weights`（`exact` 1.0 / `contains` 0.7 / `other` 0.2 / `year_match` 0.2 / `year_mismatch` -0.3），待实测调参 | BR-3 |
+| I-1 | 匹配阈值与候选打分权重 | **已可配置**：`organize.threshold`（默认 0.5）、`organize.weights`（`exact` 1.0 / `contains` 0.7 / `other` 0.2 / `year_match` 0.2 / `year_mismatch` -0.3），待实测调参 | BR-3；**真实数据建议（2026-12-30，待拍板）**：contains 0.7→0.45（31 条误配转未识别、0 条误伤）、year_mismatch 仅 movie 可收紧至 -0.6、`c.Score` 封顶/移除、Kind 双查须配短名闸门；另发现 51 条「已刮削」中 38 条为同名误配（见草稿） |
 | I-2 | 刮削并发与间隔 | 待实测后调 | BR-4 |
 | I-3 | 巡检周期与请求预算 | 框架已定（60s / 5min / 10min），数值实测后定 | BR-7 |
 | I-4 | 中枢资源预算 | 常驻 ≤300MB，实测后调 | T-5.1 |
