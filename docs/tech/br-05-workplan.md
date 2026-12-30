@@ -133,7 +133,7 @@
 
 ## 3. 通用执行纪律（红线）
 
-- **不得打包工作区未提交 WIP**：当前工作区有 BR-3 回滚三件（`cmd/pandanexus/probe_rollback.go`、`internal/organize/p115_mover.go` 的 `MoveFromLibraryToInbox`、`deploy/rules.json`）未提交 → 部署必须用 `git archive HEAD` 的干净内容。
+- **不得打包工作区未提交 WIP**：部署必须用 `git archive HEAD` 的干净内容（BR-3 回滚三件已随 `38ad061` 提交）。
 - **CLI 需 `sudo -u pandanexus`**：否则 `/opt/pandanexus/data/{raw,derived}/` 当天文件会写成 root 属主，巡检轮报 permission denied。
 - **115 调用纪律**：新增任何取链/探测都走 `internal/ratelimit`（单并发 + 间隔 + 抖动 + 指数退避），禁止全库高频 HEAD（BR-R1）。
 - **凭据不落明文**：直链/密钥视同凭据（BR-R5），页面与 API 一律脱敏；文档不贴完整直链。
