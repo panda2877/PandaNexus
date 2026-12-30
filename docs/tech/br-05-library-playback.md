@@ -360,3 +360,15 @@ BR-2 转存/跨盘复制 done
 
 **本轮新增待办**：`X-Forwarded-Host` 未做可信代理白名单（已限字符集）；降级条目不能直接重新入库（须先续签成功自动恢复）；两服务同时重启瞬间一次 `SQLITE_BUSY`（共库，3 秒自恢复）。
 
+### 15. W-13 入库自动化落地（2026-12-30）
+
+| 项 | 落地 | 口径 |
+|---|---|---|
+| 刮削落定 → 自动入库 | `internal/metadata` 的 `SetOnScraped` 钩子（落定为 done/missing 后触发，`failed`/`suspended_network` 不触发）→ `library.Index`（幂等） | 回调失败只记日志，不阻塞刮削链、不改刮削任务状态；与刮削落盘的 Emby 刷新共用同一个带最小间隔的刷新钩子（一次刮削只扫一次库） |
+| 存量批量补录 | `pandanexus library --action backfill-pickcode`（回填 pickcode）与 `--action index-batch`（批量入库） | 批量**跳过无 pickcode 的条目**（否则 `Index` 会退化成取 115 直链）；只写本地（redirect 模式不调 115）；条目间限速、可 Ctrl-C 中断；结束时合并触发一次扫库 |
+| pickcode 回填 | `library.BackfillPickcodes`（目录逐级下钻 + 按目录缓存 → 115 调用量是「目录数」级）；store 用条件 UPDATE（`WHERE p115_pickcode=''`）并发安全 | 只回填 pickcode 与 file id；不改条目状态、不建 `strm_link`（那是入库阶段的事） |
+| **文件名匹配口径** | 候选文件名 = `target_path` 的中枢规范名 → `src_path` 的 115 原始名（前者优先，后者兜底） | **BR-3 只规范「目录 + 中枢侧命名」，115 侧文件保留原名**——只按规范名精确匹配会 181/181 全部落空（首跑实证） |
+| Emby 侧库 | 线上补建「电视剧」库（`CollectionType=tvshows`，路径 `/media/电视剧`），此前只有「电影」库 | **Emby 4.10 建库端点要 request body**（`{Name,CollectionType,RefreshLibrary,Paths,LibraryOptions}`），query 参数会被忽略；库选项复制电影库并清空刮削/实时监视，守住 INV-1 |
+
+**上线验证（xibei16g）**：回填 `scanned=181 matched=181 updated=181 failed=0`；批量入库后 182 条全部「已入库」、182 个 `.strm`（全部换链地址）、182 行 `strm_link`；Emby **Series 1 + Episode 181 + Movie 1**；`guard check` INV-1~4 全 ok；新集目 `.strm` → `/play/<pc>` → 302 → CDN Range 206。
+

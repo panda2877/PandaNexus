@@ -29,16 +29,17 @@
 线上实测：`/healthz` ok、`/api/v1/health` db=ok、三个新 API 返回真实数据、未登录 401、`/library` 200（网关侧同样 200）、CDN Range 206；
 服务器上 `pandanexus verify` **124 项全 PASS**（本地同样 124 全 PASS）。
 
-**W-13 入库自动化（2026-12-30 实施中发现，尚未开工）**
+**W-13 入库自动化（2026-12-30 已落地并真机跑通）**
 
 | 字段 | 内容 |
 |---|---|
-| 缺口 | `library.Index` 目前**只从 CLI 单条触发**（`pandanexus library --action index --pickcode <pc>`），没有「刮削完成 → 自动入库」的链路，也没有批量补录入口。线上后果：媒体库里 182 条条目中只有 **1 条**真正写了 `.strm`（其余 181 条停在「已刮削」），Emby 只看得到这一条 |
+| 缺口（已闭合） | `library.Index` 原本**只从 CLI 单条触发**（`pandanexus library --action index --pickcode <pc>`），没有「刮削完成 → 自动入库」的链路，也没有批量补录入口。线上后果：媒体库里 182 条条目中只有 **1 条**真正写了 `.strm`（其余 181 条停在「已刮削」），Emby 只看得到这一条 |
 | 目标 | ① 刮削完成（或刮削结论落定）后自动推进「已刮削 → 已入库」：写 `.strm` + 落 `strm_link` + 触发 Emby 库刷新（复用 W-4 的 `internal/embyclient`）；② 批量补录存量：把已在库目录里的条目按 pickcode 批量入库（幂等，重复跑不重写） |
 | 改动面 | `internal/metadata` 刮削完成回调 → 新增「入库触发」钩子（参照 BR-3 的 `OnOrganized` 形态）；`cmd/pandanexus/library.go` 增加 `--action index-batch`（按 pickcode 列表 / 按已刮削状态筛选）；`internal/library` 复用现有 `Index`（幂等键 `media_item_id + organize_task_id` 不变） |
 | 验收 | ① 一条已刮削条目自动产生 `.strm` 并在 Emby `/Items` 可见；② `index-batch` 对 181 条存量执行后，`media_item` 状态分布变为「已入库 182」，`strm_link` 行数与条目数一致；③ 重复执行不产生重复行、不重写内容（幂等） |
 | 依赖 | 取链必须走 115（每个条目一次取链）→ 必须遵守 BR-R1 限速（单并发 + 间隔 + 抖动退避），批量补录按 `internal/ratelimit` 排队 |
 | 风险 | 中——一次批量补录会产生上百次 115 取链，**必须分批 + 限速 + 可中断**，不能一把梭；`.strm` 里的 redirect 地址写死为当前配置的公网入口（换地址时需评估存量重写） |
+| **落地结果（2026-12-30 真机）** | ① **回填**：`pandanexus library --action backfill-pickcode` → `scanned=181 matched=181 updated=181 failed=0`，耗时 8.3s（目录缓存使 115 调用降到「目录数」级：181 条只发了 8 次列目录）。② **匹配口径修正**：115 侧文件**保留原名**（BR-3 只规范目录与中枢侧命名），`organize_task.target_path` 记的是中枢规范名 → 精确匹配必然落空（首次真机跑 181/181 全失败），改为「target 规范名 + src 原始名」双候选（commit `b70ea2e`）。③ **批量入库**：`--action index-batch` → 182 条全部「已入库」、182 个 `.strm` 落盘、182 行 `strm_link`（181 redirect + 1 direct），全部走换链地址（不取直链）。④ **自动入库**：`metadata` 的 `OnScraped` 钩子在刮削落定（done/missing）后触发 `library.Index`（幂等），失败/断供不触发；与刮削落盘的 Emby 刷新**共用同一个带 300s 最小间隔的刷新钩子**。⑤ **线上补建 Emby「电视剧」库**：此前 Emby 只有「电影」库（`/media/电影`），剧集落在 `/media/电视剧` 根本没被扫 → 新建 `CollectionType=tvshows` 的库（**Emby 4.10 的建库端点要 request body，query 参数会被忽略**——第一次建成了 movies 库，已删除后按 OpenAPI schema 重建）；结果 **Series 1 + Episode 181 + Movie 1**，INV-1~4 全 ok。⑥ 播放链路复验：新集目 `.strm` → `/play/<pc>` → 302 → CDN Range **206** |
 
 **本轮新增待办**（不阻塞，已记入 `docs/todo.md`）：
 - `X-Forwarded-Host` 无可信代理白名单（已限制字符集；收紧需新增 config 项与部署口径）
