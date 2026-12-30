@@ -34,6 +34,7 @@ type Config struct {
 	Guard    Guard    `yaml:"guard" json:"guard"`
 	Notifier Notifier `yaml:"notifier" json:"notifier"`
 	Health   Health   `yaml:"health" json:"health"`
+	Capacity Capacity `yaml:"capacity" json:"capacity"`
 }
 
 // Health 是 BR-7 周期巡检与深探测阈值配置（默认值见 Default）。
@@ -50,6 +51,22 @@ type Health struct {
 	FailedTaskThreshold   int     `yaml:"failed_task_threshold" json:"failed_task_threshold"`     // 失败转存任务数告警阈值，默认 5
 	OrganizeStuckMinutes  int     `yaml:"organize_stuck_minutes" json:"organize_stuck_minutes"`   // 待整理滞留时长阈值（分钟），默认 60
 }
+
+// Capacity 是 BR-9 容量与配额采集配置（默认值见 Default）。
+// interval / quota_ttl 用 Go duration 写法（如 10m、30m），yaml.v3 直接按 time.ParseDuration 解析。
+type Capacity struct {
+	Enabled             bool          `yaml:"enabled" json:"enabled"`                             // 是否启用周期容量采集（默认 true）
+	Interval            time.Duration `yaml:"interval" json:"interval"`                           // 采集周期，默认 10m（刷新配额/宿主盘/索引）
+	QuotaTTL            time.Duration `yaml:"quota_ttl" json:"quota_ttl"`                         // 配额缓存周期，默认 30m（BR-R1：窗口内不重复调网盘，失败也计窗口）
+	DiskWarnPercent     float64       `yaml:"disk_warn_percent" json:"disk_warn_percent"`         // 宿主盘/配额 warning 阈值（%），默认 80
+	DiskCriticalPercent float64       `yaml:"disk_critical_percent" json:"disk_critical_percent"` // 宿主盘/配额 critical 阈值（%），默认 90
+}
+
+// DefaultCapacityInterval / DefaultCapacityQuotaTTL 是 BR-9 采集与配额缓存的缺省周期。
+const (
+	DefaultCapacityInterval = 10 * time.Minute
+	DefaultCapacityQuotaTTL = 30 * time.Minute
+)
 
 // Notifier 是外部通知通道配置（BR-7 §1）。
 type Notifier struct {
@@ -438,6 +455,10 @@ func Default() Config {
 			FailedTaskThreshold:   5,
 			OrganizeStuckMinutes:  60,
 		},
+		Capacity: Capacity{
+			Enabled: true, Interval: DefaultCapacityInterval, QuotaTTL: DefaultCapacityQuotaTTL,
+			DiskWarnPercent: 80, DiskCriticalPercent: 90,
+		},
 		Notifier: Notifier{AstrBot: AstrBot{
 			Enabled: false, BaseURL: "http://127.0.0.1:16185", TimeoutSec: 15,
 		}},
@@ -623,6 +644,18 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Health.OrganizeStuckMinutes <= 0 {
 		c.Health.OrganizeStuckMinutes = d.Health.OrganizeStuckMinutes
+	}
+	if c.Capacity.Interval <= 0 {
+		c.Capacity.Interval = d.Capacity.Interval
+	}
+	if c.Capacity.QuotaTTL <= 0 {
+		c.Capacity.QuotaTTL = d.Capacity.QuotaTTL
+	}
+	if c.Capacity.DiskWarnPercent <= 0 {
+		c.Capacity.DiskWarnPercent = d.Capacity.DiskWarnPercent
+	}
+	if c.Capacity.DiskCriticalPercent <= 0 {
+		c.Capacity.DiskCriticalPercent = d.Capacity.DiskCriticalPercent
 	}
 	if strings.TrimSpace(c.Notifier.AstrBot.BaseURL) == "" {
 		c.Notifier.AstrBot.BaseURL = d.Notifier.AstrBot.BaseURL

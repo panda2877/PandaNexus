@@ -1892,7 +1892,8 @@ func verifyBR9(ctx context.Context, st *store.Store, v *verifier, root string) {
 	// 高水位告警
 	qp2 := &countingQuota{n: &calls, total: 100, used: 95}
 	mgr2 := health.NewManager(st, []health.Notifier{health.NewFakeNotifier("cap2")})
-	svc3 := capacity.NewService(st, qp2, nil, mgr2, root, capacity.Config{})
+	// QuotaTTL 传极小值：TTL 判定以库里最近快照为准（BR-R1），避免复用上一段刚写入的 p115 快照而跳过采样。
+	svc3 := capacity.NewService(st, qp2, nil, mgr2, root, capacity.Config{QuotaTTL: time.Nanosecond})
 	_, _ = svc3.Snapshot(ctx)
 	alerts, _ := st.ListAlertStates(ctx, "open")
 	v.check("BR-9", "配额超阈值触发告警", len(alerts) >= 1, fmt.Sprintf("openAlerts=%d", len(alerts)))
