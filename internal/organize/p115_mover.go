@@ -188,11 +188,12 @@ func (f *flexString) UnmarshalJSON(b []byte) error {
 }
 
 type p115ListEntry struct {
-	ID    string // 文件 fid 或目录 cid（目录条目取 JSON 的 cid 字段）
-	CID   string // 原始 JSON cid 字段（目录条目即该目录 cid；文件条目为所在目录 cid）
-	Name  string
-	IsDir bool
-	Size  int64
+	ID       string // 文件 fid 或目录 cid（目录条目取 JSON 的 cid 字段）
+	CID      string // 原始 JSON cid 字段（目录条目即该目录 cid；文件条目为所在目录 cid）
+	Name     string
+	PickCode string // 115 pickcode（文件条目的取直链标识）
+	IsDir    bool
+	Size     int64
 }
 
 // Move 把 115 根目录 (aid=1) 下的 src slash 路径移动到 dst。
@@ -509,12 +510,13 @@ func (m *P115Mover) listDir(ctx context.Context, cookie, cid string) ([]p115List
 		Errno json.RawMessage `json:"errno"`
 		Code  json.RawMessage `json:"code"`
 		Data  []struct {
-			FID   flexString      `json:"fid"`
-			CID   flexString      `json:"cid"`
-			PID   flexString      `json:"pid"`
-			Name  string          `json:"n"`
-			Size  flexString      `json:"s"`
-			IsDir json.RawMessage `json:"is_dir"`
+			FID      flexString      `json:"fid"`
+			CID      flexString      `json:"cid"`
+			PID      flexString      `json:"pid"`
+			Name     string          `json:"n"`
+			PickCode string          `json:"pc"`
+			Size     flexString      `json:"s"`
+			IsDir    json.RawMessage `json:"is_dir"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
@@ -530,7 +532,7 @@ func (m *P115Mover) listDir(ctx context.Context, cookie, cid string) ([]p115List
 	}
 	out := make([]p115ListEntry, 0, len(env.Data))
 	for _, d := range env.Data {
-		e := p115ListEntry{ID: string(d.FID), CID: string(d.CID), Name: d.Name}
+		e := p115ListEntry{ID: string(d.FID), CID: string(d.CID), Name: d.Name, PickCode: d.PickCode}
 		if string(d.CID) != "" && string(d.CID) != string(d.PID) && (string(d.FID) == "" || string(d.FID) == "0") {
 			e.IsDir = true
 			e.ID = string(d.CID)
