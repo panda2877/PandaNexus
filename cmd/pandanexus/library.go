@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"pandanexus/internal/config"
+	"pandanexus/internal/embyclient"
 	"pandanexus/internal/library"
 	"pandanexus/internal/linkprovider"
 	"pandanexus/internal/netdisk"
@@ -112,6 +113,7 @@ func runLibrary(args []string) error {
 		}
 		fmt.Printf("入库完成: item=%d state=%s written=%v url_changed=%v expire_at=%v\n",
 			item.ID, res.State, res.Written, res.URLChanged, res.ExpireAt)
+		triggerEmbyRefresh(ctx, cfg, item)
 	case "reset":
 		if rerr := svc.ResetToRedirect(ctx, item.ID); rerr != nil {
 			return rerr
@@ -169,6 +171,29 @@ func runLibrary(args []string) error {
 		}
 	}
 	return nil
+}
+
+// triggerEmbyRefresh 在 .strm 写入成功后通知 Emby 扫库（BR-5 §6.1）。
+//
+// 「已入库」以 .strm 原子写入成功为准，刷新调用失败只影响 Emby 侧的可见延迟：
+// 只往 stderr 打一行降级提示，不改入库结果、不改条目状态、不返回错误。
+func triggerEmbyRefresh(ctx context.Context, cfg config.Config, item store.MediaItem) {
+	if !cfg.Emby.LibraryRefresh {
+		return
+	}
+	if strings.TrimSpace(cfg.Emby.BaseURL) == "" {
+		fmt.Fprintf(os.Stderr, "emby 刷新跳过: item=%d pickcode=%s 未配置 emby.base_url\n", item.ID, item.P115Pickcode)
+		return
+	}
+	// 用独立的超时上下文：入库可能已耗尽 CLI 主上下文的 60s 预算，
+	// 刷新是入库后的旁路动作，不该因为预算用尽而白跑。
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer rcancel()
+	if err := embyclient.New(cfg.Emby.BaseURL, cfg.Emby.APIKey).Refresh(rctx); err != nil {
+		fmt.Fprintf(os.Stderr, "emby 刷新失败（降级，不改条目状态）: item=%d pickcode=%s %v\n", item.ID, item.P115Pickcode, err)
+		return
+	}
+	fmt.Printf("emby 刷新已触发: item=%d pickcode=%s\n", item.ID, item.P115Pickcode)
 }
 
 // checkStrmLink 探测已存直链（不放取链），把 HTTP 结果归类回写：
