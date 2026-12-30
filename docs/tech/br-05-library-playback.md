@@ -377,16 +377,18 @@ BR-2 转存/跨盘复制 done
 
 **上线验证（xibei16g）**：回填 `scanned=181 matched=181 updated=181 failed=0`；批量入库后 182 条全部「已入库」、182 个 `.strm`（全部换链地址）、182 行 `strm_link`；Emby **Series 1 + Episode 181 + Movie 1**；`guard check` INV-1~4 全 ok；新集目 `.strm` → `/play/<pc>` → 302 → CDN Range 206。
 
-### 16. BR-5 仍未闭合的项（2026-12-30）
+### 16. BR-5 仍未闭合的项（2026-12-30；同日晚 #3~#8 全部收尾）
 
 | # | 项 | 阻塞在 | 说明 |
 |---|---|---|---|
 | 1 | ~~V-1 / W-7 局域网端真实客户端起播~~ | **已关闭（2026-12-30 用户定）** | 当前阶段不迁移盒子、只在公网服务器部署，局域网端起播不再作为待办；公网端已验（302 原样、Range 206、不代理、不转码） |
 | 2 | ~~M-7 / W-8 剩余子项~~ | **已关闭（2026-12-30 用户定）** | 当前阶段不再追踪「MP 插件清单 / 现状 `.strm` 由谁生成 / 115 请求是否走代理」；神医助手子项已确认「服务器未安装」→ 不适用 |
-| 3 | **BR-A5 / BR-A9 比例证据未产出** | 我方可做 | §12 的验收口径已定（≥99%），但目前只有单条演练证据（B-4.x）；需一次基线扫描 + 降级演练的**比例统计与归因**报告落 `report` 表 |
-| 4 | 失效比例告警阈值初值 1% | 待实测调 | `playback.invalid_alert_ratio` 已可配，默认 1%；样本量起来后按实际分布调 |
-| 5 | `X-Forwarded-Host` 无可信代理白名单 | 我方可做（需新增 config 项） | 转发头无条件信任 → 可构造任意 host 的 302（已限字符集）；收紧需「可信代理网段/网段白名单」配置 |
-| 6 | 降级条目不能直接重新入库 | 我方可做 | `Index` 走单向推进；需先续签成功自动恢复才能重入库 |
-| 7 | Emby 剧集库是本次新建的 | 迁移时 | 迁移盒子需重建电影/电视剧两个库，且建库端点要 request body（query 参数会被忽略） |
-| 8 | 老条目「扬名立万」是 direct 模式 | 我方可做 | `.strm` 内是 CDN 直链（UA 绑定、随过期失效），与 181 条 redirect 不一致；要么批量重置为 redirect，要么继续靠巡检续期 |
+| 3 | ~~BR-A5 / BR-A9 比例证据未产出~~ | **已完成（2026-12-30）** | 新增 `internal/playbackdrill` + CLI `library --action baseline-scan\|degrade-drill`，比例/归因报告落 `report` 表；线上基线 182/182 ok（100%）、降级演练 3/3（100%）。见 `docs/tech/br-05-playback-drill.md` |
+| 4 | ~~失效比例告警阈值初值 1%~~ | **已关闭（2026-12-30）** | `playback.invalid_alert_ratio=0.01` 经线上基线复核（182 条全 ok）保持；样本变大后再调 |
+| 5 | ~~`X-Forwarded-Host` 无可信代理白名单~~ | **已完成（2026-12-30）** | 新增 `playback.trusted_proxies`（默认回环 `127.0.0.1/32`、`::1/128`，非法值启动报错）；仅直连对端命中才采信 XFH/XFP；gateway 对不可信入站重建转发头。见 `docs/tech/br-05-trusted-proxies.md` |
+| 6 | ~~降级条目不能直接重新入库~~ | **已完成（2026-12-30）** | `CanIndex` 放行降级(`link_invalid`)直接重入库并清空 `failure_kind`；失效(`resource_deleted`)仍终态拒绝且零副作用 |
+| 7 | ~~Emby 剧集库重建能力~~ | **已完成（2026-12-30）** | 新增 `pandanexus emby --action ensure-libraries [--dry-run] [--media-mount /media]`：列库/幂等建库（request body），线上 dry-run/real 均 existing 电影+电视剧。见 `docs/tech/emby-libraries.md` |
+| 8 | ~~老条目「扬名立万」是 direct 模式~~ | **已完成（2026-12-30）** | 新增 `library --action reset-direct [--pickcode PC]`，线上已执行：182 条全部 redirect（含扬名立万），重复执行幂等 |
+
+> 2026-12-30 晚 6 个子代理（worktree 隔离）并行完成 #3~#8，合并提交 `53c3ffa`(#6) / `4e9db6e`(#4) / `8786a6b`(#5) / `8e3b5e4`(#7) / `3ea8203`(#8) / `bb6c586`(#3)，`verify` PASS=152。部署 `bb6c586` 后真机验收：基线扫描 182/182 ok；降级演练（停中枢）3/3 通过；`ensure-libraries` 双库 existing；`reset-direct` 后 182 条全 redirect；临时库验证 #6 降级重入库成功/失效拒绝且零副作用。详见 `docs/todo.md` §五。
 
