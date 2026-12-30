@@ -54,6 +54,8 @@ ssh xibei16g 'chmod +x /opt/pandanexus/bin/pandanexus.new && mv -f /opt/pandanex
 
 配置文件改动后：`scp deploy/config.example.yaml xibei16g:/opt/pandanexus/config.yaml` 后 `systemctl restart pandanexus`（真实 config 里已填的密钥项不要用 example 覆盖）。
 
+**时区**：xibei16g 系统时区已设为 `Asia/Shanghai`（`timedatectl set-timezone Asia/Shanghai`）。夜间执行窗口配置 `transfer.night_window: "02:00-08:00"` + `transfer.night_window_tz: "Asia/Shanghai"`（显式指定判定时区，避免宿主时区变化导致窗口错位）。
+
 ## 迁移到 8G 盒子
 
 要动的东西只有三处：
