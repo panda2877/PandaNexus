@@ -36,9 +36,6 @@ func FromConfig(c config.Transfer, nd config.Netdisk) Config {
 	if c.QuarkTempDir != "" {
 		cfg.QuarkTempDir = c.QuarkTempDir
 	}
-	if c.BaiduTempDir != "" {
-		cfg.BaiduTempDir = c.BaiduTempDir
-	}
 	if id := strings.TrimSpace(nd.P115OrganizeCID); id != "" {
 		cfg.P115OrganizeCID = id
 	}

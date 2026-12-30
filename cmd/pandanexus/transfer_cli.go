@@ -23,7 +23,7 @@ func runTransfer(args []string) error {
 	cfgPath := fs.String("config", "/opt/pandanexus/config.yaml", "配置文件路径")
 	urlStr := fs.String("url", "", "分享链接（含提取码）")
 	dir := fs.String("dir", "/待整理", "115 目标目录")
-	kind := fs.String("kind", "crosspan", "任务类型 share|crosspan|baidu_crosspan")
+	kind := fs.String("kind", "crosspan", "任务类型 share|crosspan")
 	doRun := fs.Bool("run", true, "提交后立即执行一次 worker")
 	timeout := fs.Duration("timeout", 30*time.Minute, "超时")
 	if err := fs.Parse(args); err != nil {
@@ -49,8 +49,7 @@ func runTransfer(args []string) error {
 	p115Cli := netdisk.NewP115()
 	p115Adapter := transfer.NewP115Adapter(p115Cli, cred)
 	quark := transfer.NewQuarkAdapter(cred, cfg.Transfer.QuarkTempDir)
-	baidu := transfer.NewBaiduAdapter(cred, cfg.Transfer.BaiduTempDir)
-	svc := transfer.NewServiceWithBaidu(st, p115Adapter, quark, baidu, transfer.NewHTTPDownloader(http.DefaultClient), cred, transfer.FromConfig(cfg.Transfer, cfg.Netdisk))
+	svc := transfer.NewService(st, p115Adapter, quark, transfer.NewHTTPDownloader(http.DefaultClient), cred, transfer.FromConfig(cfg.Transfer, cfg.Netdisk))
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()

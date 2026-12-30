@@ -44,9 +44,9 @@ func TestParsePastedLink(t *testing.T) {
 			panType: "quark", landing: LandingTransfer, code: "xy9z", wantURL: "https://pan.quark.cn/s/abc123?pwd=xy9z",
 		},
 		{
-			name:    "百度可落地",
+			name:    "百度仅展示",
 			input:   "链接: https://pan.baidu.com/s/1abcDEF?pwd=1234 提取码: 1234",
-			panType: "baidu", landing: LandingTransfer, code: "1234", wantURL: "https://pan.baidu.com/s/1abcDEF?pwd=1234",
+			panType: "baidu", landing: LandingDisplay, code: "1234", display: true, wantURL: "https://pan.baidu.com/s/1abcDEF?pwd=1234",
 		},
 		{
 			name:    "阿里云盘仅展示",

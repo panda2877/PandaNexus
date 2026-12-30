@@ -140,8 +140,8 @@ func detectURLClass(u *url.URL) linkClass {
 		return linkClass{PanType: "quark", Landing: LandingTransfer, Valid: true}
 	case host == "pan.baidu.com" || host == "yun.baidu.com" || host == "eyun.baidu.com":
 		return linkClass{
-			PanType: "baidu", Landing: LandingTransfer, Valid: true,
-			Provider: "百度网盘", Note: "百度网盘分享：转存到百度后跨盘复制到 115（需在 /netdisk 绑定百度 Cookie）",
+			PanType: "baidu", Landing: LandingDisplay, DisplayOnly: true,
+			Provider: "百度网盘", Note: "百度网盘仅做发现，当前不落地", Valid: true,
 		}
 	}
 	for _, item := range otherNetdiskHosts {
@@ -201,11 +201,11 @@ func classifyRawURL(raw string) linkClass {
 
 func landingForPanType(panType string) string {
 	switch panType {
-	case "115", "quark", "baidu":
+	case "115", "quark":
 		return LandingTransfer
 	case "magnet", "torrent":
 		return LandingOffline
-	case "other":
+	case "baidu", "other":
 		return LandingDisplay
 	default:
 		return ""
@@ -213,7 +213,7 @@ func landingForPanType(panType string) string {
 }
 
 func isDisplayOnlyPanType(panType string) bool {
-	return panType == "other"
+	return panType == "baidu" || panType == "other"
 }
 
 // extractCodeFromURL 从 URL query 中提取提取码（?pwd= 优先，其次 115 的 ?password=）。

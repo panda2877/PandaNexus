@@ -476,11 +476,15 @@ func (s *Server) doPaste(ctx context.Context, raw string) (pasteResponse, int) {
 		}
 	}
 
-	// 仅展示：其他网盘（百度 2026-12-29 起可落地，走跨盘复制）
-	if pl.DisplayOnly || pl.Landing == search.LandingDisplay || pl.PanType == "other" {
+	// 仅展示：百度 / 其他网盘
+	if pl.DisplayOnly || pl.Landing == search.LandingDisplay || pl.PanType == "baidu" || pl.PanType == "other" {
 		note := pl.Note
 		if note == "" {
-			note = "识别为其他网盘，暂不支持落地"
+			if pl.PanType == "baidu" {
+				note = "百度网盘仅做发现，当前不落地"
+			} else {
+				note = "识别为其他网盘，暂不支持落地"
+			}
 		}
 		rec.Landing = search.LandingDisplay
 		rec.State = "recorded"
@@ -548,11 +552,8 @@ func (s *Server) doPaste(ctx context.Context, raw string) (pasteResponse, int) {
 		return resp, http.StatusBadGateway
 	}
 	kind := "share"
-	switch pl.PanType {
-	case "quark":
+	if pl.PanType == "quark" {
 		kind = "crosspan"
-	case "baidu":
-		kind = "baidu_crosspan"
 	}
 	task, created, err := s.transfer.Submit(ctx, pl.URL, defaultSearchDir, kind)
 	if err != nil {
@@ -577,8 +578,6 @@ func (s *Server) doPaste(ctx context.Context, raw string) (pasteResponse, int) {
 		resp.Message = fmt.Sprintf("该链接已在库 / 已有进行中的任务 #%d", task.ID)
 	} else if kind == "crosspan" {
 		resp.Message = fmt.Sprintf("已创建夸克→115 跨盘复制任务 #%d", task.ID)
-	} else if kind == "baidu_crosspan" {
-		resp.Message = fmt.Sprintf("已创建百度→115 跨盘复制任务 #%d", task.ID)
 	} else {
 		resp.Message = fmt.Sprintf("已创建转存任务 #%d", task.ID)
 	}

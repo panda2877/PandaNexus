@@ -148,9 +148,6 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	// 夸克绑定（BR-2 §2：夸克只做中转）。
 	s.mux.HandleFunc("POST /netdisk/quark/cookie", s.withAuth(s.handleQuarkCookieBind))
 	s.mux.HandleFunc("POST /netdisk/quark/unbind", s.withAuth(s.handleQuarkUnbind))
-	// 百度绑定（BR-1 百度落地：百度只做中转，跨盘复制用）。
-	s.mux.HandleFunc("POST /netdisk/baidu/cookie", s.withAuth(s.handleBaiduCookieBind))
-	s.mux.HandleFunc("POST /netdisk/baidu/unbind", s.withAuth(s.handleBaiduUnbind))
 	return s
 }
 

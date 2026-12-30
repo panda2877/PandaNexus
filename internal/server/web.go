@@ -173,7 +173,7 @@ func init() {
 <div class="card">
 <form method="post" action="/transfers">
   <p>分享链接 <input type="text" name="share_url" placeholder="https://..." style="width:60%" required></p>
-  <p>任务类型 <select name="kind"><option value="share">分享转存（→115）</option><option value="crosspan">跨盘复制（夸克→115）</option><option value="baidu_crosspan">跨盘复制（百度→115）</option></select></p>
+  <p>任务类型 <select name="kind"><option value="share">分享转存（→115）</option><option value="crosspan">跨盘复制（夸克→115）</option></select></p>
   <p>目标目录 <input type="text" name="target_dir" value="{{.TargetDir}}" style="width:60%" required></p>
   <button>提交</button>
 </form>
@@ -717,7 +717,6 @@ func (s *Server) prepareWeb() {
 			p115Adapter = transfer.NewP115Adapter(s.p115, s.cred)
 		}
 		quark := transfer.NewQuarkAdapter(s.cred, s.cfg.Transfer.QuarkTempDir)
-		baidu := transfer.NewBaiduAdapter(s.cred, s.cfg.Transfer.BaiduTempDir)
 		tcfg := transfer.FromConfig(s.cfg.Transfer, s.cfg.Netdisk)
 		// BR-1 云下载目录：app_setting（/netdisk 页面选择的 netdisk.p115.dir.download）优先，config 兜底。
 		if ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second); cancel != nil {
@@ -730,7 +729,7 @@ func (s *Server) prepareWeb() {
 				o.TriggerScan()
 			}
 		}
-		s.transfer = transfer.NewServiceWithBaidu(s.st, p115Adapter, quark, baidu, transfer.NewHTTPDownloader(http.DefaultClient), s.cred, tcfg)
+		s.transfer = transfer.NewService(s.st, p115Adapter, quark, transfer.NewHTTPDownloader(http.DefaultClient), s.cred, tcfg)
 	}
 	if s.agg == nil {
 		// BR-1：从配置的来源清单 + 已采纳的上游来源构建可插拔来源表（BuildSources 合并前为契约桩）。

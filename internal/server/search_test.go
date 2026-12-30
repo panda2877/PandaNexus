@@ -79,7 +79,7 @@ func sampleItems() []search.Item {
 		},
 		{
 			Title: "某剧 百度网盘", ShareURL: "https://pan.baidu.com/s/1xyz", PanType: "baidu",
-			Landing: search.LandingTransfer, Quality: "720p", ExtractCode: "8848",
+			Quality: "720p", ExtractCode: "8848",
 		},
 	}
 }
@@ -157,7 +157,7 @@ func TestSearchPageGroupedRenderingAndButtons(t *testing.T) {
 		"dmhy", "成功", "3 条",
 		"星际穿越 4K 国英双语", "4K", "18GB", "2026-01-02", "x7y8",
 		"已在库", "媒体库已有同片名",
-		"转存", "离线到 115", "复制链接", "8848",
+		"转存", "离线到 115", "复制链接", "仅展示，不落地",
 		"标签" + "不存在", // placeholder replaced below
 	}
 	must = must[:len(must)-1]
