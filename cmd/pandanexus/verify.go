@@ -763,6 +763,7 @@ func verifyBR3(ctx context.Context, st *store.Store, v *verifier, root string) {
 
 func verifyBR4(ctx context.Context, st *store.Store, v *verifier, root string) {
 	fmt.Println("BR-4 元数据刮削")
+	verifyBR4Assets(ctx, st, v, root)
 	fakeScraper := &metadata.FakeScraper{
 		Cards: map[int64]metadata.Card{
 			157336: {TMDBID: 157336, Kind: "movie", Title: "星际穿越", OriginalTitle: "Interstellar", Year: 2014,
@@ -819,6 +820,12 @@ func verifyBR4(ctx context.Context, st *store.Store, v *verifier, root string) {
 	// 缺失标记与命中率统计（BR-4.4 / BR-A4）
 	missing, _ := st.CountMetadataMissing(ctx)
 	v.check("BR-4", "缺失条目已标记", missing >= 1, fmt.Sprintf("missing=%d", missing))
+	// 缺失记录按类型区分（BR-4.4：网络故障 ≠ 源断供）
+	notFound, lerr := st.ListMetadataMissingByKind(ctx, store.MissingKindNotFound, 10)
+	counts, cerr := st.MissingKindCounts(ctx)
+	v.check("BR-4", "缺失记录按类型区分（未命中落 not_found，可按类型筛选与统计）",
+		lerr == nil && cerr == nil && len(notFound) >= 1 && counts[store.MissingKindNotFound] >= 1,
+		fmt.Sprintf("not_found=%d counts=%v", counts[store.MissingKindNotFound], counts))
 	total, hits, avg, _ := st.ScrapeSummary(ctx)
 	v.check("BR-4", "命中来源与耗时已记录", total > 0 && hits > 0 && avg >= 0,
 		fmt.Sprintf("total=%d hits=%d avg=%dms", total, hits, avg))
@@ -860,6 +867,65 @@ func verifyBR4(ctx context.Context, st *store.Store, v *verifier, root string) {
 		r6err == nil && r6.State == metadata.StateSuspendedNetwork && deadSvc.Suspended() &&
 			!fileExists(filepath.Join(root, "电影", "断网真实", "movie.nfo")),
 		fmt.Sprintf("state=%s err=%v", r6.State, r6err))
+}
+
+// verifyBR4Assets 校验 BR-4 §3 的可选落地项：logo / 剧照 / 演员头像按 Emby 本地图片
+// 命名落地，且**取图失败不影响 nfo 落地**（降级只记日志）。
+func verifyBR4Assets(ctx context.Context, st *store.Store, v *verifier, root string) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/movie/157336", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":157336,"title":"星际穿越","original_title":"Interstellar","release_date":"2014-11-05","overview":"一支探险队穿越虫洞寻找新家园。","poster_path":"/p.jpg","backdrop_path":"/bd.jpg","genres":[{"name":"科幻"}]}`))
+	})
+	mux.HandleFunc("/movie/157336/images", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"logos":[{"file_path":"/logo.png","iso_639_1":"zh"}],"backdrops":[{"file_path":"/bd.jpg"},{"file_path":"/bd2.jpg"},{"file_path":"/bd3.jpg"}],"posters":[{"file_path":"/p.jpg"}]}`))
+	})
+	mux.HandleFunc("/movie/157336/credits", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"cast":[{"id":99,"name":"演员甲","character":"主角","order":0}]}`))
+	})
+	mux.HandleFunc("/person/99/images", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"profiles":[{"file_path":"/face.jpg"}]}`))
+	})
+	mux.HandleFunc("/t/p/", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("\xff\xd8IMG"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	scraper := metadata.NewTMDBScraper(metadata.TMDBConfig{
+		APIKey: "verify-key", BaseURL: srv.URL, ImageBaseURL: srv.URL + "/t/p",
+		Assets: metadata.AssetsConfig{
+			Enabled: true, Logo: true, Stills: true, PersonHeadshots: true,
+			MaxStills: 2, MaxHeadshots: 1,
+		},
+	})
+	svc := metadata.NewService(st, scraper, metadata.Config{Root: root})
+	item, _ := st.InsertMediaItem(ctx, store.MediaItem{Kind: "movie", Title: "带图条目"})
+	res, err := svc.Scrape(ctx, metadata.Request{MediaItemID: item, TMDBID: 157336, Kind: "movie", DirRel: "电影/带图 (2014)"})
+	dir := filepath.Join(root, "电影", "带图 (2014)")
+	v.check("BR-4", "可选落地项：logo / 剧照 / 演员头像按 Emby 命名落地",
+		err == nil && res.State == metadata.StateDone &&
+			fileExists(filepath.Join(dir, metadata.LogoFileName("png"))) &&
+			fileExists(filepath.Join(dir, metadata.StillFileName(1, "jpg"))) &&
+			fileExists(filepath.Join(dir, metadata.PersonFileName("演员甲", "jpg"))),
+		fmt.Sprintf("state=%s err=%v", res.State, err))
+	v.check("BR-4", "可选落地项：主背景不被剧照覆盖（fanart.jpg 保留，剧照从 fanart_2.jpg 起）",
+		fileExists(filepath.Join(dir, "fanart.jpg")) && !fileExists(filepath.Join(dir, "fanart_1.jpg")))
+
+	// 关闭总开关 → 不请求、不落地附加图片
+	off := metadata.NewTMDBScraper(metadata.TMDBConfig{
+		APIKey: "verify-key", BaseURL: srv.URL, ImageBaseURL: srv.URL + "/t/p",
+	})
+	offSvc := metadata.NewService(st, off, metadata.Config{Root: root})
+	item2, _ := st.InsertMediaItem(ctx, store.MediaItem{Kind: "movie", Title: "无图条目"})
+	res2, err2 := offSvc.Scrape(ctx, metadata.Request{MediaItemID: item2, TMDBID: 157336, Kind: "movie", DirRel: "电影/无图 (2014)"})
+	dir2 := filepath.Join(root, "电影", "无图 (2014)")
+	v.check("BR-4", "可选落地项关闭时只落 nfo/海报/背景",
+		err2 == nil && res2.State == metadata.StateDone &&
+			fileExists(filepath.Join(dir2, "movie.nfo")) &&
+			!fileExists(filepath.Join(dir2, metadata.LogoFileName("png"))) &&
+			!fileExists(filepath.Join(dir2, metadata.StillFileName(1, "jpg"))),
+		fmt.Sprintf("state=%s err=%v", res2.State, err2))
+
 }
 
 // ---------- BR-5 ----------

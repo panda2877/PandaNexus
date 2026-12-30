@@ -181,9 +181,37 @@
 - [x] TMDB API Key 实际值 → **已解决（2026-12-29）**：用户提供的 v4 Read Access Token 已写入 `tmdb.api_key`（`eyJ` 开头，代码自动按 `Authorization: Bearer` 处理）
 - [x] 线上代理地址与凭据 → **已解决（2026-12-30）**：宿主跑 mihomo（只绑 127.0.0.1），中枢 `proxy.url` + `proxy.routes` + 控制口出网管理（详见 [br-07-health-alerting.md](br-07-health-alerting.md) §2）
 - [x] 刮削并发与间隔数值 → **已定（2026-12-30 实测）**：单并发 + 最小间隔 800ms±50% 抖动（比方案 §4 的「2 并发」保守，符合 BR-R1 风控优先）；实测单条电影 6–17s、剧集 70–80s
-- [ ] 可选落地项（logo / 演员头像 / 剧照）是否开启 → **待用户拍板**（默认关）
+- [x] 可选落地项（logo / 演员头像 / 剧照）是否开启 → **已决定开启**（2026-12-30 用户拍板）。实现形态：`metadata.assets` 开关段（默认全关，服务器上打开），logo 落 `clearlogo.png`、剧照落 `fanart_2.jpg` 起、演员头像落 `person/<名>.jpg`，与 nfo 同目录；图片取不到**不影响** nfo 落地（降级只记日志）
 - [ ] 缺失记录的类型区分：「网络故障导致的缺失」与「TMDB 真断供」目前靠 `metadata_missing.reason` 文本区分（`fetch_error:` / `tmdb_not_found`），未做显式分类与页面筛选
 - [ ] 2 并发：方案 §4 的目标值，当前按 BR-R1 取单并发；若全量重刮耗时吃紧（181 条按单并发约 45 分钟起），可调 `metadata.min_gap_ms` 与并发闸
+
+### 可选落地项与缺失分类（2026-12-30 落地）
+
+**可选落地项（logo / 剧照 / 演员头像）**——`metadata.assets` 开关段（默认全关，服务器上已打开）：
+
+| 类别 | 落地文件名 | 取图来源 |
+|---|---|---|
+| logo | `clearlogo.<ext>` | `GET /movie\|tv/{id}/images` 的 `logos[]`（优先 PNG） |
+| 剧照 | `fanart_2.jpg` 起（`fanart.jpg` 保留为主背景，不覆盖；与详情 `backdrop_path` 相同的那张跳过） | 同上接口的 `backdrops[]` |
+| 演员头像 | `person/<演员名>.<ext>`（演员名清洗：非法字符→`_`，最长 80） | `GET /movie\|tv/{id}/credits` → `GET /person/{id}/images` 的 `profiles[]` |
+
+- 全部与 nfo/poster/fanart **同目录**；数量上限 `max_stills`（默认 3）/ `max_headshots`（默认 5）。
+- **取图失败不影响 nfo 落地**（只记日志并计入 `WriteResult.AssetErrors`）；写盘失败同样不判刮削失败。
+- 下载全部经既有 ratelimit 节流器；附加图片有 5 分钟短期缓存，避免语言回退时重复出网。
+- 真机实测（xibei16g，真实 TMDB）：`扬名立万` 落 `clearlogo.png`(135K) + `fanart_2.jpg`(45K) + `person/尹正.jpg`、`person/邓家佳.jpg`、`person/喻恩泰.jpg`，单条耗时 8.6s。
+
+**缺失记录按类型区分**（BR-4.4：网络故障 ≠ 源断供）：
+
+| kind | 含义 |
+|---|---|
+| `not_found` | TMDB 未命中（真断供） |
+| `fetch_error` | 取数/网络失败 |
+| `write_error` | 落盘失败 |
+| `unknown` | 兜底（含历史旧行） |
+
+- 出网不可达仍走**挂起**、不写缺失记录（BR-4 §5 语义不变）。
+- 接口：`GET /api/v1/metadata/missing?kind=not_found` 过滤（非法值 400）；`GET /api/v1/metadata/overview` 返回 `missing_by_kind` 分布。
+- 页面：缺失表格加「类型」列 + 按类型过滤下拉（各类型带数量）。
 
 ## 落地补记（2026-12-30）
 

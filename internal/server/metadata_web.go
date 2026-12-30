@@ -220,7 +220,7 @@ func (s *Server) metadataViewFor(r *http.Request) metadataView {
 			for _, m := range rows {
 				v.Missing = append(v.Missing, metadataMissingView{
 					MetadataMissingRecord: m,
-					KindLabel:              missingKindLabel(m.MissingKind),
+					KindLabel:             missingKindLabel(m.MissingKind),
 				})
 			}
 		}

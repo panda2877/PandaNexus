@@ -81,6 +81,14 @@ metadata:                     # BR-4 元数据刮削（nfo + 图片落 media.roo
   max_image_mb: 10            # 单张图片下载上限（MB）
   resume_interval_sec: 300    # 挂起后的恢复探测间隔（秒）；恢复后自动续跑
   batch_limit: 200            # 「全部重刮」单批条目上限
+  emby_refresh_min_gap_sec: 300   # 刮削落盘后触发 Emby 库刷新的最小间隔（秒；INV-1 已关实时监视器，必须显式刷新）
+  assets:                     # 可选落地项（BR-4 §3；取图失败不影响 nfo 落地）
+    enabled: false            # 总开关：关闭时完全不请求附加图片
+    logo: false               # clearlogo.<ext>（logo）
+    stills: false             # fanart_2.jpg 起（剧照；fanart.jpg 已是主背景，不覆盖）
+    person_headshots: false   # person/<演员名>.jpg（演员头像）
+    max_stills: 3             # 单条目最多几张剧照
+    max_headshots: 5          # 单条目最多几个演员头像
 
 netdisk:
   p115_cookie: ""

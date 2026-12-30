@@ -46,6 +46,11 @@ func (s *Server) prepareMetadata() {
 		BackoffBase: time.Duration(s.cfg.Metadata.BackoffBaseMS) * time.Millisecond,
 		BackoffMax:  time.Duration(s.cfg.Metadata.BackoffMaxMS) * time.Millisecond,
 	})
+	// BR-4 §3 可选落地项（logo / 剧照 / 演员头像）：默认全关；子开关开着但总开关关着要告警（防「配了却没落地」）。
+	ab := s.cfg.Metadata.Assets
+	if !ab.Enabled && (ab.Logo || ab.Stills || ab.PersonHeadshots) {
+		log.Printf("metadata: 可选落地项子开关已开但 metadata.assets.enabled=false，不落地附加图片")
+	}
 	scraper := metadata.NewTMDBScraper(metadata.TMDBConfig{
 		APIKey:        apiKey,
 		Lang:          s.cfg.TMDB.Lang,
@@ -56,6 +61,14 @@ func (s *Server) prepareMetadata() {
 		Limiter:       limiter,
 		FailThreshold: s.cfg.Metadata.FailThreshold,
 		MaxImageBytes: int64(s.cfg.Metadata.MaxImageMB) << 20,
+		Assets: metadata.AssetsConfig{
+			Enabled:         ab.Enabled,
+			Logo:            ab.Logo,
+			Stills:          ab.Stills,
+			PersonHeadshots: ab.PersonHeadshots,
+			MaxStills:       ab.MaxStills,
+			MaxHeadshots:    ab.MaxHeadshots,
+		},
 	})
 	svc := metadata.NewService(s.st, scraper, metadata.Config{Root: s.cfg.Media.Root})
 	svc.SetProber(scraper)
