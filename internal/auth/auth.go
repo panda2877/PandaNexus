@@ -11,6 +11,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 	"time"
 
 	"pandanexus/internal/store"
@@ -32,7 +34,8 @@ const (
 // Config 是认证参数。
 type Config struct {
 	SessionTTL time.Duration // 会话有效期，默认 7 天
-	LockWindow time.Duration // 失败统计窗口，默认 15 分钟
+	LockWindow time.Duration // 失败统计窗口（也是首档锁定/退避基数），默认 15 分钟
+	LockMax    time.Duration // 指数退避封顶，默认 24 小时；<=0 时使用 24 小时
 	MaxFails   int           // 窗口内允许失败次数，默认 5
 	Now        func() time.Time
 }
@@ -53,6 +56,9 @@ func NewService(st *store.Store, cfg Config) *Service {
 	}
 	if cfg.MaxFails <= 0 {
 		cfg.MaxFails = 5
+	}
+	if cfg.LockMax <= 0 {
+		cfg.LockMax = 24 * time.Hour
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -100,31 +106,53 @@ func (s *Service) HasAccount(ctx context.Context) bool {
 }
 
 // Authenticate 校验口令，成功创建会话并记登录日志；失败限速（BR-10.7）。
+//
+// 限速口径：同 IP 或同账号在 LockWindow 内的失败次数达到 MaxFails 后进入临时锁定；
+// 超过阈值后每次继续失败按失败次数指数退避（LockWindow × 2^(fails-MaxFails)，封顶 LockMax），
+// 锁定起点为最近一次失败时间。所有尝试（含被锁定拒绝的尝试）都记 login_log。
 func (s *Service) Authenticate(ctx context.Context, username, password, ip, ua string) (string, error) {
+	now := s.cfg.Now()
+	logAttempt := func(ok bool) {
+		_ = s.st.InsertLoginLog(ctx, store.LoginLog{
+			Username: username, IP: ip, UA: ua, OK: ok,
+			CreatedAt: now.UTC().Format(time.RFC3339Nano),
+		})
+	}
+	// 退避统计窗口取 LockMax（默认 24h），保证超过 LockWindow 的连续失败仍能逐级延长锁定；
+	// 是否仍处于锁定期由「最近一次失败时间 + 当前档位锁定时长」决定。
+	window := s.cfg.LockMax
+	if window < s.cfg.LockWindow {
+		window = s.cfg.LockWindow
+	}
+	fails, _ := s.st.CountRecentLoginFailures(ctx, username, ip, now.Add(-window))
+	if fails >= s.cfg.MaxFails {
+		lockDur := s.lockDuration(fails)
+		last, ok, err := s.st.LatestLoginFailureAt(ctx, username, ip)
+		if err != nil || ok {
+			if err != nil || !ok || now.Sub(last) < lockDur {
+				logAttempt(false)
+				return "", ErrTooManyAttempts
+			}
+		}
+	}
 	acc, err := s.st.GetAccount(ctx, username)
 	if err != nil {
-		_ = s.st.InsertLoginLog(ctx, store.LoginLog{Username: username, IP: ip, UA: ua, OK: false})
+		logAttempt(false)
 		return "", ErrInvalidCredentials
-	}
-	now := s.cfg.Now()
-	fails, _ := s.st.CountRecentLoginFailures(ctx, username, ip, now.Add(-s.cfg.LockWindow))
-	if fails >= s.cfg.MaxFails {
-		_ = s.st.InsertLoginLog(ctx, store.LoginLog{Username: username, IP: ip, UA: ua, OK: false})
-		return "", ErrTooManyAttempts
 	}
 	hash, _, err := HashPassword(password, acc.PWSalt)
 	if err != nil {
 		return "", err
 	}
 	if subtle.ConstantTimeCompare([]byte(hash), []byte(acc.PWHash)) != 1 {
-		_ = s.st.InsertLoginLog(ctx, store.LoginLog{Username: username, IP: ip, UA: ua, OK: false})
+		logAttempt(false)
 		return "", ErrInvalidCredentials
 	}
 	token, err := randomToken(32)
 	if err != nil {
 		return "", err
 	}
-	_ = s.st.InsertLoginLog(ctx, store.LoginLog{Username: username, IP: ip, UA: ua, OK: true})
+	logAttempt(true)
 	if err := s.st.CreateSession(ctx, store.Session{
 		Token: token, Username: username,
 		ExpiresAt: now.Add(s.cfg.SessionTTL).UTC().Format(time.RFC3339),
@@ -132,6 +160,28 @@ func (s *Service) Authenticate(ctx context.Context, username, password, ip, ua s
 		return "", err
 	}
 	return token, nil
+}
+
+// lockDuration 计算指数退避档位的锁定时长：LockWindow × 2^(fails-MaxFails)，封顶 LockMax。
+func (s *Service) lockDuration(fails int) time.Duration {
+	extra := fails - s.cfg.MaxFails
+	if extra < 0 {
+		extra = 0
+	}
+	if extra > 12 { // 防止位移溢出；正常早已被 LockMax 封顶
+		extra = 12
+	}
+	d := s.cfg.LockWindow
+	for i := 0; i < extra; i++ {
+		if d >= s.cfg.LockMax {
+			return s.cfg.LockMax
+		}
+		d *= 2
+	}
+	if d > s.cfg.LockMax {
+		d = s.cfg.LockMax
+	}
+	return d
 }
 
 // Verify 校验会话 cookie。
@@ -170,13 +220,80 @@ func randomToken(n int) (string, error) {
 type ExposureItem = store.ExposureItem
 
 // DefaultExposures 返回默认暴露面清单：只开中枢入口一个口；Emby 原生、SSH 等不公网暴露。
-func DefaultExposures(entryPort string, embyPort string, sshPort string) []store.ExposureItem {
+//
+// entryAddr / embyAddr / sshAddr 是完整监听地址（host:port）；为兼容旧调用也接受纯端口
+// （如 "8080"），此时按各自默认绑定主机补全（入口/SSH 为 0.0.0.0，Emby 为 127.0.0.1）。
+// 「是否公网可见」按实际监听地址判定：回环地址不对外；入口由 gateway.addr 决定（0.0.0.0 视为对外）。
+func DefaultExposures(entryAddr string, embyAddr string, sshAddr string) []store.ExposureItem {
+	entry := normalizeExposureAddr(entryAddr, "0.0.0.0", "8080")
+	emby := normalizeExposureAddr(embyAddr, "127.0.0.1", "8096")
+	ssh := normalizeExposureAddr(sshAddr, "0.0.0.0", "22")
+	entryPublic := listenAddrPublic(entry)
+	embyPublic := listenAddrPublic(emby)
 	return []store.ExposureItem{
-		{Service: "pandanexus entry", Addr: "0.0.0.0:" + entryPort, PublicVisible: true, AuthState: "central-session", RiskLevel: "medium"},
-		{Service: "emby (via entry /emby)", Addr: "entry/emby", PublicVisible: true, AuthState: "emby-native", RiskLevel: "medium"},
-		{Service: "emby native", Addr: "127.0.0.1:" + embyPort, PublicVisible: false, AuthState: "emby-native", RiskLevel: "low"},
-		{Service: "ssh", Addr: "0.0.0.0:" + sshPort, PublicVisible: false, AuthState: "key/password", RiskLevel: "medium"},
+		{Service: "pandanexus entry", Addr: entry, PublicVisible: entryPublic, AuthState: "central-session", RiskLevel: "medium"},
+		{Service: "emby (via entry /emby)", Addr: "entry/emby", PublicVisible: entryPublic, AuthState: "emby-native", RiskLevel: "medium"},
+		{Service: "emby native", Addr: emby, PublicVisible: embyPublic, AuthState: "emby-native", RiskLevel: "low"},
+		// BR-10.6：SSH 仅对局域网开放、不经 frp 暴露，因此「公网可见」恒为 false。
+		{Service: "ssh", Addr: ssh, PublicVisible: false, AuthState: "key/password", RiskLevel: "medium"},
 	}
+}
+
+// normalizeExposureAddr 把地址归一为 host:port；空值/纯端口/不带主机的地址按默认主机与端口补全。
+func normalizeExposureAddr(addr, defaultHost, defaultPort string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return net.JoinHostPort(defaultHost, defaultPort)
+	}
+	if !strings.Contains(addr, ":") {
+		// 纯端口（兼容旧调用），或裸主机名：按端口处理。
+		if _, err := net.LookupPort("tcp", addr); err == nil || allDigits(addr) {
+			return net.JoinHostPort(defaultHost, addr)
+		}
+		return net.JoinHostPort(addr, defaultPort)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		// 无端口（如 IPv4 字面量 "127.0.0.1"）按默认端口补全。
+		return net.JoinHostPort(addr, defaultPort)
+	}
+	if host == "" {
+		host = defaultHost
+	}
+	if port == "" {
+		port = defaultPort
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// listenAddrPublic 判断监听地址是否可能对公网可见：通配地址或非回环地址视为对外；
+// 回环（127.0.0.0/8、::1）为本地监听，不公网可见。
+func listenAddrPublic(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback()
+	}
+	// 主机名按对外处理（无法本地确认回环）。
+	return true
 }
 
 // SeedExposures 写入暴露面清单（幂等 upsert）。

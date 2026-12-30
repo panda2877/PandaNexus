@@ -138,6 +138,8 @@ func (s *Server) prepareHealth() {
 		{Name: "cross_validate_tmdb", Kind: health.KindDeep, AlertKey: alertKeyCrossValidateTMDB, Prober: s.crossValidateTMDBProbe()},
 		{Name: "cross_validate_netdisk_115", Kind: health.KindDeep, AlertKey: alertKeyCrossValidateNetdisk115, Prober: s.crossValidateNetdisk115Probe()},
 		{Name: "cross_validate_quark", Kind: health.KindDeep, AlertKey: alertKeyCrossValidateQuark, Prober: s.crossValidateQuarkProbe()},
+		// BR-10.5：暴露面清单端口/HTTP 自动探活，结果并入 BR-7 probe_record/告警。
+		{Name: "exposure", Kind: health.KindDeep, AlertKey: "probe:exposure", Prober: s.exposureProbe(timeout)},
 	}
 
 	s.healthUnitSpecs = []healthUnitSpec{
@@ -153,6 +155,7 @@ func (s *Server) prepareHealth() {
 		{Name: "cross_validate_tmdb", Label: "交叉验证（TMDB/刮削）", Deep: "cross_validate_tmdb"},
 		{Name: "cross_validate_netdisk_115", Label: "交叉验证（115/整理）", Deep: "cross_validate_netdisk_115"},
 		{Name: "cross_validate_quark", Label: "交叉验证（夸克/中转）", Deep: "cross_validate_quark"},
+		{Name: "exposure", Label: "暴露面可达性（BR-10.5）", Deep: "exposure", Endpoint: s.entryListenAddr()},
 	}
 
 	loopCfg := health.LoopConfig{

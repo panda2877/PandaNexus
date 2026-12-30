@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -19,6 +18,7 @@ import (
 	"github.com/skip2/go-qrcode"
 
 	"pandanexus/internal/auth"
+	"pandanexus/internal/config"
 	"pandanexus/internal/library"
 	"pandanexus/internal/linkprovider"
 	"pandanexus/internal/netdisk"
@@ -269,7 +269,9 @@ func init() {
   {{if .Exposures}}
   <table><tr><th>服务</th><th>地址</th><th>对外</th><th>认证</th><th>风险</th></tr>
   {{range .Exposures}}<tr><td>{{.Service}}</td><td><code>{{.Addr}}</code></td><td>{{if .PublicVisible}}<span class="warn">是</span>{{else}}否{{end}}</td><td>{{.AuthState}}</td><td>{{.RiskLevel}}</td></tr>{{end}}
-  </table>{{else}}<p class="sub">暂无暴露面清单（启动时自动写入）。</p>{{end}}
+  </table>
+  {{if .ExposureProbe}}<p class="sub">暴露面自动探活（BR-10.5，写入 BR-7 探测记录）：{{.ExposureProbe.Result}} · {{.ExposureProbe.Detail}} · {{.ExposureProbe.CreatedAt}}</p>{{else}}<p class="sub">暴露面自动探活：尚未执行。</p>{{end}}
+  {{else}}<p class="sub">暂无暴露面清单（启动时自动写入）。</p>{{end}}
 </div>`)
 
 	addPage("onboard", `<h1>客户端接入</h1>
@@ -370,7 +372,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	token, err := s.auth.Authenticate(r.Context(), username, password, ip, r.UserAgent())
 	if err != nil {
 		msg := "用户名或密码错误"
@@ -422,18 +424,17 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// clientIP 按 BR-5 可信代理口径解析客户端 IP：仅当直连对端命中白名单时才采信
+// X-Forwarded-For（从右向左跳过可信代理跳），否则直接返回 RemoteAddr 的 IP。
+// 这里使用默认回环白名单以保持无 Server 上下文的兼容；请求路径请用 s.clientIP(r)
+// 以采信配置里的 playback.trusted_proxies。
 func clientIP(r *http.Request) string {
-	if v := r.Header.Get("X-Forwarded-For"); v != "" {
-		if i := strings.IndexByte(v, ','); i > 0 {
-			v = v[:i]
-		}
-		return strings.TrimSpace(v)
-	}
-	host := r.RemoteAddr
-	if i := strings.LastIndexByte(host, ':'); i > 0 {
-		host = host[:i]
-	}
-	return host
+	return forwardedClientIP(r, config.DefaultTrustedProxies())
+}
+
+// clientIP 返回本次请求的真实客户端 IP（与 gateway 重建头 / playback.trusted_proxies 口径一致）。
+func (s *Server) clientIP(r *http.Request) string {
+	return forwardedClientIP(r, s.cfg.Playback.TrustedProxies)
 }
 
 // ---------- 页面 ----------
@@ -561,15 +562,16 @@ func (s *Server) handleTransferRetry(w http.ResponseWriter, r *http.Request) {
 }
 
 type healthView struct {
-	Msg        string
-	Err        string
-	Notify     []notifyChannelJSON
-	Units      []HealthUnitJSON
-	Probes     probeRow
-	Alerts     []alertRow
-	Invariants []invRow
-	Capacity   []capRow
-	Exposures  []expoRow
+	Msg           string
+	Err           string
+	Notify        []notifyChannelJSON
+	Units         []HealthUnitJSON
+	Probes        probeRow
+	Alerts        []alertRow
+	Invariants    []invRow
+	Capacity      []capRow
+	Exposures     []expoRow
+	ExposureProbe *probeItem
 }
 
 type probeRow = []probeItem
@@ -606,6 +608,10 @@ func (s *Server) handleHealthPage(w http.ResponseWriter, r *http.Request) {
 		if recs, err := s.st.LatestProbeRecords(ctx, 60); err == nil {
 			for _, p := range recs {
 				v.Probes = append(v.Probes, probeItem{Target: p.Target, Kind: p.Kind, Result: p.Result, Detail: p.Detail, CreatedAt: p.CreatedAt, ElapsedMS: p.ElapsedMS})
+				if p.Target == "exposure" && v.ExposureProbe == nil {
+					item := probeItem{Target: p.Target, Kind: p.Kind, Result: p.Result, Detail: p.Detail, CreatedAt: p.CreatedAt, ElapsedMS: p.ElapsedMS}
+					v.ExposureProbe = &item
+				}
 			}
 		}
 		if as, err := s.st.ListAlertStates(ctx, ""); err == nil {
@@ -814,14 +820,12 @@ func (s *Server) prepareWeb() {
 }
 
 // SeedExposures 在启动时写入默认暴露面清单（BR-10.5，幂等）。
+//
+// 入口地址取真实对外监听：优先 gateway.addr（线上 0.0.0.0:8080，由 gateway 进程监听），
+// 留空时回退 server.addr（未拆分 gateway 的单进程场景）。不能用 server.addr 取入口端口：
+// 线上 server.addr=127.0.0.1:8081 是中枢内部监听，不是入口。
 func (s *Server) SeedExposures(ctx context.Context) error {
-	entryPort := "8080"
-	if _, p, err := net.SplitHostPort(s.cfg.Server.Addr); err == nil && p != "" {
-		entryPort = p
-	}
-	embyPort := "8096"
-	if u, err := url.Parse(s.cfg.Emby.BaseURL); err == nil && u.Port() != "" {
-		embyPort = u.Port()
-	}
-	return s.auth.SeedExposures(ctx, auth.DefaultExposures(entryPort, embyPort, "22"))
+	return s.auth.SeedExposures(ctx, auth.DefaultExposures(
+		s.entryListenAddr(), s.embyNativeAddr(), "22",
+	))
 }
