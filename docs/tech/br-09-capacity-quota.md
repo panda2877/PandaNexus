@@ -50,27 +50,39 @@
 
 ## 实现落地（2026-12-31）
 
-### 展示层与 API
+### 1. 采集接线 + 配置段
+
+- **配置段 `capacity.*`**（`internal/config/config.go`，默认值在 `Default()`，示例见 `deploy/config.example.yaml`）：
+  - `capacity.enabled`（bool，默认 `true`）：是否启用周期采集。
+  - `capacity.interval`（duration 文本，默认 `10m`）：采集节奏，与 BR-7 深探测（10 分钟）同节奏。
+  - `capacity.quota_ttl`（duration 文本，默认 `30m`）：115/夸克配额缓存 TTL（BR-R1 风控优先）。
+  - `capacity.disk_warn_percent`（默认 `80`）/ `capacity.disk_critical_percent`（默认 `90`）：宿主盘告警阈值。
+  - 缺省或显式写 0/负数时由 `ApplyDefaults` 回填默认值（`quota_ttl <= 0` 在 `capacity.NewService` 内也兜底 30m）。
+- **接线**（`cmd/pandanexus/serve.go`）：`capacity.enabled=true` 时构造 `capacity.Service`（注入 store、`srv.Alerts()` 共享告警管理器、`media.root`、115/夸克配额适配器），启动后 `go capSvc.Loop(ctx, cfg.Capacity.Interval)`：启动即采一次，之后每 `interval` 一次，`ctx` 取消优雅退出；单次失败只记日志不 panic、不阻塞主流程。
+- **配额 TTL 跨重启生效**（`internal/capacity/capacity.go`）：TTL 判定从内存 map 改为读取快照表 `capacity_snapshot` 中该 target 最近一条的 `captured_at`（`LatestCapacity`），进程重启不打断 30 分钟缓存节奏；内存 `lastQuota` 仅作 store 不可用/写库失败时的兜底。`Snapshot` 串行化，避免并发重复调网盘。
+- **宿主盘告警**：`checkDiskThreshold` 走 `health.Manager.Raise/Resolve`，去重键 `capacity:host_disk`；同一告警 open 时级别变化（warning↔critical）会先关闭再按新级别重报，回落到阈值下自动 resolve。
+- **配额适配器现状**（`internal/capacity/providers.go`，仍挂 M-11）：当前 `NewP115QuotaProvider` / `NewQuarkQuotaProvider` 为「明确的无信号源适配器」——不发任何 HTTP 请求、恒返回错误，由服务落 `no_signal`（不伪造 0/假数据）。M-11 实测接入后必须：走 `internal/httpclient` 直连（115/夸克不走代理）、计入 BR-2 只读节流（115 需经 `p115InCooldown` → `p115Pacer().Wait` → `p115OnRateLimit`，模板 `internal/server/netdisk_dirs.go:39-60`）、仅在 TTL 到期后调用。
+- **测试**：`internal/capacity/capacity_test.go` 覆盖 TTL 命中不重复调、TTL 到期再调、重启后按快照表 `captured_at` 继续缓存、provider 报错 → `no_signal`、磁盘 80/90 阈值 warning/critical/恢复、`indexSnapshot` 统计 strm 数、并发 `Snapshot` 不重复调（`go test -race`）；`internal/config/config_test.go` 覆盖 `capacity.*` 默认值与 YAML 覆盖。
+
+### 2. 展示层与 API
 
 - **`GET /api/v1/capacity`**（`internal/server/server.go` 注册，走 `withAuth`；匿名 401）：数据源 `s.st.LatestCapacity(ctx)`，返回 `{ "items": [...], "generated_at": "<RFC3339>" }`。每项字段：`target`、`label`、`total`、`used`、`free`、`used_percent`、`total_human`、`used_human`、`free_human`、`source`、`signal`、`no_signal`、`detail`、`captured_at`、`captured_at_local`；无快照时 `items: []`。
-- **`GET /capacity`** SSR 页（`internal/server/capacity.go`，模板 `capacity`；匿名 303 → `/login`）：按固定顺序展示四类目标卡片（`p115` 115 配额 / `quark` 夸克配额 / `host_disk` 宿主磁盘 / `library_index` 媒体库索引），每项显示总容量、已用、剩余、已用百分比（字节人类可读）、来源、采集时间（本地可读 + 原始 RFC3339）。`signal == "no_signal"` 时**不显示 0**，显式标「无信号源」并展示 `detail`；库里无任何快照时显示「暂无容量快照」。导航新增「容量」入口（BR-10.1 单一入口）。
-- **`/health` 页「容量（BR-9）」卡片**：字节改为人类可读（GiB/MiB）、补「来源」「采集时间」、`no_signal` 显式标「无信号源」并展示 `detail`，附 `/capacity` 与 `/api/v1/capacity` 链接。
-
-### 边界（本批范围）
-
-- 本批**未改** `internal/capacity/capacity.go`、`internal/config/config.go`、`cmd/pandanexus/serve.go`、`internal/transfer/*`、`internal/netdisk/*` 与存储层（`capacity_snapshot` 表与 `InsertCapacitySnapshot` / `LatestCapacity` 复用现有实现）；周期采集调度接线由后端接线批次负责。
+- **`GET /capacity`** SSR 页（`internal/server/capacity.go`，匿名 303 → `/login`）：固定顺序四类目标卡片（`p115` 115 配额 / `quark` 夸克配额 / `host_disk` 宿主磁盘 / `library_index` 媒体库索引），显示总容量、已用、剩余、已用百分比（人类可读）、来源、采集时间；`signal == "no_signal"` **不显示 0**，显式「无信号源」并展示 `detail`；无快照显示「暂无容量快照」。导航新增「容量」入口（BR-10.1 单一入口）。
+- **`/health` 页「容量（BR-9）」卡片**：字节人类可读（GiB/MiB）、补「来源」「采集时间」、`no_signal` 显式标注并展示 `detail`，附 `/capacity` 与 `/api/v1/capacity` 链接。
 - 媒体库索引（`library_index`）的 `total` 即索引体积本身，页面不展示「已用百分比」（显示 `—`），避免恒为 100% 的误导。
 
-### 验证方式
+### 3. 验证方式
 
-- `go build ./... && go test ./...`：新增 `internal/server/capacity_test.go`（API 200/401、JSON 结构与人类可读字段、`/capacity` 匿名 303 → `/login`、登录后四目标与「无信号源」且无信号块不出现 `0 B`/`0.0%`、无快照提示、`/health` 卡片）、`internal/capacity/capacity_threshold_test.go`（宿主盘 80% warning / 90% critical / 恢复关闭）。
+- `go build ./... && go test ./...` 全绿；`go test -race ./internal/capacity/...` 绿。
 - `pandanexus verify` BR-9 共 8 条断言：采集成功、覆盖四目标、配额 TTL 缓存、**宿主磁盘超阈值触发告警**（按实际占用百分比期望告警 open/closed；80/90 分级由单测覆盖）、`/api/v1/capacity` 匿名 401、`/capacity` 匿名 303 → `/login`、API 登录后返回四目标与人类可读字段、`/capacity` 登录后 200 且渲染四目标与「无信号源」。
 
-### 仍未决
+### 4. 仍未决
 
 - [ ] M-10 盒子磁盘容量与可用空间（⏸ 挂起，待迁盒子实测）
-- [ ] M-11 配额查询接口实际能力与字段（⏸ 挂起，待连内网实测）
+- [ ] M-11 配额查询接口实际能力与字段（⏸ 挂起，待连内网实测；当前两配额目标恒为 `no_signal`）
 - [ ] I-6 磁盘阈值 80% / 90% 是否调整（待实测后调参）
+- [ ] 配额超阈值告警（BR-9.3 分级告警目前仅宿主盘有；115/夸克配额告警待 M-11 接入后补）
+
 
 ## 关键决策记录
 

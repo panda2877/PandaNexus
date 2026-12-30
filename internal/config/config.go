@@ -34,6 +34,16 @@ type Config struct {
 	Guard    Guard    `yaml:"guard" json:"guard"`
 	Notifier Notifier `yaml:"notifier" json:"notifier"`
 	Health   Health   `yaml:"health" json:"health"`
+	Capacity Capacity `yaml:"capacity" json:"capacity"`
+}
+
+// Capacity 是 BR-9 容量与配额采集配置（默认值见 Default）。
+type Capacity struct {
+	Enabled             bool          `yaml:"enabled" json:"enabled"`                             // 是否启用周期采集，默认 true
+	Interval            time.Duration `yaml:"interval" json:"interval"`                           // 采集周期（duration 文本，如 10m），默认 10m
+	QuotaTTL            time.Duration `yaml:"quota_ttl" json:"quota_ttl"`                         // 网盘配额缓存周期（duration 文本，如 30m），默认 30m（BR-R1 风控优先）
+	DiskWarnPercent     float64       `yaml:"disk_warn_percent" json:"disk_warn_percent"`         // 宿主盘 ≥ 该占比触发 warning，默认 80
+	DiskCriticalPercent float64       `yaml:"disk_critical_percent" json:"disk_critical_percent"` // 宿主盘 ≥ 该占比触发 critical，默认 90
 }
 
 // Health 是 BR-7 周期巡检与深探测阈值配置（默认值见 Default）。
@@ -431,6 +441,13 @@ func Default() Config {
 		},
 		Library: Library{AutoIndex: true, BatchIndexLimit: 0, BatchMinGapMS: 1000},
 		Guard:   Guard{Enabled: true, IntervalSec: 60},
+		Capacity: Capacity{
+			Enabled:             true,
+			Interval:            10 * time.Minute,
+			QuotaTTL:            30 * time.Minute,
+			DiskWarnPercent:     80,
+			DiskCriticalPercent: 90,
+		},
 		Health: Health{
 			Enabled:               true,
 			AliveIntervalSec:      60,
@@ -629,6 +646,18 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Health.OrganizeStuckMinutes <= 0 {
 		c.Health.OrganizeStuckMinutes = d.Health.OrganizeStuckMinutes
+	}
+	if c.Capacity.Interval <= 0 {
+		c.Capacity.Interval = d.Capacity.Interval
+	}
+	if c.Capacity.QuotaTTL <= 0 {
+		c.Capacity.QuotaTTL = d.Capacity.QuotaTTL
+	}
+	if c.Capacity.DiskWarnPercent <= 0 {
+		c.Capacity.DiskWarnPercent = d.Capacity.DiskWarnPercent
+	}
+	if c.Capacity.DiskCriticalPercent <= 0 {
+		c.Capacity.DiskCriticalPercent = d.Capacity.DiskCriticalPercent
 	}
 	if strings.TrimSpace(c.Notifier.AstrBot.BaseURL) == "" {
 		c.Notifier.AstrBot.BaseURL = d.Notifier.AstrBot.BaseURL
