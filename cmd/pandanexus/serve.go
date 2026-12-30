@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"pandanexus/internal/capacity"
 	"pandanexus/internal/config"
 	"pandanexus/internal/patrol"
 	"pandanexus/internal/server"
@@ -134,6 +135,23 @@ func runServe(args []string) error {
 		} else {
 			log.Printf("serve: 健康周期巡检未构造，跳过启动")
 		}
+	}
+	// BR-9 容量与配额：宿主盘/媒体库索引 + 115/夸克配额（配额低频 TTL 缓存，BR-R1）；
+	// 启动即采一次，之后按 capacity.interval 周期采集，ctx 取消优雅退出。
+	if cfg.Capacity.Enabled {
+		capSvc := capacity.NewService(st,
+			capacity.NewP115QuotaProvider(cfg.Netdisk.P115Cookie),
+			capacity.NewQuarkQuotaProvider(cfg.Netdisk.QuarkCookie),
+			srv.Alerts(), cfg.Media.Root,
+			capacity.Config{
+				QuotaTTL:        cfg.Capacity.QuotaTTL,
+				WarnPercent:     cfg.Capacity.DiskWarnPercent,
+				CriticalPercent: cfg.Capacity.DiskCriticalPercent,
+			})
+		go capSvc.Loop(ctx, cfg.Capacity.Interval)
+		log.Printf("serve: 容量与配额采集已启用（间隔 %s，配额 TTL %s，磁盘阈值 %.0f%%/%.0f%%）",
+			cfg.Capacity.Interval, cfg.Capacity.QuotaTTL,
+			cfg.Capacity.DiskWarnPercent, cfg.Capacity.DiskCriticalPercent)
 	}
 	// BR-1 §8 上游来源变更提示：低频定时同步（默认每日），启动即跑一次但不阻塞启动；
 	// 失败只记日志不崩，ctx 取消时优雅退出。

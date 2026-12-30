@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"pandanexus/internal/search"
 )
@@ -605,5 +606,53 @@ func TestTrustedProxiesDefaultAndParse(t *testing.T) {
 		if _, err := Load(pp); err == nil || !strings.Contains(err.Error(), "playback.trusted_proxies") {
 			t.Errorf("%s: want playback.trusted_proxies error, got %v", name, err)
 		}
+	}
+}
+
+// TestCapacityConfigDefaultsAndLoad 覆盖 BR-9 容量采集配置段（capacity.*）：
+// 默认 enabled=true / interval=10m / quota_ttl=30m / 磁盘阈值 80/90；YAML duration 文本可覆盖；缺省/0 值回填。
+func TestCapacityConfigDefaultsAndLoad(t *testing.T) {
+	d := Default()
+	if !d.Capacity.Enabled || d.Capacity.Interval != 10*time.Minute || d.Capacity.QuotaTTL != 30*time.Minute ||
+		d.Capacity.DiskWarnPercent != 80 || d.Capacity.DiskCriticalPercent != 90 {
+		t.Fatalf("capacity 默认值异常: %+v", d.Capacity)
+	}
+
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	body := "capacity:\n  enabled: false\n  interval: 5m\n  quota_ttl: 1h\n  disk_warn_percent: 70\n  disk_critical_percent: 85\n"
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Capacity.Enabled || c.Capacity.Interval != 5*time.Minute || c.Capacity.QuotaTTL != time.Hour ||
+		c.Capacity.DiskWarnPercent != 70 || c.Capacity.DiskCriticalPercent != 85 {
+		t.Fatalf("capacity 覆盖未生效: %+v", c.Capacity)
+	}
+
+	// 未配置 capacity 段：保持默认；显式写 0/负数走 ApplyDefaults 回填。
+	p2 := filepath.Join(dir, "config-empty.yaml")
+	if err := os.WriteFile(p2, []byte("server:\n  addr: 127.0.0.1:8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(p2)
+	if err != nil {
+		t.Fatalf("Load empty: %v", err)
+	}
+	if c2.Capacity != d.Capacity {
+		t.Fatalf("未配置 capacity 段应保持默认: got=%+v want=%+v", c2.Capacity, d.Capacity)
+	}
+	c3 := Default()
+	c3.Capacity.Interval = 0
+	c3.Capacity.QuotaTTL = -time.Minute
+	c3.Capacity.DiskWarnPercent = 0
+	c3.Capacity.DiskCriticalPercent = -1
+	c3.ApplyDefaults()
+	if c3.Capacity.Interval != 10*time.Minute || c3.Capacity.QuotaTTL != 30*time.Minute ||
+		c3.Capacity.DiskWarnPercent != 80 || c3.Capacity.DiskCriticalPercent != 90 {
+		t.Fatalf("ApplyDefaults 未回填 capacity 0/负值: %+v", c3.Capacity)
 	}
 }

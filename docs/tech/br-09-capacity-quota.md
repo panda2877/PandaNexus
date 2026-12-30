@@ -48,6 +48,34 @@
 |---|---|
 | `capacity_snapshot` | 时间、目标（115/quark/宿主盘/库索引）、总量、已用、剩余、来源 |
 
+### 6. 实现落地（采集接线 + 配置段）
+
+- **配置段 `capacity.*`**（`internal/config/config.go`，默认值在 `Default()`，示例见 `deploy/config.example.yaml`）：
+  - `capacity.enabled`（bool，默认 `true`）：是否启用周期采集。
+  - `capacity.interval`（duration 文本，默认 `10m`）：采集节奏，与 BR-7 深探测（10 分钟）同节奏。
+  - `capacity.quota_ttl`（duration 文本，默认 `30m`）：115/夸克配额缓存 TTL（BR-R1 风控优先）。
+  - `capacity.disk_warn_percent`（默认 `80`）/ `capacity.disk_critical_percent`（默认 `90`）：宿主盘告警阈值。
+  - 缺省或显式写 0/负数时由 `ApplyDefaults` 回填默认值（`quota_ttl <= 0` 在 `capacity.NewService` 内也兜底 30m）。
+- **接线**（`cmd/pandanexus/serve.go`）：`capacity.enabled=true` 时构造 `capacity.Service`
+  （注入 store、`srv.Alerts()` 共享告警管理器、`media.root`、115/夸克配额适配器），
+  启动后 `go capSvc.Loop(ctx, cfg.Capacity.Interval)`：启动即采一次，之后每 `interval` 一次，`ctx` 取消优雅退出；
+  单次失败只记日志不 panic、不阻塞主流程。
+- **配额 TTL 跨重启生效**（`internal/capacity/capacity.go`）：TTL 判定从内存 map 改为读取快照表
+  `capacity_snapshot` 中该 target 最近一条的 `captured_at`（`LatestCapacity`），进程重启不打断 30 分钟缓存节奏；
+  内存 `lastQuota` 仅作 store 不可用/写库失败时的兜底。`Snapshot` 串行化，避免并发重复调网盘。
+- **宿主盘告警**：`checkDiskThreshold` 走 `health.Manager.Raise/Resolve`，去重键 `capacity:host_disk`；
+  同一告警 open 时级别变化（warning↔critical）会先关闭再按新级别重报，避免被去重吞掉升级；回落到阈值下自动 resolve。
+- **配额适配器现状**（`internal/capacity/providers.go`，仍挂 M-11）：仓库现有 `internal/netdisk` / 健康探测
+  只覆盖登录、列目录、分享与 `/1/clouddrive/member` 可用性判断，没有 115/夸克配额接口的端点与字段依据，
+  因此当前 `NewP115QuotaProvider` / `NewQuarkQuotaProvider` 为「明确的无信号源适配器」：不发任何 HTTP 请求、
+  恒返回错误，由服务落 `no_signal`（不伪造 0/假数据，启动时也不发写请求）。
+  M-11 实测后接入时必须：走 `internal/httpclient` 直连（115/夸克不走代理）、
+  计入 BR-2 只读节流（`transfer.min_read_gap_ms`）与 `account_cooldown` 风控冷却预算、仅在 TTL 到期后调用。
+- **测试**：`internal/capacity/capacity_test.go` 覆盖 TTL 命中不重复调 provider、TTL 到期再调、
+  重启后按快照表 `captured_at` 继续缓存、provider 报错 → `no_signal`、磁盘 80/90 阈值 warning/critical/恢复 resolve、
+  `indexSnapshot` 统计 strm 数、并发 `Snapshot` 不重复调用（`go test -race ./internal/capacity/...`）；
+  `internal/config/config_test.go` 覆盖 `capacity.*` 默认值与 YAML 覆盖。
+
 ## 关键决策记录
 
 | 决策 | 备选 | 结论 | 理由 |

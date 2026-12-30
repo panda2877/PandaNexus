@@ -178,6 +178,13 @@ health:
   failed_task_threshold: 5    # 失败转存任务数告警阈值
   organize_stuck_minutes: 60  # 待整理滞留时长阈值（分钟）
 
+capacity:                     # BR-9 容量与配额采集（115/夸克配额 + 宿主盘 + 媒体库索引）
+  enabled: true               # 是否启用周期采集（默认 true）
+  interval: 10m               # 采集周期（duration，默认 10m，与 BR-7 深探测同节奏）
+  quota_ttl: 30m              # 网盘配额缓存 TTL（duration，默认 30m；BR-R1 风控优先，重启不打断缓存）
+  disk_warn_percent: 80       # 宿主盘 ≥ 该占比触发 warning
+  disk_critical_percent: 90   # 宿主盘 ≥ 该占比触发 critical
+
 transfer:                     # BR-2 转存 / 跨盘复制（115 风控保守值，非官方阈值）
   backoff_sec: [60, 120, 240, 480]  # 失败退避序列（秒），超上限转人工
   max_attempts: 4             # 最大尝试次数（写操作失败不自动重试，需人工 Retry）

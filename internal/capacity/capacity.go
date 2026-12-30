@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -17,10 +18,10 @@ import (
 
 // 目标名。
 const (
-	Target115    = "p115"
-	TargetQuark  = "quark"
-	TargetDisk   = "host_disk"
-	TargetIndex  = "library_index"
+	Target115   = "p115"
+	TargetQuark = "quark"
+	TargetDisk  = "host_disk"
+	TargetIndex = "library_index"
 )
 
 // Signal 取值。
@@ -44,13 +45,20 @@ type Config struct {
 
 // Service 是容量服务。
 type Service struct {
-	st      *store.Store
-	p115    QuotaProvider
-	quark   QuotaProvider
-	alerter *health.Manager
+	st        *store.Store
+	p115      QuotaProvider
+	quark     QuotaProvider
+	alerter   *health.Manager
 	mediaRoot string
-	cfg     Config
+	cfg       Config
+
+	// snapMu 串行化 Snapshot（采集循环与手动触发不会并发重复调网盘）。
+	snapMu sync.Mutex
+	// mu 保护 lastQuota（st 不可用/写库失败时的内存兜底缓存）。
+	mu        sync.Mutex
 	lastQuota map[string]time.Time
+	// statfs 可注入（测试用），生产默认 syscall.Statfs。
+	statfs func(path string, buf *syscall.Statfs_t) error
 }
 
 // NewService 构造容量服务。
@@ -70,13 +78,20 @@ func NewService(st *store.Store, p115, quark QuotaProvider, alerter *health.Mana
 	return &Service{
 		st: st, p115: p115, quark: quark, alerter: alerter, mediaRoot: mediaRoot, cfg: cfg,
 		lastQuota: map[string]time.Time{},
+		statfs:    syscall.Statfs,
 	}
 }
 
 // Snapshot 采集全部容量项并落快照（配额按 TTL 缓存，未到期不重复调网盘）。
 func (s *Service) Snapshot(ctx context.Context) ([]store.CapacitySnapshot, error) {
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
+
 	var out []store.CapacitySnapshot
 	now := s.cfg.Now()
+	// 配额 TTL 以快照表最近一条该目标的 captured_at 为准（进程重启不打断缓存节奏，BR-R1）；
+	// 快照表不可用/写库失败时以内存 lastQuota 兜底。
+	captured := s.latestQuotaCaptured(ctx)
 
 	// 1) 网盘配额（低频 + 缓存）
 	for _, item := range []struct {
@@ -90,7 +105,7 @@ func (s *Service) Snapshot(ctx context.Context) ([]store.CapacitySnapshot, error
 			}))
 			continue
 		}
-		if last, ok := s.lastQuota[item.target]; ok && now.Sub(last) < s.cfg.QuotaTTL {
+		if last, ok := captured[item.target]; ok && now.Sub(last) < s.cfg.QuotaTTL {
 			continue // 缓存未到期，跳过本次调用（BR-R1）
 		}
 		total, used, err := item.prov.Quota(ctx)
@@ -101,7 +116,9 @@ func (s *Service) Snapshot(ctx context.Context) ([]store.CapacitySnapshot, error
 			}))
 			continue
 		}
+		s.mu.Lock()
 		s.lastQuota[item.target] = now
+		s.mu.Unlock()
 		snap := store.CapacitySnapshot{
 			Target: item.target, Total: total, Used: used, Free: total - used,
 			Source: "quota_api", Signal: SignalOK,
@@ -131,6 +148,31 @@ func (s *Service) Snapshot(ctx context.Context) ([]store.CapacitySnapshot, error
 	return out, nil
 }
 
+// latestQuotaCaptured 返回各目标最近一次配额快照的采集时间：优先取快照表（重启持久），
+// 并用内存 lastQuota 兜底（st 为空或写库失败时）。
+func (s *Service) latestQuotaCaptured(ctx context.Context) map[string]time.Time {
+	out := map[string]time.Time{}
+	if s.st != nil {
+		if snaps, err := s.st.LatestCapacity(ctx); err == nil {
+			for _, snap := range snaps {
+				t, err := time.Parse(time.RFC3339, snap.CapturedAt)
+				if err != nil {
+					continue
+				}
+				out[snap.Target] = t
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for target, t := range s.lastQuota {
+		if cur, ok := out[target]; !ok || t.After(cur) {
+			out[target] = t
+		}
+	}
+	return out
+}
+
 func (s *Service) record(ctx context.Context, snap store.CapacitySnapshot) store.CapacitySnapshot {
 	if snap.CapturedAt == "" {
 		snap.CapturedAt = s.cfg.Now().UTC().Format(time.RFC3339)
@@ -151,7 +193,11 @@ func (s *Service) diskSnapshot(_ context.Context) (store.CapacitySnapshot, error
 		return store.CapacitySnapshot{}, err
 	}
 	var st syscall.Statfs_t
-	if err := syscall.Statfs(root, &st); err != nil {
+	statfs := s.statfs
+	if statfs == nil {
+		statfs = syscall.Statfs
+	}
+	if err := statfs(root, &st); err != nil {
 		return store.CapacitySnapshot{}, err
 	}
 	bs := uint64(st.Bsize)
@@ -173,20 +219,24 @@ func (s *Service) checkDiskThreshold(ctx context.Context, snap store.CapacitySna
 	key := "capacity:host_disk"
 	switch {
 	case pct >= s.cfg.CriticalPercent:
-		_, _ = s.alerter.Raise(ctx, health.Alert{
-			Level: health.LevelCritical, Key: key,
-			Title:  "宿主磁盘即将写满",
-			Detail: fmt.Sprintf("已用 %.1f%%（剩余 %s）", pct, humanBytes(snap.Free)),
-		})
+		s.raiseDisk(ctx, key, health.LevelCritical, "宿主磁盘即将写满", pct, snap.Free)
 	case pct >= s.cfg.WarnPercent:
-		_, _ = s.alerter.Raise(ctx, health.Alert{
-			Level: health.LevelWarning, Key: key,
-			Title:  "宿主磁盘占用偏高",
-			Detail: fmt.Sprintf("已用 %.1f%%（剩余 %s）", pct, humanBytes(snap.Free)),
-		})
+		s.raiseDisk(ctx, key, health.LevelWarning, "宿主磁盘占用偏高", pct, snap.Free)
 	default:
 		_, _ = s.alerter.Resolve(ctx, key, "宿主磁盘占用恢复", fmt.Sprintf("已用 %.1f%%", pct))
 	}
+}
+
+// raiseDisk 上报磁盘阈值告警；同键已 open 但级别变化（warning↔critical）时先关闭再按新级别重报，
+// 避免 Manager 按去重键吞掉级别升级（BR-7.8 去重不丢升/降级）。
+func (s *Service) raiseDisk(ctx context.Context, key, level, title string, pct float64, free int64) {
+	detail := fmt.Sprintf("已用 %.1f%%（剩余 %s）", pct, humanBytes(free))
+	if s.st != nil {
+		if cur, err := s.st.GetAlertState(ctx, key); err == nil && cur.State == "open" && cur.Level != level {
+			_, _ = s.alerter.Resolve(ctx, key, "宿主磁盘告警级别调整", detail)
+		}
+	}
+	_, _ = s.alerter.Raise(ctx, health.Alert{Level: level, Key: key, Title: title, Detail: detail})
 }
 
 // indexSnapshot 统计媒体库索引体积与条目数（BR-9.4，低频扫盘）。
