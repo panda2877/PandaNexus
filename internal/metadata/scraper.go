@@ -90,6 +90,9 @@ func needsFallback(c Card) bool {
 }
 
 // mergeCard 用回退语言补全缺失字段；已有字段与图片（优先中文）不被覆盖。
+//
+// 附加图片（BR-4.7 的 logo / 剧照 / 演员头像）同样参与补全：zh 分支取图失败、
+// en 分支取到时，不能因为「回退只补标量字段」就把这批图丢掉。
 func mergeCard(primary, fallback Card) Card {
 	out := primary
 	if strings.TrimSpace(out.Title) == "" {
@@ -118,6 +121,16 @@ func mergeCard(primary, fallback Card) Card {
 	}
 	if len(out.Fanart) == 0 {
 		out.Fanart = fallback.Fanart
+	}
+	// 可选落地项（BR-4.7）：各自独立补全，任何一种取到就落地。
+	if !out.Logo.valid() {
+		out.Logo = fallback.Logo
+	}
+	if len(out.Stills) == 0 {
+		out.Stills = fallback.Stills
+	}
+	if len(out.PersonImages) == 0 {
+		out.PersonImages = fallback.PersonImages
 	}
 	if out.TMDBID == 0 {
 		out.TMDBID = fallback.TMDBID

@@ -914,6 +914,30 @@ func verifyBR4Assets(ctx context.Context, st *store.Store, v *verifier, root str
 	v.check("BR-4", "可选落地项：主背景不被剧照覆盖（fanart.jpg 保留，剧照从 fanart_2.jpg 起）",
 		fileExists(filepath.Join(dir, "fanart.jpg")) && !fileExists(filepath.Join(dir, "fanart_1.jpg")))
 
+	// 语言回退补全附加图片（BR-4.7）：zh 分支没取到图、en 分支取到时，图也要落地。
+	fbZh := metadata.Card{TMDBID: 777001, Kind: "movie", Title: "回退取图", Year: 2021} // 缺简介 → 触发回退
+	fbEn := metadata.Card{
+		TMDBID: 777001, Kind: "movie", Title: "Fallback Assets", Year: 2021,
+		Overview: "EN overview", Genres: []string{"剧情"},
+		Logo:         metadata.Asset{Name: "clearlogo.png", Data: []byte("logo-bytes")},
+		Stills:       []metadata.Asset{{Name: "fanart_2.jpg", Data: []byte("still-bytes")}},
+		PersonImages: []metadata.Asset{{Dir: "person", Name: "演员甲.jpg", Data: []byte("face-bytes")}},
+	}
+	fbScraper := &metadata.FakeScraper{
+		Cards:   map[int64]metadata.Card{777001: fbZh},
+		ENCards: map[int64]metadata.Card{777001: fbEn},
+	}
+	fbSvc := metadata.NewService(st, fbScraper, metadata.Config{Root: root})
+	item3, _ := st.InsertMediaItem(ctx, store.MediaItem{Kind: "movie", Title: "回退取图"})
+	res3, err3 := fbSvc.Scrape(ctx, metadata.Request{MediaItemID: item3, TMDBID: 777001, Kind: "movie", DirRel: "电影/未分类/回退取图 (2021)"})
+	dir3 := filepath.Join(root, "电影", "未分类", "回退取图 (2021)")
+	v.check("BR-4", "语言回退时附加图片也补全落地（zh 无图、en 有图）",
+		err3 == nil && res3.State == metadata.StateDone &&
+			fileExists(filepath.Join(dir3, metadata.LogoFileName("png"))) &&
+			fileExists(filepath.Join(dir3, metadata.StillFileName(1, "jpg"))) &&
+			fileExists(filepath.Join(dir3, metadata.PersonFileName("演员甲", "jpg"))),
+		fmt.Sprintf("state=%s err=%v", res3.State, err3))
+
 	// 关闭总开关 → 不请求、不落地附加图片
 	off := metadata.NewTMDBScraper(metadata.TMDBConfig{
 		APIKey: "verify-key", BaseURL: srv.URL, ImageBaseURL: srv.URL + "/t/p",

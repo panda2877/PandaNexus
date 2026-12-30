@@ -202,6 +202,7 @@
 - 全部与 nfo/poster/fanart **同目录**；数量上限 `max_stills`（默认 3）/ `max_headshots`（默认 5）。
 - **取图失败不影响 nfo 落地**（只记日志并计入 `WriteResult.AssetErrors`）；写盘失败同样不判刮削失败。
 - 下载全部经既有 ratelimit 节流器；附加图片有 5 分钟短期缓存，避免语言回退时重复出网。
+- **语言回退也补全附加图片**（2026-12-30 修复）：`mergeCard` 原先只补标量字段，若 zh-CN 分支的图片清单/演职员表请求失败、en-US 分支取到图，这批图会被丢掉（等于白取）。现 `Logo` / `Stills` / `PersonImages` 各自独立参与回退补全，主分支已有的不被覆盖（优先中文）。
 - 真机实测（xibei16g，真实 TMDB）：打开 `metadata.assets` 后全量重刮 182 条（25 分钟，命中率 0.9945，缺失 0，平均 10.4s/条）——`扬名立万 (2021)` 落 `clearlogo.png`(135K) + `fanart_2.jpg`(45K) + `person/` 5 张（尹正/邓家佳/喻恩泰/杨皓宇/陈明昊）；`坑王驾到 (2016) {tmdbid=74747}` 落 `clearlogo.png`(123K) + `fanart_2/3/4.jpg` + `person/郭德纲.jpg`。
 - **Emby 侧闭环实测**：附加图片落盘后需显式 `POST /Library/Refresh`（INV-1 已关实时监视器）—— 刷新后 Emby 条目 `ImageTags` 出现 `Logo`，`GET /Items/7/Images/Logo` 返回 200 `image/png` 136KB（就是 `clearlogo.png`），`Images/Primary` 200 jpeg 75KB（`poster.jpg`）。
 - 已知边界：只有**在 media_item 台账里的条目**会进刮削队列；磁盘上存在但未入库的遗留目录（如 `电影/未分类/全家福 (1984)`）不会被重刮，要补附加图片得先补录条目（W-13 存量批量补录入口）。

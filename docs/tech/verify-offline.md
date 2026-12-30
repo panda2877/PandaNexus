@@ -6,7 +6,7 @@
 | 命令 | `pandanexus verify [--db FILE] [--root DIR]` |
 | 代码 | `cmd/pandanexus/verify.go` |
 | 运行环境 | xibei16g（Debian 13，`/opt/pandanexus/bin/pandanexus`，`0.0.1-dev`） |
-| 结果 | **157 项断言全部通过（PASS=157 FAIL=0，2026-12-31：BR-07 扩充巡检器调度/退避、no_signal 语义、首次失败口径、应用单元 API 与 `/health` 页面断言；此前 146 项含 BR-6 与 BR-5 W-13）**，本地执行通过 |
+| 结果 | **158 项断言全部通过（PASS=158 FAIL=0，2026-12-31：BR-4 补「语言回退时附加图片也补全落地」断言；此前 157 项含 BR-07 巡检器/退避/`no_signal`/应用单元 API 与 `/health` 页面断言，146 项含 BR-6 与 BR-5 W-13）**，本地执行通过 |
 
 ## 1. 这个命令做什么
 
