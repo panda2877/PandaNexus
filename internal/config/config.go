@@ -35,6 +35,7 @@ type Config struct {
 	Notifier Notifier `yaml:"notifier" json:"notifier"`
 	Health   Health   `yaml:"health" json:"health"`
 	Capacity Capacity `yaml:"capacity" json:"capacity"`
+	Exposure Exposure `yaml:"exposure" json:"exposure"`
 }
 
 // Health 是 BR-7 周期巡检与深探测阈值配置（默认值见 Default）。
@@ -50,6 +51,14 @@ type Health struct {
 	InvalidRatioThreshold float64 `yaml:"invalid_ratio_threshold" json:"invalid_ratio_threshold"` // 直链失效比例告警阈值，默认 0.01
 	FailedTaskThreshold   int     `yaml:"failed_task_threshold" json:"failed_task_threshold"`     // 失败转存任务数告警阈值，默认 5
 	OrganizeStuckMinutes  int     `yaml:"organize_stuck_minutes" json:"organize_stuck_minutes"`   // 待整理滞留时长阈值（分钟），默认 60
+}
+
+// Exposure 是 BR-10.5 暴露面清单的部署相关覆盖项（默认值见 Default）。
+// SSH 默认按 BR-10.6 口径记为 0.0.0.0:22 且不公网可见；公网服务器阶段如 SSH 经端口映射对外可达，
+// 用 SSHAddr / SSHPublic 显式声明实际对外地址与可见性，避免清单与实测不一致。
+type Exposure struct {
+	SSHAddr   string `yaml:"ssh_addr" json:"ssh_addr"`     // SSH 暴露地址（host:port，如 103.39.66.167:48871）；空 => 0.0.0.0:22
+	SSHPublic bool   `yaml:"ssh_public" json:"ssh_public"` // SSH 是否公网可见；默认 false（BR-10.6）
 }
 
 // Capacity 是 BR-9 容量与配额采集配置（默认值见 Default）。

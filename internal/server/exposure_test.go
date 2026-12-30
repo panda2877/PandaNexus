@@ -281,3 +281,27 @@ func TestLoginClientIPTrustedProxy(t *testing.T) {
 		t.Fatalf("trusted proxy XFF not used: logs=%+v", logs)
 	}
 }
+
+// TestSeedExposuresSSHOverride 验证公网服务器阶段可以通过 exposure.ssh_addr / ssh_public
+// 声明实际 SSH 对外地址与可见性（xibei16g：公网 48871 → 本机 22），避免清单把 SSH 写成 0.0.0.0:22。
+func TestSeedExposuresSSHOverride(t *testing.T) {
+	cfg := config.Default()
+	cfg.Server.Addr = "127.0.0.1:8081"
+	cfg.Gateway.Addr = "0.0.0.0:8080"
+	cfg.Emby.BaseURL = "http://127.0.0.1:8096"
+	cfg.Exposure = config.Exposure{SSHAddr: "203.0.113.9:48871", SSHPublic: true}
+	s, st := newExposureTestServer(t, cfg)
+	if err := s.SeedExposures(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := st.ListExposureItems(t.Context())
+	var ssh *store.ExposureItem
+	for i := range items {
+		if items[i].Service == "ssh" {
+			ssh = &items[i]
+		}
+	}
+	if ssh == nil || ssh.Addr != "203.0.113.9:48871" || !ssh.PublicVisible {
+		t.Fatalf("ssh=%+v want addr=203.0.113.9:48871 public=true", ssh)
+	}
+}

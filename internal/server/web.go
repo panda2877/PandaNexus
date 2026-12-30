@@ -825,7 +825,18 @@ func (s *Server) prepareWeb() {
 // 留空时回退 server.addr（未拆分 gateway 的单进程场景）。不能用 server.addr 取入口端口：
 // 线上 server.addr=127.0.0.1:8081 是中枢内部监听，不是入口。
 func (s *Server) SeedExposures(ctx context.Context) error {
-	return s.auth.SeedExposures(ctx, auth.DefaultExposures(
-		s.entryListenAddr(), s.embyNativeAddr(), "22",
-	))
+	sshAddr := strings.TrimSpace(s.cfg.Exposure.SSHAddr)
+	if sshAddr == "" {
+		sshAddr = "22"
+	}
+	items := auth.DefaultExposures(s.entryListenAddr(), s.embyNativeAddr(), sshAddr)
+	if s.cfg.Exposure.SSHPublic {
+		for i := range items {
+			if items[i].Service == "ssh" {
+				items[i].PublicVisible = true
+				items[i].RiskLevel = "high"
+			}
+		}
+	}
+	return s.auth.SeedExposures(ctx, items)
 }

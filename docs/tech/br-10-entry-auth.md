@@ -134,11 +134,11 @@
   1. `pandanexus entry`：`0.0.0.0:<入口端口>`（线上 `0.0.0.0:8080`），公网可见=true，认证 `central-session`，风险 medium
   2. `emby (via entry /emby)`：`entry/emby`，公网可见=true，认证 `emby-native`，风险 medium
   3. `emby native`：`127.0.0.1:8096`，公网可见=false，认证 `emby-native`，风险 low
-  4. `ssh`：`0.0.0.0:22`，公网可见=false，认证 `key/password`，风险 medium（BR-10.6 口径固定不公网可见）
+  4. `ssh`：默认 `0.0.0.0:22`，公网可见=false，认证 `key/password`，风险 medium（BR-10.6 口径）；可用 `exposure.ssh_addr` / `exposure.ssh_public` 覆盖为实际对外地址与可见性（xibei16g 线上：`103.39.66.167:48871`、公网可见=true、风险 high）
 - **人工维护**：`GET /api/v1/exposures`（清单 + 最近探活结果）、`POST /api/v1/exposures`（按 service 幂等 upsert），均需会话。
 - **自动探测**：`internal/server/exposure.go` 的 `exposureProbe`（BR-7 深探测单元 `exposure`，告警键 `probe:exposure`）——`pandanexus entry` 走 `HTTP GET /healthz` 判 200，其余真实端口条目走 TCP 连接（`0.0.0.0`/`::` 折算本机回环；`entry/emby` 虚拟条目不探），结果写入 BR-7 `probe_record` 并进告警体系。
 - `/health` 页面展示暴露面清单表格（服务 / 地址 / 是否公网可见 / 认证状态 / 风险等级）及最近一次自动探活结果。
-- **注意**：默认 SSH 条目会探活本机 `:22`；若线上 sshd 未监听 22 会产生 `probe:exposure` 深探测失败，需按实际监听端口通过 `POST /api/v1/exposures` 维护。xibei16g 上 sshd 监听 `0.0.0.0:22`/`[::]:22`（已禁密码登录），耗时避免误报；但「SSH 不经 frp 公网暴露」（BR-10.6）仍需在部署侧（服务器防火墙/nft 与 frp 配置）确认。
+- **注意（SSH 地址，2026-12-31 实测校正）**：xibei16g 的 sshd 只在本机监听 22（`PasswordAuthentication no`），**对外 SSH 端口是 `48871`**（公网 `103.39.66.167:48871` 可达并到达同一主机，`~/.ssh/config` Host xibei16g Port 48871；公网 22 是别的设备，指纹不同）。线上通过 `exposure.ssh_addr: "103.39.66.167:48871"` + `exposure.ssh_public: true` 显式声明，避免清单与探活写成 22。健康探测会 TCP 拨该地址（从服务器侧连公网 48871 可达）。BR-10.6「SSH 仅局域网、不经 frp」是盒子阶段口径；公网服务器阶段 SSH 必须公网可达，迁盒子时再收窄。
 
 ### 网关转发头与可信代理
 
