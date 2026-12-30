@@ -105,6 +105,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - **部署位置**：当前 xibei16g 上中枢只绑 `127.0.0.1:8080`，watchdog 同机安装即可（默认 `PROBE_URL` 直接可用）；脚本本身与主机无关，后续可挪到 frp 公网服务器只改 `PROBE_URL`。同机部署仍共享电源/网络故障域（见「风险」）。
 - **与内置巡检的分工**：内置巡检（`internal/health`）管功能可用与静默故障、落库并在健康页可见；外部 watchdog 只管「中枢是否还活着」，独立于中枢进程——中枢整个挂掉时它仍能告警。
 - 本落地物**不改 Go 代码**，不依赖中枢的任何接口扩展（只用已存在的 `GET /healthz`）。
+- **已上机（2026-12-30，xibei16g 同机）**：`bash deploy/watchdog/install.sh` → 脚本 `/opt/pandanexus/watchdog/pandanexus-watchdog.sh`、配置 `/etc/pandanexus-watchdog.env`（600，`PROBE_URL=http://127.0.0.1:8080/healthz`、`NOTIFY_CHANNEL=none`）、`pandanexus-watchdog.timer` 60s；`list-timers` 正常、`status` = `state=ok fail_count=0`。**故障演练**（临时配置指向死端口，4 轮）：1/3 WARN → 2/3 WARN → 3/3 `ERROR 告警触发` + `notify 跳过：NOTIFY_CHANNEL=none` → 第 4 轮不重复告警，退出码恒 0。
 
 ### 4. 探测项与节奏
 
