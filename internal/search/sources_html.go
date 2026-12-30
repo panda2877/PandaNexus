@@ -224,6 +224,11 @@ func (s *tgChannelSource) Fetch(ctx context.Context, keyword string) ([]Item, er
 	if !strings.Contains(page, "<") {
 		return nil, fmt.Errorf("响应不是 HTML 页面")
 	}
+	// 频道未开放网页预览时，t.me/s/<频道> 会 302 到频道落地页（标题「Telegram: Contact @xxx」），
+	// 页面无任何消息内容。此时必须明确报错（degraded），不能静默返回空结果（BR-R3）。
+	if !strings.Contains(page, "tgme_widget_message") && strings.Contains(page, "Telegram: Contact @") {
+		return nil, fmt.Errorf("频道未开放网页预览（t.me/s 跳转到频道主页），无法抓取；请换用开放预览的频道")
+	}
 
 	items := make([]Item, 0)
 	seen := make(map[string]bool)

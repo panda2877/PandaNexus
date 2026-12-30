@@ -65,8 +65,9 @@ func TestValidate(t *testing.T) {
 }
 
 func TestDefaultSourcesIncludeTGChannel(t *testing.T) {
-	// BR-1：默认来源清单应包含 tg-channel 条目（2026-12-29 实测直连不可达，默认停用，
-	// 但适配器必须能从默认清单正确构建，配代理后可启用）。
+	// BR-1：默认来源清单应包含 tg-channel 条目。2026-12-30 实测：开放预览且回盘多的频道
+	// （QuarkShare 夸克 / yunpanxunlei 迅雷）默认启用；未开放预览的频道（quanku123 /
+	// Aliyundrive_Share）保留停用示例，抓取时会明确报错（BR-R3）。
 	c := Default()
 	var tgSources []SearchSource
 	for _, s := range c.Search.Sources {
@@ -74,15 +75,19 @@ func TestDefaultSourcesIncludeTGChannel(t *testing.T) {
 			tgSources = append(tgSources, s)
 		}
 	}
-	if len(tgSources) == 0 {
-		t.Fatalf("default sources contain no tg-channel entry")
+	if len(tgSources) < 4 {
+		t.Fatalf("default sources contain %d tg-channel entries, want >= 4", len(tgSources))
 	}
+	enabledByDefault := map[string]bool{"tg-quarkshare": true, "tg-yunpanxunlei": true}
 	for _, s := range tgSources {
 		if !strings.Contains(s.URL, "t.me/s/") {
 			t.Errorf("tg-channel %s url = %q, want t.me/s/ preview page", s.Name, s.URL)
 		}
-		if s.Priority < 25 || s.Priority > 30 {
-			t.Errorf("tg-channel %s priority = %d, want 25-30", s.Name, s.Priority)
+		if s.Priority < 20 || s.Priority > 30 {
+			t.Errorf("tg-channel %s priority = %d, want 20-30", s.Name, s.Priority)
+		}
+		if s.Enabled != enabledByDefault[s.Name] {
+			t.Errorf("tg-channel %s enabled = %v, want %v", s.Name, s.Enabled, enabledByDefault[s.Name])
 		}
 	}
 	// 聚合器能从默认清单正确构建（不要求真实网络）：tg-channel 预览抓取适配器非 nil。
@@ -103,11 +108,11 @@ func TestDefaultSourcesIncludeTGChannel(t *testing.T) {
 	}
 	for _, s := range tgBuilt {
 		m := s.Meta()
-		if m.Enabled {
-			t.Errorf("tg-channel %s should be disabled by default", m.Name)
+		if m.Enabled != enabledByDefault[m.Name] {
+			t.Errorf("tg-channel %s enabled = %v, want %v", m.Name, m.Enabled, enabledByDefault[m.Name])
 		}
-		if m.Priority < 25 || m.Priority > 30 {
-			t.Errorf("tg-channel %s built priority = %d, want 25-30", m.Name, m.Priority)
+		if m.Priority < 20 || m.Priority > 30 {
+			t.Errorf("tg-channel %s built priority = %d, want 20-30", m.Name, m.Priority)
 		}
 	}
 	// 聚合器能从含 tg-channel 的默认清单正确构建（store 为 nil，不触库、不联网）。

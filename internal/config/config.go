@@ -72,7 +72,12 @@ func DefaultSearchSources() []SearchSource {
 		{Name: "pansearch", Kind: "panhub", URL: "https://www.pansearch.me", Enabled: false, Priority: 30, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "pansearch", "pages": "1"}},
 		{Name: "ouge", Kind: "panhub", URL: "https://woog.nxog.eu.org", Enabled: true, Priority: 30, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "ouge"}},
 		{Name: "wanou", Kind: "panhub", URL: "https://woog.nxog.eu.org", Enabled: true, Priority: 25, Tags: "pan,115,quark,baidu,other", Options: map[string]string{"site": "wanou"}},
-		// tg-channel：2026-12-29 实测直连不可达（t.me 与公共 RSSHub 均超时/503），默认停用；配代理后可启用。
+		// tg-channel：预览抓取通道需频道本身开放 t.me/s 网页预览。2026-12-30 实测：
+		// 开放预览且回盘链接多：QuarkShare（夥克，t.me/s/QuarkShare）、yunpanxunlei（迅雷云盘为主，属「其他网盘→仅展示」）；
+		// quanku123 / Aliyundrive_Share 等大量频道未开放预览（跳落地页），保留为停用示例。
+		{Name: "tg-quarkshare", Kind: "tg-channel", URL: "https://t.me/s/QuarkShare", Enabled: true, Priority: 25, Tags: "pan,quark"},
+		{Name: "tg-yunpanxunlei", Kind: "tg-channel", URL: "https://t.me/s/yunpanxunlei", Enabled: true, Priority: 20, Tags: "pan,other,xunlei"},
+		// 以下频道未开放 t.me/s 网页预览（抓取会明确报错），保留停用示例。
 		{Name: "tg-quanku123", Kind: "tg-channel", URL: "https://t.me/s/quanku123", Enabled: false, Priority: 25, Tags: "pan,115,quark,uc,baidu"},
 		{Name: "tg-aliyundrive", Kind: "tg-channel", URL: "https://t.me/s/Aliyundrive_Share", Enabled: false, Priority: 25, Tags: "pan,aliyun,115,quark"},
 	}

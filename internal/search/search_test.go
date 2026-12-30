@@ -343,6 +343,30 @@ func TestTGChannelSource(t *testing.T) {
 	}
 }
 
+func TestTGChannelPreviewDisabled(t *testing.T) {
+	// 频道未开放 t.me/s 预览：302 跳到频道落地页，页面无消息内容。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/quanku123", http.StatusFound)
+	}))
+	defer srv.Close()
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/s/testchan" {
+			http.Redirect(w, r, "/quanku123", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, `<html><head><title>Telegram: Contact @quanku123</title></head><body>If you have Telegram, you can view and join.</body></html>`)
+	}))
+	defer srv2.Close()
+
+	specs := []SourceSpec{{Name: "tg-no-preview", Kind: "tg-channel", URL: srv2.URL + "/s/testchan", Enabled: true}}
+	src := BuildSources(specs, srv.Client())[0]
+	_, err := src.Fetch(context.Background(), "x")
+	if err == nil || !strings.Contains(err.Error(), "未开放网页预览") {
+		t.Fatalf("preview-disabled channel should fail with explicit error, err=%v", err)
+	}
+}
+
 type fakeSource struct {
 	meta    SourceMeta
 	fail    atomic.Bool
