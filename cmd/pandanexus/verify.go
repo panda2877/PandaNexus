@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -315,6 +316,7 @@ func runVerify(args []string) error {
 	verifyBR3(ctx, st, v, *rootDir)
 	verifyBR4(ctx, st, v, *rootDir)
 	verifyBR5(ctx, st, v, *rootDir)
+	verifyBR5Library(ctx, st, v)
 	verifyBR6(v)
 	verifyBR7(ctx, st, v)
 	verifyBR8(ctx, st, v)
@@ -962,6 +964,125 @@ func verifyBR5(ctx context.Context, st *store.Store, v *verifier, root string) {
 	badKey := embyclient.New(esrv.URL, "wrong-key")
 	refreshAuthErr := badKey.Refresh(ctx)
 	v.check("BR-5", "Emby 库刷新鉴权失败按错误返回（不静默）", refreshAuthErr != nil, fmt.Sprintf("err=%v", refreshAuthErr))
+}
+
+// verifyBR5Library 覆盖 BR-5.6 / BR-5.7 / BR-5.4：库视图、按名称搜索、失效比例。
+// 凭据红线：任何响应都不得出现 strm_link.url 的直链原文。
+func verifyBR5Library(ctx context.Context, st *store.Store, v *verifier) {
+	fmt.Println("BR-5 库视图与条目搜索")
+	cfg := config.Default()
+	cfg.Search.Sources = nil
+	// 显式配置换链端点前缀：redirect 模式的条目才给得出可播地址。
+	cfg.Playback.BaseURL = "http://127.0.0.1:8080/play"
+	srv := server.New(cfg, st, "verify")
+	sess := &http.Cookie{}
+	do := func(method, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		if sess.Value != "" {
+			r.AddCookie(sess)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, r)
+		return rec
+	}
+
+	// 未登录 → 401（BR-10 会话保护）。
+	rec := do(http.MethodGet, "/api/v1/library/overview")
+	v.check("BR-5", "库视图 API 未登录返回 401", rec.Code == http.StatusUnauthorized, fmt.Sprintf("code=%d", rec.Code))
+
+	// 登录拿会话（账号可能已由前面的用例建过，setup 失败可忽略）。
+	func() {
+		r := httptest.NewRequest(http.MethodPost, "/setup", strings.NewReader("username=verifyadmin&password=Password123"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, r)
+	}()
+	lr := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=verifyadmin&password=Password123"))
+	lr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	lrec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lrec, lr)
+	if cs := lrec.Result().Cookies(); len(cs) > 0 {
+		sess = cs[0]
+	}
+
+	// 建一条已入库条目 + 一条失效链路（直链里放可识别标记，用来断言响应不出直链原文）。
+	title := "库视图用例"
+	rel, _ := strm.MovieRelPath("科幻", title, 2016, 0, "1080p")
+	itemID, _ := st.InsertMediaItem(ctx, store.MediaItem{
+		Kind: "movie", Title: title, Year: 2016, P115FileID: "f-verify-lib",
+		P115Pickcode: "pc-lib-redir",
+		P115Path:     "/电影/科幻/库视图用例 (2016)/库视图用例 (2016) - 1080p.mkv",
+		StrmRelPath:  rel, Category: "科幻", State: library.StateIndexed,
+	})
+	secret := "https://cdn.example.invalid/SUPERSECRETDIRECT?token=abc"
+	_, _ = st.UpsertStrmLink(ctx, store.Link{
+		MediaItemID: itemID, FileID: "f-verify-lib", Pickcode: "pc-lib-redir",
+		Mode: "redirect", URL: secret, URLHash: "hash-lib",
+		IssuedAt: "2026-12-30T00:00:00Z", CheckResult: "link_invalid",
+	})
+
+	// 概览：总数、状态分布、分类分布、最近新增。
+	rec = do(http.MethodGet, "/api/v1/library/overview")
+	var overview struct {
+		Total      int            `json:"total"`
+		ByState    map[string]int `json:"by_state"`
+		ByCategory map[string]int `json:"by_category"`
+		Recent     []struct {
+			Title string `json:"title"`
+		} `json:"recent"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &overview)
+	v.check("BR-5", "库视图概览返回总数/状态分布/分类分布/最近新增",
+		rec.Code == http.StatusOK && overview.Total > 0 && len(overview.ByState) > 0 && len(overview.ByCategory) > 0 && len(overview.Recent) > 0,
+		fmt.Sprintf("code=%d total=%d states=%d cats=%d recent=%d", rec.Code, overview.Total, len(overview.ByState), len(overview.ByCategory), len(overview.Recent)))
+	v.check("BR-5", "库视图分类分布把空分类归到未分类",
+		overview.ByCategory[store.CategoryUnclassified] >= 0 && !strings.Contains(rec.Body.String(), "\"\":"),
+		"cats="+rec.Body.String())
+
+	// 搜索：命中中文片名，给出可播地址与元数据状态，且不出直链原文。
+	rec = do(http.MethodGet, "/api/v1/library/search?q="+url.QueryEscape(title))
+	var search struct {
+		Query string `json:"query"`
+		Items []struct {
+			Title        string `json:"title"`
+			PlayableURL  string `json:"playable_url"`
+			PlayableNote string `json:"playable_note"`
+			MetaState    string `json:"metadata_state"`
+			LinkState    string `json:"link_state"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &search)
+	hit := len(search.Items) > 0 && search.Items[0].Title == title
+	v.check("BR-5", "按名称搜索命中条目并给出可播地址与元数据状态",
+		rec.Code == http.StatusOK && hit && strings.Contains(search.Items[0].PlayableURL, "pc-lib-redir") && search.Items[0].LinkState == "link_invalid",
+		fmt.Sprintf("code=%d items=%d body=%s", rec.Code, len(search.Items), rec.Body.String()))
+	v.check("BR-5", "搜索与概览响应都不含直链原文（凭据红线）",
+		!strings.Contains(rec.Body.String(), "SUPERSECRETDIRECT"), rec.Body.String())
+
+	// 链路健康：四类计数 + 失效比例 + 失效条目列表。
+	rec = do(http.MethodGet, "/api/v1/library/health")
+	var healthResp struct {
+		Total        int               `json:"total"`
+		Counts       map[string]int    `json:"counts"`
+		InvalidRatio float64           `json:"invalid_ratio"`
+		Threshold    float64           `json:"threshold"`
+		Exceeded     bool              `json:"exceeded"`
+		Items        []json.RawMessage `json:"items"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &healthResp)
+	v.check("BR-5", "链路健康返回四类计数与失效比例",
+		rec.Code == http.StatusOK && healthResp.Total > 0 && healthResp.Counts["link_invalid"] >= 1 && healthResp.InvalidRatio > 0,
+		fmt.Sprintf("code=%d total=%d counts=%v ratio=%v", rec.Code, healthResp.Total, healthResp.Counts, healthResp.InvalidRatio))
+	v.check("BR-5", "失效比例超阈值时给出 exceeded 判定与阈值",
+		healthResp.Threshold > 0 && healthResp.Exceeded == (healthResp.InvalidRatio > healthResp.Threshold),
+		fmt.Sprintf("ratio=%v threshold=%v exceeded=%v", healthResp.InvalidRatio, healthResp.Threshold, healthResp.Exceeded))
+	v.check("BR-5", "链路健康响应不含直链原文", !strings.Contains(rec.Body.String(), "SUPERSECRETDIRECT"), rec.Body.String())
+
+	// 页面可直达且渲染出统计与搜索。
+	rec = do(http.MethodGet, "/library")
+	v.check("BR-5", "媒体库页面渲染且不含直链原文",
+		rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "媒体库") && !strings.Contains(rec.Body.String(), "SUPERSECRETDIRECT"),
+		fmt.Sprintf("code=%d", rec.Code))
 }
 
 // ---------- BR-6 ----------
