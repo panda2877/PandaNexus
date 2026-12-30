@@ -46,7 +46,7 @@
 | 方案 A 落地 | 入库后中枢主动预热 Emby 探测：`internal/embyclient/prewarm.go`（`PrewarmPath`）、`internal/store/library_prewarm.go`、`emby --action prewarm`、`library index/refresh/index-batch` 与自动入库钩子触发、`emby.prewarm`（默认 true） |
 | 提交 | `67ed7da` feat(br-5.8)；`21003f9` fix(verify) 护栏 + 部署/验收/事故文档 |
 | 部署与验收 | xibei16g 部署 `67ed7da` → `/healthz` ok、`/api/v1/health` ok；临时条目 `ZZPrewarmTest`（id 204，pickcode `zzprewarmtestpc`）`emby --action prewarm` 后 Emby item 424 `RunTimeTicks=73955620000`、streams=h264 1920×808 + aac、二次 `PlaybackInfo` 0.008s；验收后已删临时条目/目录并刷新 Emby（182 条无残留） |
-| 遗留（可选，不阻塞） | 存量 182 条未做批量预热回填（逐条 1 次 115 探测，串行 ~10min，需拍板）；`docs/tech/br-05-library-playback.md` §17 已按实测重写 |
+| 存量回填（2026-12-31 完成） | 首次回填发现 180 条 `mode=direct` 旧直链 403 探测被当成功 → ① `de69628` 给 `PrewarmPath` 加媒体信息校验（HTTP 200 但 `MediaSources` 空→报「预热未生效」）；② 线上 `library --action reset-direct`（`candidates=180 reset=180 written=180 failed=0`，182/182 均 redirect）+ `POST /Library/Refresh`（204）；③ 重跑 `emby --action prewarm --limit 200`：`成功=178 失败=4`（均为 `坑王驾到` 单集，3 超时 + 1 空 MediaSources，重试 3.2~3.7s 均成功）；复查 Emby `total=182 noRunTime=0 noStreams=0`（全部已缓存）；`docs/tech/br-05-library-playback.md` §17 已按实测重写 |
 | 同日事故与护栏 | 14:22Z 另一并发流程将 `pandanexus verify` 跑在生产库/媒体根，写入 18 条假 `media_item` 并把 p115 凭据置 `auth_invalid`；已全部清理恢复（media 182、任务/链路 182、p115 凭据 ok）。`verify` 加护栏：未传 `--force` 拒绝在非空 `--db`/`--root` 上运行（`21003f9`，已部署，线上 verify 182 PASS / 误用被拒） |
 
 

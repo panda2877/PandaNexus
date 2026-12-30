@@ -422,4 +422,4 @@ BR-2 转存/跨盘复制 done
 - 配置：`emby.prewarm`（默认 `true`；需同时 `emby.library_refresh=true` 且 `emby.base_url` 非空才生效），`deploy/config.example.yaml` 已补示例。串行预热避免自动入库连续触发时并发探测 115（BR-R1）。
 - 红线不变：不引入神医助手或其他 Harmony 注入式插件；不代理播放载荷（BR-5.2）；不改 INV-1/INV-2 语义；预热失败只降级不阻塞入库。
 - 相关代码位置：`cmd/pandanexus/library.go`、`cmd/pandanexus/emby.go`、`internal/server/embyrefresh.go`、`internal/server/metadata.go`、`internal/server/server.go`（`embyPrewarmMu`）。
-- 存量 182 条回填：部署后跑一次 `pandanexus emby --config /opt/pandanexus/config.yaml --action prewarm --limit 200`。
+- 存量 182 条回填（2026-12-31 已执行）：`pandanexus library --action reset-direct`（180 条 direct→redirect）+ `pandanexus emby --config /opt/pandanexus/config.yaml --action prewarm --limit 200`；`PrewarmPath` 现校验 `PlaybackInfo` 响应的 `MediaSources` 是否带 `RunTimeTicks`/`MediaStreams`（空则报「预热未生效」，不会把 403 探测当成功）；回填结果：首轮 178 成功/4 瞬时失败（`坑王驾到` S02E80/82/84、S03E28，重试均成功），复查 Emby 182/182 `RunTimeTicks` 与 `MediaStreams` 均非空。
