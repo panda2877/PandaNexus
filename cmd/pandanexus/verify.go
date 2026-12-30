@@ -347,8 +347,24 @@ func runVerify(args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	dbPath := fs.String("db", "", "SQLite 文件路径（默认临时目录新建）")
 	rootDir := fs.String("root", "", "媒体库根目录（默认临时目录新建）")
+	force := fs.Bool("force", false, "允许在非空库/非空媒体根上运行（危险：会写入假条目与假文件）")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	// 防误用护栏（2026-12-30 事故：另一并发流程把 verify 跑在生产库/生产媒体根上，
+	// 向生产库写入 18 条假 media_item 并把 p115 凭据置 auth_invalid）。
+	// 默认只允许空库/空目录，确需在已有数据上运行必须显式加 --force。
+	if !*force {
+		if *dbPath != "" {
+			if fi, err := os.Stat(*dbPath); err == nil && fi.Size() > 0 {
+				return fmt.Errorf("verify: --db %s 已存在且非空；verify 会写入假条目/假凭据，拒绝在既有库上运行（确需如此请显式加 --force）", *dbPath)
+			}
+		}
+		if *rootDir != "" {
+			if entries, err := os.ReadDir(*rootDir); err == nil && len(entries) > 0 {
+				return fmt.Errorf("verify: --root %s 非空；verify 会写入假媒体目录/文件，拒绝在非空目录上运行（确需如此请显式加 --force）", *rootDir)
+			}
+		}
 	}
 	if *dbPath == "" {
 		dir, err := os.MkdirTemp("", "pandanexus-verify-db-*")

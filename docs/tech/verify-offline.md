@@ -3,7 +3,7 @@
 | 项 | 内容 |
 |---|---|
 | 日期 | 2026-12-27 |
-| 命令 | `pandanexus verify [--db FILE] [--root DIR]` |
+| 命令 | `pandanexus verify [--db FILE] [--root DIR] [--force]` |
 | 代码 | `cmd/pandanexus/verify.go` |
 | 运行环境 | xibei16g（Debian 13，`/opt/pandanexus/bin/pandanexus`，`0.0.1-dev`） |
 | 结果 | **182 项断言全部通过（PASS=182 FAIL=0，2026-12-31：BR-9 采集接线 + 展示层/API 合并后共 12 条断言（全部跑在独立临时库/临时媒体根，不向生产库写假快照；补齐 TTL 缓存、宿主盘 warning/resolve/critical 三分支、no_signal 不显示 0、未新增生产库快照兜底），并修正 1 条断言口径——`/api/v1/capacity` 匿名 401 + 登录后四目标与人类可读字段、`/capacity` 匿名 303 → `/login` + 登录后四目标与「无信号源」、`配额超阈值触发告警` 正名为「宿主磁盘超阈值触发告警」；此前 174 项含 BR-7 V-5b 2 条、172 项含 BR-8 3 条、169 项含 BR-7 增补 11 条、158 项含 BR-4 语言回退附加图片、157 项含 BR-07 巡检器/退避/no_signal/应用单元 API 与 /health 页面、146 项含 BR-6 与 BR-5 W-13）**，本地执行通过 |
@@ -23,6 +23,8 @@ pandanexus verify --db /tmp/v.db --root /tmp/v-media
 ```
 
 退出码：全部通过 0，有失败非 0 并列出失败断言。
+
+**防误用护栏（2026-12-30 事故后加）**：不传 `--force` 时，若 `--db` 指向的既有文件非空，或 `--root` 指向的非空目录，命令直接拒绝执行（err 退出），避免把假条目/假凭据写进生产库或把假媒体目录写进生产媒体根。默认（不传 `--db/--root`）走临时目录不受影响；确需在已有数据上跑需显式加 `--force`。
 
 ## 2. 覆盖的断言（按 BR 分组）
 
