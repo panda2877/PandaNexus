@@ -30,6 +30,7 @@ type Config struct {
 	Search   Search   `yaml:"search" json:"search"`
 	Upstream Upstream `yaml:"upstream" json:"upstream"`
 	Metadata Metadata `yaml:"metadata" json:"metadata"`
+	Library  Library  `yaml:"library" json:"library"`
 	Guard    Guard    `yaml:"guard" json:"guard"`
 	Notifier Notifier `yaml:"notifier" json:"notifier"`
 }
@@ -260,6 +261,17 @@ type MetadataAssets struct {
 	MaxHeadshots    int  `yaml:"max_headshots" json:"max_headshots"`       // 单条目最多几个演员头像，默认 5
 }
 
+// Library 是 BR-5 媒体库入库的调度与节流配置（W-13 入库自动化）。
+type Library struct {
+	// AutoIndex 控制「刮削落定 → 自动入库」（写 .strm + 落 strm_link + 推进「已入库」），默认 true。
+	// 关掉后只剩 CLI 手动入库（--action index / index-batch）。
+	AutoIndex bool `yaml:"auto_index" json:"auto_index"`
+	// BatchIndexLimit 是批量入库（index-batch）单次处理的条目上限，0 = 不限（分批由操作者控制）。
+	BatchIndexLimit int `yaml:"batch_index_limit" json:"batch_index_limit"`
+	// BatchMinGapMS 是批量入库两条之间的最小间隔（毫秒），默认 1000（BR-R1 限速）。
+	BatchMinGapMS int `yaml:"batch_min_gap_ms" json:"batch_min_gap_ms"`
+}
+
 type Netdisk struct {
 	P115Cookie  string `yaml:"p115_cookie" json:"p115_cookie"`
 	QuarkCookie string `yaml:"quark_cookie" json:"quark_cookie"`
@@ -375,7 +387,8 @@ func Default() Config {
 			// 附加图片默认全部关闭（BR-4 §3 可选落地项）；只给数量上限的缺省值。
 			Assets: MetadataAssets{MaxStills: 3, MaxHeadshots: 5},
 		},
-		Guard: Guard{Enabled: true, IntervalSec: 300},
+		Library: Library{AutoIndex: true, BatchIndexLimit: 0, BatchMinGapMS: 1000},
+		Guard:   Guard{Enabled: true, IntervalSec: 300},
 		Notifier: Notifier{AstrBot: AstrBot{
 			Enabled: false, BaseURL: "http://127.0.0.1:16185", TimeoutSec: 15,
 		}},
@@ -526,6 +539,10 @@ func (c *Config) ApplyDefaults() {
 	if c.Metadata.Assets.MaxHeadshots <= 0 {
 		c.Metadata.Assets.MaxHeadshots = d.Metadata.Assets.MaxHeadshots
 	}
+	// library.batch_index_limit 不回填：0 = 不限，回填会破坏该语义。
+	if c.Library.BatchMinGapMS <= 0 {
+		c.Library.BatchMinGapMS = d.Library.BatchMinGapMS
+	}
 	if c.Guard.IntervalSec <= 0 {
 		c.Guard.IntervalSec = d.Guard.IntervalSec
 	}
@@ -611,6 +628,13 @@ func (c Config) Validate() error {
 		if _, err := time.LoadLocation(tz); err != nil {
 			return fmt.Errorf("config: transfer.night_window_tz 非法: %q", tz)
 		}
+	}
+	// 批量入库的两个限速参数只做非负校验（0 的语义各段不同，不在此处改写）。
+	if c.Library.BatchIndexLimit < 0 {
+		return fmt.Errorf("config: library.batch_index_limit 非法 %d（应为 ≥0，0 = 不限）", c.Library.BatchIndexLimit)
+	}
+	if c.Library.BatchMinGapMS < 0 {
+		return fmt.Errorf("config: library.batch_min_gap_ms 非法 %d（应为 ≥0）", c.Library.BatchMinGapMS)
 	}
 	// 失效比例阈值必须是 0..1 的比例值（BR-5.4）。
 	// 不在 ApplyDefaults 里回填：显式写 0 表示「零容忍」，回填会破坏该语义。

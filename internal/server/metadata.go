@@ -73,17 +73,26 @@ func (s *Server) prepareMetadata() {
 	svc := metadata.NewService(s.st, scraper, metadata.Config{Root: s.cfg.Media.Root})
 	svc.SetProber(scraper)
 	// 刮削落盘后触发 Emby 库刷新（BR-4.2；INV-1 已关实时监视器，Emby 不会自己发现新 nfo/图片）。
+	// 钩子只建一次：刮削落盘与自动入库共用同一实例——同一次刮削既有元数据落盘又有 .strm 写入，
+	// Emby 扫一次就够，各刷一次没有意义（库扫描有成本）。
+	var refreshHook func(ctx context.Context) error
 	if s.cfg.Emby.LibraryRefresh {
-		svc.SetRefreshEmby(s.embyRefreshHook())
+		refreshHook = s.embyRefreshHook()
+		svc.SetRefreshEmby(refreshHook)
+	}
+	// W-13 入库自动化：刮削落定 → 自动入库 → Emby 扫库。
+	// 刮削 worker 是串行的，钩子里不做并发入库（避免与下一个条目的刮削抢 115）。
+	if s.cfg.Library.AutoIndex {
+		svc.SetOnScraped(s.onScrapedIndexed(refreshHook))
 	}
 	// 出网不可达时先自愈（换代理节点）再重试，而不是直接挂起队列（BR-4 §5）。
 	if s.proxyMgr != nil {
 		svc.SetRecover(s.proxyRecoverHook)
 	}
 	s.metadata = svc
-	log.Printf("metadata: 刮削服务已就绪（代理 %s，间隔 %dms±%.0f%%，连续失败阈值 %d，恢复探测 %ds）",
+	log.Printf("metadata: 刮削服务已就绪（代理 %s，间隔 %dms±%.0f%%，连续失败阈值 %d，恢复探测 %ds，刮削落定自动入库 %v）",
 		proxyState(s.cfg.Proxy.URL), s.cfg.Metadata.MinGapMS, s.cfg.Metadata.Jitter*100,
-		s.cfg.Metadata.FailThreshold, s.cfg.Metadata.ResumeIntervalSec)
+		s.cfg.Metadata.FailThreshold, s.cfg.Metadata.ResumeIntervalSec, s.cfg.Library.AutoIndex)
 }
 
 // proxyState 返回可安全打印的代理状态（不打印地址本身，避免凭据进日志）。
@@ -139,6 +148,42 @@ func (s *Server) onOrganized(ctx context.Context, res organize.Result) {
 		Season:      res.Parsed.Season,
 		Episode:     res.Parsed.Episode,
 	})
+}
+
+// onScrapedIndexed 是「刮削落定 → 自动入库」的钩子（W-13 入库自动化）。
+// 入库 = 写 .strm + 落 strm_link + 推进「已刮削 → 已入库」（library.Index 幂等，重复触发不重写）。
+// refreshHook 与刮削落盘共用同一实例：一次刮削既有元数据落盘又有 .strm 写入，Emby 扫一次就够。
+// 没有 pickcode 的条目跳过：Index 会退化成取 115 直链（UA 绑定、会过期、还要续期），
+// 批量场景下是灾难——这类条目先跑 --action backfill-pickcode 补录 pickcode。
+func (s *Server) onScrapedIndexed(refreshHook func(ctx context.Context) error) func(ctx context.Context, mediaItemID int64) error {
+	return func(ctx context.Context, mediaItemID int64) error {
+		if s.library == nil {
+			log.Printf("library: 未绑定 115 凭据，刮削落定不自动入库 item=%d", mediaItemID)
+			return nil
+		}
+		if s.st != nil {
+			mi, err := s.st.GetMediaItem(ctx, mediaItemID)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(mi.P115Pickcode) == "" {
+				log.Printf("library: 条目没有 pickcode，跳过自动入库 item=%d（先跑 --action backfill-pickcode 补录）", mediaItemID)
+				return nil
+			}
+		}
+		res, err := s.library.Index(ctx, mediaItemID, 0)
+		if err != nil {
+			return err
+		}
+		log.Printf("library: 刮削落定自动入库 item=%d state=%s written=%v url_changed=%v",
+			mediaItemID, res.State, res.Written, res.URLChanged)
+		if refreshHook != nil {
+			if rerr := refreshHook(ctx); rerr != nil {
+				log.Printf("library: 自动入库后触发 Emby 库刷新失败（不影响已写入的 .strm）: %v", rerr)
+			}
+		}
+		return nil
+	}
 }
 
 // metadataRequestFor 由媒体条目构造刮削请求（目录取自 .strm 相对路径，保证与 .strm 同目录）。
