@@ -23,6 +23,7 @@ docs/
     ├── br-06-client-onboarding.md
     ├── br-07-health-alerting.md
     ├── br-08-invariant-guard.md
+    ├── br-08-emby-api-probe.md
     ├── br-09-capacity-quota.md
     ├── br-10-entry-auth.md
     ├── br-11-reporting-snapshot.md

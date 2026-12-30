@@ -6,7 +6,7 @@
 | 命令 | `pandanexus verify [--db FILE] [--root DIR]` |
 | 代码 | `cmd/pandanexus/verify.go` |
 | 运行环境 | xibei16g（Debian 13，`/opt/pandanexus/bin/pandanexus`，`0.0.1-dev`） |
-| 结果 | **105 项断言全部通过（PASS=105 FAIL=0，2026-12-29 BR-1 增强 +12）**，本地与服务器一致 |
+| 结果 | **124 项断言全部通过（PASS=124 FAIL=0，2026-12-30：BR-4 出网自愈 + BR-7 出网管理与通知通道 + BR-8 真实 Inspector）**，本地与服务器一致 |
 
 ## 1. 这个命令做什么
 
