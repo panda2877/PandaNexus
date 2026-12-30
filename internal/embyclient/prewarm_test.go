@@ -70,7 +70,7 @@ func TestPrewarmPath_FindsItemAfterScanAndProbes(t *testing.T) {
 			probeToken = r.Header.Get("X-Emby-Token")
 			b, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(b, &probeBody)
-			_, _ = w.Write([]byte(`{"MediaSources":[]}`))
+			_, _ = w.Write([]byte(`{"MediaSources":[{"RunTimeTicks":1234567890,"MediaStreams":[{"Type":"Video"}]}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte("unexpected " + r.URL.Path))
@@ -200,5 +200,31 @@ func TestPrewarmPath_EmptyUsers(t *testing.T) {
 	err := c.PrewarmPath(context.Background(), "/media/a.strm", PrewarmOptions{Wait: time.Second, Interval: 5 * time.Millisecond})
 	if err == nil || !strings.Contains(err.Error(), "没有可用用户") {
 		t.Errorf("空 /Users 应报没有可用用户，实际 %v", err)
+	}
+}
+
+// TestPrewarmPath_EmptyMediaInfoIsError：PlaybackInfo 返回 200 但 MediaSources 为空
+// （.strm 直链探测失败，如 115 403）→ 必须报错，不能把没生效当成功。
+func TestPrewarmPath_EmptyMediaInfoIsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users":
+			_, _ = w.Write([]byte(`[{"Id":"u-1"}]`))
+		case "/Users/u-1/Items":
+			_, _ = w.Write([]byte(`{"Items":[{"Id":"item-9","Path":"/media/dead.strm"}]}`))
+		case "/Items/item-9/PlaybackInfo":
+			_, _ = w.Write([]byte(`{"MediaSources":[{"RunTimeTicks":0,"MediaStreams":[]}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "k")
+	err := c.PrewarmPath(context.Background(), "/media/dead.strm", PrewarmOptions{Wait: time.Second, Interval: 5 * time.Millisecond})
+	if err == nil {
+		t.Fatal("MediaSources 为空时应报错，实际返回 nil")
+	}
+	if !strings.Contains(err.Error(), "预热未生效") {
+		t.Errorf("错误应提示预热未生效，实际: %v", err)
 	}
 }

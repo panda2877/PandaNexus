@@ -207,8 +207,38 @@ func (c *Client) probeItem(ctx context.Context, uid, itemID string) error {
 		}
 		return fmt.Errorf("embyclient: %s 返回 HTTP %d", p, resp.StatusCode)
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-	return nil
+	return checkPlaybackMediaInfo(p, resp.Body)
+}
+
+// checkPlaybackMediaInfo 校验 PlaybackInfo 响应里 Emby 是否真的拿到了媒体信息。
+//
+// 实测（2026-12-31）：.strm 指向的直链被 115 拒绝（403）时，PlaybackInfo 仍返回 HTTP 200，
+// 但 MediaSources 为空（或 RunTimeTicks=0 / MediaStreams 为空）——此时 Emby 没有任何媒体信息，
+// 预热实际没生效。不能让 HTTP 200 冒充成功，否则批量回填会把“探失败”当“成功”。
+func checkPlaybackMediaInfo(p string, body io.Reader) error {
+	b, err := io.ReadAll(io.LimitReader(body, 4<<20))
+	if err != nil {
+		return fmt.Errorf("embyclient: 读取 %s 响应失败: %w", p, err)
+	}
+	var pi struct {
+		MediaSources []struct {
+			RunTimeTicks json.RawMessage   `json:"RunTimeTicks"`
+			MediaStreams []json.RawMessage `json:"MediaStreams"`
+		} `json:"MediaSources"`
+	}
+	if err := json.Unmarshal(b, &pi); err != nil {
+		return fmt.Errorf("embyclient: 解析 %s 响应失败: %w", p, err)
+	}
+	for _, ms := range pi.MediaSources {
+		if len(ms.MediaStreams) > 0 {
+			return nil
+		}
+		t := strings.Trim(strings.TrimSpace(string(ms.RunTimeTicks)), `"`)
+		if t != "" && t != "0" && t != "null" {
+			return nil
+		}
+	}
+	return fmt.Errorf("embyclient: 预热未生效：%s 返回 HTTP 200 但 MediaSources 为空（Emby 未取到 RunTimeTicks/MediaStreams，可能 .strm 直链探测失败）", p)
 }
 
 // getJSON 发 GET 请求并把响应体读回来（限 2MB，避免异常大响应）。
