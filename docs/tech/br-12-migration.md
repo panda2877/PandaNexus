@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | ⏸ 挂起（2026-12-31 用户定：当前阶段只在公网服务器 xibei16g 部署，不迁盒子；方案已定稿，**实现能力已就绪**（快照/回滚预案/目录摘要/进度指纹与保留率/路径失配检查/规则导出导入 + `pandanexus migrate` CLI，verify BR-12 共 13 条断言），待用户主动提出迁移后恢复推进） |
+| 状态 | ⏸ 挂起（2026-12-31 用户定：当前阶段只在公网服务器 xibei16g 部署，不迁盒子；方案已定稿，**实现能力已就绪并完成真机烟测**（快照/回滚预案/目录摘要/进度指纹与保留率/路径失配检查/规则导出导入 + `pandanexus migrate` CLI，verify BR-12 共 14 条断言，全量 PASS=221 FAIL=0，已部署 xibei16g），待用户主动提出迁移后恢复推进实际迁移动作） |
 | 业务需求 | [BR-12 迁移与切换](../requirements/v2.md#br-12-迁移与切换) |
 | 相关议题 | T-4.3 Emby 数据迁移、T-4.4 分类规则迁移、T-4.5 代理配置迁移、T-4.6 回滚机制、T-1.1 宿主系统 |
 | 前置验证 | **V-3 观看记录与收藏可跨实例迁移** |
@@ -77,7 +77,7 @@
 | 回滚预案（BR-12.4 / BR-12.6） | `internal/report/migration.go`：`BuildRollbackPlan`（6 步，全部 `ReadOnlyOnOldEnv=true`，含 `DiffSnapshots` 差异清单）+ `RollbackPlanMarkdown` | 步骤：停新宿主 → 基线快照还原新宿主配置 → 核对快照差异 → frp 入口切回旧环境 → 只读校验旧环境 healthz/api/v1/health 与快照 SHA → 确认旧环境保持可运行且零写 |
 | 迁移运行记录 | `internal/store/ext_migration.go`：`migration_run` / `migration_check`（`CreateMigrationRun` / `FinishMigrationRun` / `AddMigrationCheck` / `ListMigrationRuns` / `ListMigrationChecks`） | CLI 每次执行都落一条运行记录，验收断言落 `migration_check` |
 | 运维 CLI | `cmd/pandanexus/migrate.go`：`migrate --action snapshot|rollback-plan|emby-digest|emby-progress|progress-diff|path-check|rules-export|rules-import|runs` | `progress-diff` 低于 `--min-rate`（默认 1.0）返回非 0；`path-check` 失配 >0 返回非 0 |
-| 离线断言 | `cmd/pandanexus/verify.go` `verifyBR12` | 共 13 条：快照保存回读/自比无差异/不含凭据明文、回滚预案旧环境零写、进度指纹摘要稳定与保留率 100%（BR-A10）、保留率下降并列出差异字段、配置目录摘要稳定排除 cache、路径对齐/缺失/媒体根不一致/rel 越界（BR-A11）、Emby 容器路径经 media_mount 映回宿主根后口径一致、规则导出幂等导入/原子文件回读、迁移运行记录回读、任意敏感键脱敏（全量 verify：PASS=221 FAIL=0） |
+| 离线断言 | `cmd/pandanexus/verify.go` `verifyBR12` | 共 14 条：快照保存回读/自比无差异/不含凭据明文、回滚预案旧环境零写、进度指纹摘要稳定与保留率 100%（BR-A10）、保留率下降并列出差异字段、配置目录摘要稳定排除 cache、路径对齐/缺失/媒体根不一致/rel 越界（BR-A11）、Emby 容器路径经 media_mount 映回宿主根后口径一致、规则导出幂等导入/原子文件回读、迁移运行记录回读、任意敏感键脱敏（全量 verify：PASS=221 FAIL=0） |
 
 CLI 用法：
 
@@ -108,10 +108,11 @@ pandanexus migrate --config /opt/pandanexus/config.yaml --action runs [--limit 3
 
 ## 未决问题
 
-- [ ] 观看记录与收藏跨实例可续（V-3 实测）
-- [ ] 现有代理订阅地址与规则集来源（缺技术信息 4）
-- [ ] 迁移窗口具体时间
-- [ ] 非生产演练环境（用哪台机器 / 是否复用旧环境快照）
+- [ ] 观看记录与收藏跨实例可续（V-3 实测）——本机单实例内指纹采集/对比/保留率工具已就绪并烟测 182/182，跨实例迁移实测仍待实际迁移
+- [ ] 现有代理订阅地址与规则集来源（缺技术信息 4 / U-3）
+- [ ] 迁移窗口具体时间（U-4）
+- [ ] 非生产演练环境（用哪台机器 / 是否复用旧环境快照，U-5）
+- [ ] 实际迁移执行（Emby 配置目录整体搬、切流 frp、验收后下线旧环境）与演练报告（BR-12.5，P1）
 
 ## 风险
 
