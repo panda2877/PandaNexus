@@ -178,10 +178,16 @@
 
 ## 未决问题
 
-- [ ] TMDB API Key 实际值（用户注册后提供）
-- [ ] 线上代理地址与凭据（xibei16g 出网 TMDB 需要代理）
-- [ ] 刮削并发与间隔数值（实测后调；当前单并发 + 800ms±50%）
-- [ ] 可选落地项（logo / 演员头像 / 剧照）是否开启
+- [x] TMDB API Key 实际值 → **已解决（2026-12-29）**：用户提供的 v4 Read Access Token 已写入 `tmdb.api_key`（`eyJ` 开头，代码自动按 `Authorization: Bearer` 处理）
+- [x] 线上代理地址与凭据 → **已解决（2026-12-30）**：宿主跑 mihomo（只绑 127.0.0.1），中枢 `proxy.url` + `proxy.routes` + 控制口出网管理（详见 [br-07-health-alerting.md](br-07-health-alerting.md) §2）
+- [x] 刮削并发与间隔数值 → **已定（2026-12-30 实测）**：单并发 + 最小间隔 800ms±50% 抖动（比方案 §4 的「2 并发」保守，符合 BR-R1 风控优先）；实测单条电影 6–17s、剧集 70–80s
+- [ ] 可选落地项（logo / 演员头像 / 剧照）是否开启 → **待用户拍板**（默认关）
+- [ ] 缺失记录的类型区分：「网络故障导致的缺失」与「TMDB 真断供」目前靠 `metadata_missing.reason` 文本区分（`fetch_error:` / `tmdb_not_found`），未做显式分类与页面筛选
+- [ ] 2 并发：方案 §4 的目标值，当前按 BR-R1 取单并发；若全量重刮耗时吃紧（181 条按单并发约 45 分钟起），可调 `metadata.min_gap_ms` 与并发闸
+
+## 落地补记（2026-12-30）
+
+- **刮削落盘后必须触发 Emby 库刷新**（BR-4.2）：INV-1 关闭了 Emby 实时监视器，Emby 不会自己发现新写的 nfo/图片。刮削成功后由中枢调 `POST /Library/Refresh`（带最小间隔节流，`metadata.emby_refresh_min_gap_sec` 默认 300s）。实测：刮削 → 日志「已触发 Emby 库刷新」→ Emby 侧读到简介 215 字、tmdb 895435、类型 喜剧/悬疑/剧情。
 
 ## 风险
 
