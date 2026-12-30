@@ -35,6 +35,8 @@ func runProbe(args []string) error {
 		return runProbeP115(args[1:])
 	case "quark":
 		return runProbeQuark(args[1:])
+	case "rollback":
+		return runProbeRollback(args[1:])
 	default:
 		probeUsage()
 		return fmt.Errorf("probe: 未知子命令 %q", args[0])

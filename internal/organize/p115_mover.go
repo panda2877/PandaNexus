@@ -696,3 +696,101 @@ func collectSidecars(entries []p115ListEntry, main p115ListEntry) []p115ListEntr
 	}
 	return out
 }
+
+// MoveFromLibraryToInbox 把媒体库根（LibraryCID）下 srcDir 目录里名为 candidates 之一（按序取第一个存在的）
+// 的文件移回待整理目录（InboxCID）下的 dst（相对 inbox 路径）。仅用于误整理回滚。
+func (m *P115Mover) MoveFromLibraryToInbox(ctx context.Context, srcDir, dst string, candidates []string) (bool, error) {
+	if err := m.checkBlocked(ctx); err != nil {
+		return false, err
+	}
+	dstClean, err := cleanP115Path(dst)
+	if err != nil {
+		return false, fmt.Errorf("p115: 目标路径无效: %w", err)
+	}
+	cookie, err := m.resolveCookie(ctx)
+	if err != nil {
+		return false, err
+	}
+	rootCID, err := m.libraryRootCID(ctx, cookie)
+	if err != nil {
+		return false, err
+	}
+	srcParentCID := rootCID
+	cleanDir := strings.Trim(strings.ReplaceAll(strings.TrimSpace(srcDir), "\\", "/"), "/")
+	for _, seg := range strings.Split(cleanDir, "/") {
+		if seg == "" {
+			continue
+		}
+		entries, err := m.listDir(ctx, cookie, srcParentCID)
+		if err != nil {
+			return false, err
+		}
+		next := ""
+		for _, e := range entries {
+			if e.IsDir && e.Name == seg {
+				next = e.ID
+				break
+			}
+		}
+		if next == "" {
+			return false, fmt.Errorf("p115: 源目录不存在: %s", cleanDir)
+		}
+		srcParentCID = next
+	}
+	srcEntries, err := m.listDir(ctx, cookie, srcParentCID)
+	if err != nil {
+		return false, err
+	}
+	var mainEntry *p115ListEntry
+	for _, cand := range candidates {
+		if strings.TrimSpace(cand) == "" {
+			continue
+		}
+		for i := range srcEntries {
+			if srcEntries[i].Name == cand {
+				mainEntry = &srcEntries[i]
+				break
+			}
+		}
+		if mainEntry != nil {
+			break
+		}
+	}
+	if mainEntry == nil {
+		return false, fmt.Errorf("p115: 源文件不存在: %s 候选=%v", cleanDir, candidates)
+	}
+	startCID := m.inboxCID
+	if startCID == "" || startCID == "0" {
+		return false, errors.New("p115: 待整理目录 cid 未配置")
+	}
+	dstDir, dstName := splitP115Path(dstClean)
+	dstParentCID, err := m.ensureDirFrom(ctx, cookie, startCID, dstDir)
+	if err != nil {
+		return false, err
+	}
+	dstEntries, err := m.listDir(ctx, cookie, dstParentCID)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range dstEntries {
+		if e.Name == dstName {
+			return true, nil
+		}
+	}
+	form := url.Values{}
+	form.Set("pid", dstParentCID)
+	if mainEntry.IsDir {
+		form.Set("cid[0]", mainEntry.ID)
+	} else {
+		form.Set("fid[0]", mainEntry.ID)
+		idx := 1
+		for _, e := range collectSidecars(srcEntries, *mainEntry) {
+			form.Set(fmt.Sprintf("fid[%d]", idx), e.ID)
+			idx++
+		}
+	}
+	if err := m.move(ctx, cookie, form); err != nil {
+		return false, err
+	}
+	return false, nil
+}

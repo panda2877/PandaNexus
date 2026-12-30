@@ -1,0 +1,14 @@
+{
+  "rules": [
+    { "name": "综艺", "when": { "kind": ["series"], "genre": ["脱口秀", "真人秀", "综艺", "评书"] }, "target": "综艺" },
+    { "name": "动画电影", "when": { "kind": ["movie"], "genre": ["动画", "Animation"] }, "target": "动画电影" },
+    { "name": "国漫", "when": { "kind": ["series"], "genre": ["动画", "Animation"], "language": ["zh", "cn"] }, "target": "国漫" },
+    { "name": "日番", "when": { "kind": ["series"], "genre": ["动画", "Animation"], "language": ["ja"] }, "target": "日番" },
+    { "name": "欧美漫", "when": { "kind": ["series"], "genre": ["动画", "Animation"], "language": ["en"] }, "target": "欧美漫" },
+    { "name": "国产剧", "when": { "kind": ["series"], "language": ["zh", "cn"] }, "target": "国产剧" },
+    { "name": "日韩剧", "when": { "kind": ["series"], "language": ["ja", "ko"] }, "target": "日韩剧" },
+    { "name": "欧美剧", "when": { "kind": ["series"], "language": ["en"] }, "target": "欧美剧" },
+    { "name": "华语电影", "when": { "kind": ["movie"], "language": ["zh", "cn"] }, "target": "华语电影" },
+    { "name": "外语电影", "when": { "kind": ["movie"] }, "target": "外语电影" }
+  ]
+}
