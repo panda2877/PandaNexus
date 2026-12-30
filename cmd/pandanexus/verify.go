@@ -750,8 +750,8 @@ func verifyBR3(ctx context.Context, st *store.Store, v *verifier, root string) {
 	v.check("BR-3", "文件已移动到目标位置", movedOK)
 	again, _ := orgSvc.Organize(ctx, results[0].MediaItemID, path.Join("待整理", names[0]))
 	v.check("BR-3", "同源重复整理幂等跳过", again.State == organize.StateDone && again.Reason == "skipped_existing", again.Reason)
-	// 规则对照
-	onlyDeclared, onlyActual := orgSvc.CompareCategories([]string{"欧美", "华语", "不存在的目录"})
+	// 规则对照（目录名随 BR-3 U-6 分类规则改造：电影=华语电影/外语电影，剧集=国产剧/日韩剧/欧美剧…）
+	onlyDeclared, onlyActual := orgSvc.CompareCategories([]string{"华语电影", "欧美剧", "不存在的目录"})
 	v.check("BR-3", "分类规则对照可识别未声明目录", len(onlyActual) == 1 && onlyActual[0] == "不存在的目录" && len(onlyDeclared) > 0,
 		fmt.Sprintf("onlyDeclared=%d onlyActual=%v", len(onlyDeclared), onlyActual))
 }
