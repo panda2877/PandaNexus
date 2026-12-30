@@ -158,6 +158,42 @@ func (m *memAudit) Write(_ context.Context, operator, switchName, oldVal, newVal
 	return nil
 }
 
+// TestTypeOptionsFetchersAreCleared 回归：TypeOptions 里勾了下载器（真正会外网刮）时，
+// 修复计划要给出 TypeOptions 并在回写后清空勾选。
+func TestTypeOptionsFetchersAreCleared(t *testing.T) {
+	st, srv := newStatefulEmby(t)
+	st.libs[0]["LibraryOptions"].(map[string]any)["TypeOptions"] = []any{
+		map[string]any{"Type": "Movie", "MetadataFetchers": []any{"tmdb"}, "ImageFetchers": []any{"tmdb"}},
+	}
+	insp := NewEmbyInspector(srv.URL, "key", 0)
+	fixes, err := PlanFixes(context.Background(), insp, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range fixes {
+		if f.Field == "TypeOptions" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("修复计划应包含 TypeOptions：%+v", fixes)
+	}
+	audit := &memAudit{}
+	if _, err := ApplyFixes(context.Background(), insp, fixes, "ops", "BR-8 初始化", audit); err != nil {
+		t.Fatal(err)
+	}
+	opts := st.libs[0]["LibraryOptions"].(map[string]any)
+	list, _ := opts["TypeOptions"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("TypeOptions 应仍存在一条：%v", opts["TypeOptions"])
+	}
+	m := list[0].(map[string]any)
+	if listNonEmpty(m["MetadataFetchers"]) || listNonEmpty(m["ImageFetchers"]) {
+		t.Errorf("下载器勾选应被清空：%v", m)
+	}
+}
+
 func TestApplyFixesWritesAndAudits(t *testing.T) {
 	st, srv := newStatefulEmby(t)
 	insp := NewEmbyInspector(srv.URL, "key", 0)

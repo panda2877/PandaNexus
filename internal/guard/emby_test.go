@@ -28,7 +28,8 @@ func fakeEmby(t *testing.T) *httptest.Server {
 				"EnableChapterImageExtraction": false,
 				"ExtractChapterImagesDuringLibraryScan": false,
 				"DownloadImagesInAdvance": false,
-				"MetadataSavers": []
+				"MetadataSavers": [],
+				"TypeOptions": [{"Type":"Movie","MetadataFetchers":["tmdb"],"ImageFetchers":["tmdb"]}]
 			}}]`))
 	})
 	mux.HandleFunc("/System/Configuration", func(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +41,7 @@ func fakeEmby(t *testing.T) *httptest.Server {
 			"EnableVideoPlaybackTranscoding": true,
 			"EnableAudioPlaybackTranscoding": false,
 			"EnablePlaybackRemuxing": false,
+			"EnableTranscodingQuality": true,
 			"EnableSyncTranscoding": false,
 			"EnableMediaConversion": false}}]`))
 	})
@@ -69,28 +71,33 @@ func TestEmbyInspectorScrapeSignals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 实时监视器开着 → 破坏
-	if s := findSignal(t, sigs, "EnableRealtimeMonitor"); !s.Violated {
-		t.Errorf("EnableRealtimeMonitor=true 应判破坏：%+v", s)
+	// TypeOptions 勾了下载器 → 破坏（INV-1 的决定性开关）
+	if s := findSignal(t, sigs, "MetadataFetchers"); !s.Violated {
+		t.Errorf("TypeOptions.MetadataFetchers 非空应判破坏：%+v", s)
 	}
-	if s := findSignal(t, sigs, "EnableRealtimeMonitor"); s.Value != "true" || s.Note == "" {
-		t.Errorf("留证不完整（取值/原因）：%+v", s)
+	if s := findSignal(t, sigs, "ImageFetchers"); !s.Violated {
+		t.Errorf("TypeOptions.ImageFetchers 非空应判破坏：%+v", s)
 	}
 	// SaveLocalMetadata=false → 正常
 	if s := findSignal(t, sigs, "SaveLocalMetadata"); s.Violated {
 		t.Errorf("SaveLocalMetadata=false 不应判破坏：%+v", s)
 	}
-	// EnablePhotos=true → 破坏
-	if s := findSignal(t, sigs, "EnablePhotos"); !s.Violated {
-		t.Errorf("EnablePhotos=true 应判破坏：%+v", s)
+	// EnableRealtimeMonitor / EnablePhotos：只记录不判破坏（probe 文档口径）
+	if s := findSignal(t, sigs, "EnableRealtimeMonitor"); s.Violated {
+		t.Errorf("EnableRealtimeMonitor 只记录不判破坏：%+v", s)
+	} else if s.Value != "true" {
+		t.Errorf("EnableRealtimeMonitor 应留证取值：%+v", s)
+	}
+	if s := findSignal(t, sigs, "EnablePhotos"); s.Violated {
+		t.Errorf("EnablePhotos 只记录不判破坏：%+v", s)
 	}
 	// 服务器级：EnableExternalContentInSuggestions=true → 破坏
 	if s := findSignal(t, sigs, "EnableExternalContentInSuggestions"); !s.Violated {
 		t.Errorf("EnableExternalContentInSuggestions=true 应判破坏：%+v", s)
 	}
-	// 用户策略：EnableSubtitleDownloading=true → 破坏
-	if s := findSignal(t, sigs, "EnableSubtitleDownloading"); !s.Violated {
-		t.Errorf("EnableSubtitleDownloading=true 应判破坏：%+v", s)
+	// 用户策略：EnableSubtitleDownloading 只记录不判破坏
+	if s := findSignal(t, sigs, "EnableSubtitleDownloading"); s.Violated {
+		t.Errorf("EnableSubtitleDownloading 只记录不判破坏：%+v", s)
 	}
 }
 
@@ -106,6 +113,9 @@ func TestEmbyInspectorTranscodeSignals(t *testing.T) {
 	}
 	if s := findSignal(t, sigs, "EnableAudioPlaybackTranscoding"); s.Violated {
 		t.Errorf("EnableAudioPlaybackTranscoding=false 不应判破坏：%+v", s)
+	}
+	if s := findSignal(t, sigs, "EnableTranscodingQuality"); !s.Violated {
+		t.Errorf("EnableTranscodingQuality=true 应判破坏：%+v", s)
 	}
 }
 

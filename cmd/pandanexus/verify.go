@@ -194,13 +194,14 @@ func (q *vQuark) Quota(_ context.Context) (int64, int64, error) { return 1000, 2
 func verifyBR8RealEmby(ctx context.Context, st *store.Store, v *verifier) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/Library/VirtualFolders", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[{"Name":"电影","CollectionType":"movies","Locations":["/media/电影"],"LibraryOptions":{"EnableRealtimeMonitor":true,"SaveLocalMetadata":false,"AutomaticRefreshIntervalDays":0,"EnablePhotos":false,"MetadataSavers":[]}}]`))
+		// TypeOptions 勾了下载器 = INV-1 的决定性破坏（口径见 docs/tech/br-08-emby-api-probe.md）
+		_, _ = w.Write([]byte(`[{"Name":"电影","CollectionType":"movies","Locations":["/media/电影"],"LibraryOptions":{"EnableRealtimeMonitor":true,"SaveLocalMetadata":false,"AutomaticRefreshIntervalDays":0,"EnablePhotos":false,"MetadataSavers":[],"TypeOptions":[{"Type":"Movie","MetadataFetchers":["tmdb"],"ImageFetchers":["tmdb"]}]}}]`))
 	})
 	mux.HandleFunc("/System/Configuration", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"EnableExternalContentInSuggestions":false,"EnableSavedMetadataForPeople":false}`))
 	})
 	mux.HandleFunc("/Users", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[{"Name":"panda","Id":"u1","Policy":{"EnableSubtitleDownloading":false,"EnableVideoPlaybackTranscoding":true,"EnableAudioPlaybackTranscoding":false,"EnablePlaybackRemuxing":false,"EnableSyncTranscoding":false,"EnableMediaConversion":false}}]`))
+		_, _ = w.Write([]byte(`[{"Name":"panda","Id":"u1","Policy":{"EnableSubtitleDownloading":false,"EnableVideoPlaybackTranscoding":true,"EnableAudioPlaybackTranscoding":false,"EnablePlaybackRemuxing":false,"EnableTranscodingQuality":true,"EnableSyncTranscoding":false,"EnableMediaConversion":false}}]`))
 	})
 	mux.HandleFunc("/System/Info/Public", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"Id":"27eb353a39c645a7931e577727156acd"}`))

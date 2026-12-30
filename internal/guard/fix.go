@@ -60,6 +60,18 @@ func PlanFixes(ctx context.Context, insp *EmbyInspector, withTranscode bool) ([]
 				Old: formatValue(v), New: formatValue(r.FixVal), Reason: r.Why,
 			})
 		}
+		// TypeOptions：勾选了下载器 → 计划清空（真正决定 Emby 会不会去外网刮）
+		if raw, ok := f.LibraryOptions["TypeOptions"]; ok {
+			if list, ok := raw.([]any); ok && typeOptionsHaveFetchers(list) {
+				oldJSON, _ := json.Marshal(list)
+				newJSON, _ := json.Marshal(clearTypeOptionFetchers(list))
+				fixes = append(fixes, Fix{
+					Scope: "library", Target: f.Name, ID: f.Guid, Field: "TypeOptions",
+					Old: string(oldJSON), New: string(newJSON),
+					Reason: "按类型勾选了元数据/图片下载器（Emby 会去外网抓取）",
+				})
+			}
+		}
 	}
 
 	cfg, err := insp.SystemConfig(ctx)
@@ -179,7 +191,7 @@ type AuditSink interface {
 	Write(ctx context.Context, operator, switchName, oldVal, newVal, reason string) error
 }
 
-// parseFixValue 把目标值字符串转回合适的类型（布尔/数值/列表）。
+// parseFixValue 把目标值字符串转回合适的类型（布尔/数值/列表/JSON 数组）。
 func parseFixValue(s, field string) any {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "true":
@@ -192,7 +204,52 @@ func parseFixValue(s, field string) any {
 	if n, err := json.Number(s).Int64(); err == nil {
 		return n
 	}
+	if strings.HasPrefix(strings.TrimSpace(s), "[") {
+		var arr []any
+		if err := json.Unmarshal([]byte(s), &arr); err == nil {
+			return arr
+		}
+	}
 	return s
+}
+
+// typeOptionsHaveFetchers 判断 TypeOptions 里是否有类型勾选了元数据/图片下载器。
+func typeOptionsHaveFetchers(list []any) bool {
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, key := range []string{"MetadataFetchers", "ImageFetchers"} {
+			if v, has := m[key]; has && listNonEmpty(v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// clearTypeOptionFetchers 复制一份 TypeOptions 并清空各类型的下载器勾选。
+func clearTypeOptionFetchers(list []any) []any {
+	out := make([]any, 0, len(list))
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			out = append(out, item)
+			continue
+		}
+		cp := map[string]any{}
+		for k, v := range m {
+			cp[k] = v
+		}
+		for _, key := range []string{"MetadataFetchers", "ImageFetchers"} {
+			if _, has := cp[key]; has {
+				cp[key] = []any{}
+			}
+		}
+		out = append(out, cp)
+	}
+	return out
 }
 
 // ---------- Inspector 的读写辅助 ----------

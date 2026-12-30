@@ -58,6 +58,9 @@ type fieldRule struct {
 	Bad    func(v any) bool
 	Why    string // 破坏原因（留证，写进 invariant_check.detail）
 	FixVal any    // 违规时应改成的值（一次性初始化写入用）
+	// Soft 标记「只记录不判破坏」：该字段与不变量语义不同或影响有限，
+	// 读取并留证（页面上能核对），但不计入判定。
+	Soft bool
 }
 
 // boolOn：布尔开关为 true 即破坏。
@@ -93,36 +96,45 @@ func listNonEmpty(v any) bool {
 }
 
 // INV-1：库选项里的刮削/写入类开关（开启即破坏）。
+// INV-1：库选项里的刮削/写入类开关。
+// 判据以 docs/tech/br-08-emby-api-probe.md 的只读实测为准：
+// 决定性开关是 TypeOptions[].MetadataFetchers / ImageFetchers（见 inv1TypeOptions 单独处理），
+// MetadataSavers 非空同样视为「会写回元数据」。
+// EnableRealtimeMonitor / EnablePhotos 只记录不判破坏（实测为文件 watcher / 照片库，与元数据刮削不同义）。
 var inv1LibraryRules = []fieldRule{
-	{"EnableRealtimeMonitor", boolOn, "实时监视器：媒体目录文件一变就触发 Emby 自动刮削", false},
-	{"SaveLocalMetadata", boolOn, "Emby 把元数据写回媒体目录（会覆盖中枢写的 nfo）", false},
-	{"AutomaticRefreshIntervalDays", numPositive, "定期自动刷新元数据", 0},
-	{"PlaceholderMetadataRefreshIntervalDays", numPositive, "定期刷新占位符元数据", 0},
-	{"EnablePhotos", boolOn, "抓取照片元数据", false},
-	{"EnableChapterImageExtraction", boolOn, "抽帧生成章节图（会读取媒体文件）", false},
-	{"ExtractChapterImagesDuringLibraryScan", boolOn, "扫描媒体库时抽帧生成章节图", false},
-	{"DownloadImagesInAdvance", boolOn, "预下载图片（额外外网请求）", false},
-	{"MetadataSavers", listNonEmpty, "启用了元数据保存器", []any{}},
+	{"SaveLocalMetadata", boolOn, "Emby 把元数据写回媒体目录（会覆盖中枢写的 nfo）", false, false},
+	{"AutomaticRefreshIntervalDays", numPositive, "定期自动刷新元数据", 0, false},
+	{"PlaceholderMetadataRefreshIntervalDays", numPositive, "定期刷新占位符元数据", 0, false},
+	{"EnableChapterImageExtraction", boolOn, "抽帧生成章节图（会读取媒体文件）", false, false},
+	{"ExtractChapterImagesDuringLibraryScan", boolOn, "扫描媒体库时抽帧生成章节图", false, false},
+	{"DownloadImagesInAdvance", boolOn, "预下载图片（额外外网请求）", false, false},
+	{"MetadataSavers", listNonEmpty, "启用了元数据保存器（等价刮削写入）", []any{}, false},
+	{"EnableRealtimeMonitor", boolOn, "实时文件监视器（仅 watcher；真正是否刮削取决于下面的下载器勾选）", false, true},
+	{"EnablePhotos", boolOn, "照片库元数据（与影视元数据刮削不同义）", false, true},
+	{"DisabledLocalMetadataReaders", listNonEmpty, "禁用了本地 NFO/图片读取（会导致中枢写的 nfo 不被读取）", []any{}, true},
 }
 
 // INV-1：服务器级刮削开关。
 var inv1ServerRules = []fieldRule{
-	{"EnableExternalContentInSuggestions", boolOn, "从外部内容源拉取元数据", false},
-	{"EnableSavedMetadataForPeople", boolOn, "保存人物元数据到媒体目录", false},
+	{"EnableExternalContentInSuggestions", boolOn, "从外部内容源拉取元数据", false, false},
+	{"EnableSavedMetadataForPeople", boolOn, "保存人物元数据到媒体目录", false, false},
 }
 
 // INV-1：用户策略里的抓取类开关。
 var inv1UserRules = []fieldRule{
-	{"EnableSubtitleDownloading", boolOn, "Emby 自行下载字幕（外网请求 + 写盘）", false},
+	// 实测：Emby 4.10 的 UserPolicy 里**没有**「允许刮削」字段（刮削是管理员级、按库配置），
+	// 故用户侧只记录字幕下载开关，不判破坏（避免误判）。
+	{"EnableSubtitleDownloading", boolOn, "Emby 自行下载字幕（外网请求 + 写盘；与元数据刮削不同义）", false, true},
 }
 
 // INV-2：用户策略里的转码类开关（开启即破坏）。
 var inv2UserRules = []fieldRule{
-	{"EnableVideoPlaybackTranscoding", boolOn, "允许视频转码（302 直链流与转码流不兼容，且吃满 CPU/带宽）", false},
-	{"EnableAudioPlaybackTranscoding", boolOn, "允许音频转码", false},
-	{"EnablePlaybackRemuxing", boolOn, "允许转封装", false},
-	{"EnableSyncTranscoding", boolOn, "允许同步转码", false},
-	{"EnableMediaConversion", boolOn, "允许服务端媒体转换（CPU 消耗）", false},
+	{"EnableVideoPlaybackTranscoding", boolOn, "允许视频转码（302 直链流与转码流不兼容，且吃满 CPU/带宽）", false, false},
+	{"EnableAudioPlaybackTranscoding", boolOn, "允许音频转码", false, false},
+	{"EnablePlaybackRemuxing", boolOn, "允许转封装", false, false},
+	{"EnableTranscodingQuality", boolOn, "允许客户端选择转码质量（转码链路的入口开关）", false, false},
+	{"EnableSyncTranscoding", boolOn, "允许同步转码", false, false},
+	{"EnableMediaConversion", boolOn, "允许服务端媒体转换（CPU 消耗）", false, false},
 }
 
 type embyVirtualFolder struct {
@@ -189,11 +201,15 @@ func applyRules(api, prefix string, src map[string]any, rules []fieldRule) []Sig
 		if !ok {
 			continue // 字段不存在（版本差异）→ 不产生信号，也不算破坏
 		}
+		violated := r.Bad(v)
+		if r.Soft {
+			violated = false // 只记录不判破坏
+		}
 		out = append(out, Signal{
 			API:       api,
 			FieldPath: prefix + "." + r.Name,
 			Value:     formatValue(v),
-			Violated:  r.Bad(v),
+			Violated:  violated,
 			Note:      r.Why,
 		})
 	}
@@ -222,6 +238,40 @@ func formatValue(v any) string {
 	}
 }
 
+// typeOptionSignals 按「库 × 类型」给出下载器勾选信号（BR-8.5：每库每类型各留一条证）。
+func typeOptionSignals(api string, f embyVirtualFolder) []Signal {
+	raw, ok := f.LibraryOptions["TypeOptions"]
+	if !ok {
+		return nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	var out []Signal
+	for i, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		typeName := fmt.Sprintf("%v", m["Type"])
+		for _, key := range []string{"MetadataFetchers", "ImageFetchers"} {
+			v, has := m[key]
+			if !has {
+				continue
+			}
+			out = append(out, Signal{
+				API:       api,
+				FieldPath: fmt.Sprintf("LibraryOptions[%s].TypeOptions[%d:%s].%s", f.Name, i, typeName, key),
+				Value:     formatValue(v),
+				Violated:  listNonEmpty(v),
+				Note:      "按类型勾选了下载器：Emby 会去外网抓取元数据/图片（INV-1 的决定性开关）",
+			})
+		}
+	}
+	return out
+}
+
 // ScrapeSignals 读取 INV-1 相关字段：库选项 + 服务器配置 + 用户策略。
 func (i *EmbyInspector) ScrapeSignals(ctx context.Context) ([]Signal, error) {
 	var out []Signal
@@ -232,6 +282,10 @@ func (i *EmbyInspector) ScrapeSignals(ctx context.Context) ([]Signal, error) {
 	} else {
 		for _, f := range folders {
 			for _, sg := range applyRules(apiVF, "LibraryOptions["+f.Name+"]", f.LibraryOptions, inv1LibraryRules) {
+				out = append(out, sg)
+			}
+			// TypeOptions：按类型勾选的元数据/图片下载器 —— 真正决定「Emby 会不会去外网刮」的开关。
+			for _, sg := range typeOptionSignals(apiVF, f) {
 				out = append(out, sg)
 			}
 		}
