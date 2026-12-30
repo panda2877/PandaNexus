@@ -214,7 +214,7 @@
 | 库选项刮削字段结构确认 | `TypeOptions=[]` 为空，字段名取自 OpenAPI `TypeOptions`（`MetadataFetchers`/`ImageFetchers`/`MetadataFetcherOrder`/`ImageFetcherOrder`/`ImageOptions`/`Type`），**无实测非空样本** | 需人工在 Emby 后台给电影库勾一次再取消（写操作），或接受「空数组=无勾选=未破坏」判据 |
 | 播放中会话样本 | ✅ DirectPlay 样本已采（2026-12-30：`POST /Sessions/Playing`+`Progress` 经 SenPlayer 会话上报，`NowPlayingItem`/`PlayState=DirectPlay` 有实测取值，无 `TranscodingInfo`）；`TranscodingInfo` 真实转码样本未采 | DirectPlay 无需再操作；真实转码样本需临时开转码开关（与 INV-2 口径相背），按用户决定不触发，降级待补录 |
 | 内网入口地址 | 已定（`server.lan_base_url`；xibei16g 网卡 `172.16.0.13`、gateway `0.0.0.0:8080` ⇒ `http://172.16.0.13:8080/emby`）；验收以 xibei16g 公网入口为准 | 不要求盒子/内网实测（用户 2026-12-30 口径） |
-| 神医助手配置键（M-8 末项） | 插件未安装（`/Plugins` + `plugins/` 目录 + 日志三重确认）⇒ 无键可读 | **2026-12-31 已决策不引入**（见 BR-5 关键决策记录）；残余价值「起播探测预提取」归 BR-5.8（**2026-12-31 已按方案 A 落地：入库后中枢主动预热 Emby 探测，实测首次探测 3.4s → 预热后二次 PlaybackInfo 8ms**） |
+| 神医助手配置键（M-8 末项） | 插件未安装（`/Plugins` + `plugins/` 目录 + 日志三重确认）⇒ 无键可读 | **2026-12-31 已决策不引入**（见 BR-5 关键决策记录）；残余价值「起播探测预提取」归 BR-5.8（P2） |
 | 剧集库 | `GET /Library/VirtualFolders` 只有「电影」一个库，**无剧集库** | 待 BR-3/BR-4 剧集目录落地后再建库（属配置动作，本次不改） |
 | 库刷新接口 | `POST /Library/Refresh` 已知但未调用（写操作） | 需一次允许写入的实测窗口（可观测 `HasPendingRestart`/扫描状态）来确认响应码与耗时 |
 | `GET /Auth/Keys` | 未调用（返回明文 Key，避免污染日志） | 无需操作 |
