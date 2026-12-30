@@ -273,20 +273,24 @@ func (s *TMDBScraper) getJSON(ctx context.Context, endpoint string, q url.Values
 	})
 	if runErr != nil {
 		// 只有调用方 ctx 被取消/超时才算「不是网络问题」；
-		// 客户端自身超时（Client.Timeout）同样是出网不可达，必须计入连续失败。
+		// 客户端自身超时（Client.Timeout）同样是出网不可达。
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return s.networkFailure(endpoint, runErr)
+		// 传输级失败（连接被拒 / DNS / 超时）证据强：立即判出网不可达，
+		// 让上层先自愈（换代理节点）再重试，而不是先记成普通失败。
+		return s.transportFailure(endpoint, runErr)
 	}
 	switch {
 	case status == http.StatusOK:
+		s.resetFails()
 	case status == http.StatusNotFound:
 		return errTMDBNotFound
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return fmt.Errorf("tmdb: 鉴权失败 HTTP %d（检查 API Key）", status)
 	case status == http.StatusTooManyRequests || status >= 500:
-		return s.networkFailure(endpoint, fmt.Errorf("HTTP %d", status))
+		// HTTP 级失败：上游抖动常见，连续达阈值才判出网不可达。
+		return s.httpFailure(endpoint, status)
 	default:
 		return fmt.Errorf("tmdb: 请求 %s 失败: HTTP %d body=%q", endpoint, status, truncateText(s.sanitize(string(body)), 200))
 	}
@@ -297,16 +301,38 @@ func (s *TMDBScraper) getJSON(ctx context.Context, endpoint string, q url.Values
 }
 
 // networkFailure 记录一次连续失败；达到阈值判定出网不可达（ErrNetwork）。
+// 保留给需要「连续计数」的场景；传输级与 HTTP 级失败分别见 transportFailure / httpFailure。
 func (s *TMDBScraper) networkFailure(endpoint string, cause error) error {
-	s.mu.Lock()
-	s.fails++
-	fails := s.fails
-	s.mu.Unlock()
+	fails := s.bumpFails()
 	cause = errors.New(s.sanitize(cause.Error()))
 	if fails >= s.cfg.FailThreshold {
 		return fmt.Errorf("%w: %s 连续失败 %d 次（%v）", ErrNetwork, endpoint, fails, cause)
 	}
 	return fmt.Errorf("tmdb: 请求 %s 失败: %w", endpoint, cause)
+}
+
+// transportFailure：传输级失败（连接被拒 / DNS / 超时）——立即判出网不可达。
+func (s *TMDBScraper) transportFailure(endpoint string, cause error) error {
+	fails := s.bumpFails()
+	cause = errors.New(s.sanitize(cause.Error()))
+	return fmt.Errorf("%w: %s 传输失败（连续 %d 次）: %v", ErrNetwork, endpoint, fails, cause)
+}
+
+// httpFailure：HTTP 级失败（5xx / 429）——连续达阈值才判出网不可达。
+func (s *TMDBScraper) httpFailure(endpoint string, status int) error {
+	fails := s.bumpFails()
+	if fails >= s.cfg.FailThreshold {
+		return fmt.Errorf("%w: %s 连续失败 %d 次（HTTP %d）", ErrNetwork, endpoint, fails, status)
+	}
+	return fmt.Errorf("tmdb: 请求 %s 失败: HTTP %d", endpoint, status)
+}
+
+// bumpFails 连续失败计数 +1，返回当前值。
+func (s *TMDBScraper) bumpFails() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fails++
+	return s.fails
 }
 
 // sanitize 抹掉错误文本里的凭据（TMDB Key 会出现在 URL 里，随错误进日志/库/接口，必须脱敏）。
@@ -361,23 +387,20 @@ func (s *TMDBScraper) fetchImage(ctx context.Context, path, size string) []byte 
 }
 
 // do 经节流器执行一次外部请求（BR-4 §4：串行 + 间隔抖动 + 失败退避）。
+// 注意：**不在这里清零连续失败计数**——HTTP 5xx 也是「传输成功」，在这里清零会让
+// HTTP 级失败永远累计不到阈值。计数只在拿到真正的成功响应时清（见 resetFails）。
 func (s *TMDBScraper) do(ctx context.Context, fn func() error) error {
 	if s.cfg.Limiter != nil {
-		err := s.cfg.Limiter.Do(ctx, fn)
-		if err == nil {
-			s.mu.Lock()
-			s.fails = 0
-			s.mu.Unlock()
-		}
-		return err
+		return s.cfg.Limiter.Do(ctx, fn)
 	}
-	err := fn()
-	if err == nil {
-		s.mu.Lock()
-		s.fails = 0
-		s.mu.Unlock()
-	}
-	return err
+	return fn()
+}
+
+// resetFails 清零连续失败计数（拿到成功响应时调用）。
+func (s *TMDBScraper) resetFails() {
+	s.mu.Lock()
+	s.fails = 0
+	s.mu.Unlock()
 }
 
 func firstNonEmpty(vals ...string) string {
