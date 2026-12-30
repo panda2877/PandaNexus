@@ -236,3 +236,5 @@
 ### 步骤 6 — 回填文档
 
 - ✅ B-6.1 M-2 / M-6 / V-1 / Emby 行为 / 网关拆分 实测结论已写回 `docs/tech/br-05-library-playback.md`（§1/§2.3/§4.3/§13）、`docs/tech/architecture.md`，提交 623e830 / f288c54 / ad5626a
+
+- **部署记录（2026-12-30 22:46 CST，commit `aa3a7ac`，xibei16g）**：**BR-9 配额适配器 + 配额阈值告警（`6499d78`）+ `capacity.quota_probe` 默认关闭门控上线**。合并 `59f7ea2`（+ 修复 `aa3a7ac`：删 merge 产生的重复 BR-9 采集块、verify 展示层断言改用独立无信号源快照、阈值测试补 `Signal=ok`）。本地 `go build ./...`、`go test ./...`（含 `-race ./internal/capacity/... ./internal/netdisk/...`）全绿、`verify` **PASS=182 FAIL=0**。真机验证：① 启动日志「serve: 容量采集已启用（每 10m0s 一轮，配额缓存 30m0s，阈值 warning ≥80% / critical ≥90%，配额探测 false）」；② 首采落库 `host_disk` 63,195,054,080 / used 16,669,118,464、`library_index` 3,017,072 字节（均 `ok`）；③ ** quark 配额真实探测已实测成功**（`quota_probe=true` 的一次实测，`total=6,597,069,766,656`≈6 TiB / `used=1,243,159,128,744` / `free=5,353,910,637,912`，来自 `GET /member` 宽容解析，验证了端点与字段推断正确）；`p115` 仍 `no_signal`（推断端点 `/user/space` 未验证成功，待 M-11 真机核对，需改 `internal/netdisk/p115_space.go`）；④ `quota_probe` 默认 `false` 门控已生效（重部署后日志「配额探测 false」，不再发起未验证的网盘请求）；⑤ `GET /api/v1/capacity` 匿名 401、`GET /capacity` 匿名 303→`/login`。
