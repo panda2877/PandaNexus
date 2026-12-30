@@ -16,6 +16,10 @@
 //	  GET /Users → [].Policy
 //	    EnableVideoPlaybackTranscoding / EnableAudioPlaybackTranscoding
 //	    EnablePlaybackRemuxing / EnableSyncTranscoding / EnableMediaConversion
+//	  GET /Sessions → [].TranscodingInfo（运行期「已发生转码」证据面）
+//	    有 TranscodingInfo ⇒ 正在转码（violated）；空闲会话无该键（ok，Value=none）
+//	    Client=PandaNexus 或缺失 UserId 的会话为中枢自身会话，过滤掉
+//	    RemoteEndPoint 等 IP 不落库/日志
 //	INV-4（入口一致性）
 //	  GET {base}/System/Info/Public → Id
 package guard
@@ -151,6 +155,55 @@ type embyUser struct {
 
 type embyPublicInfo struct {
 	Id string `json:"Id"`
+}
+
+// embySession 是 GET /Sessions 返回的会话（只取判定需要的字段）。
+// RemoteEndPoint 等 IP 字段故意不参与任何 Value/Note，避免明文落库或进日志。
+type embySession struct {
+	Id              string         `json:"Id"`
+	UserId          string         `json:"UserId"`
+	UserName        string         `json:"UserName"`
+	Client          string         `json:"Client"`
+	NowPlayingItem  map[string]any `json:"NowPlayingItem"`
+	TranscodingInfo map[string]any `json:"TranscodingInfo"`
+}
+
+// isSelfSession 判断是否为中枢自己接入 Emby 的会话（需过滤，不计入运行期转码）。
+func (s embySession) isSelfSession() bool {
+	return strings.EqualFold(strings.TrimSpace(s.Client), "PandaNexus") ||
+		strings.TrimSpace(s.UserId) == ""
+}
+
+// sessionTranscodeSignal 把 /Sessions 读数汇总成一条可观测的 INV-2 信号：
+//   - 任一外部会话带 TranscodingInfo ⇒ violated（Note 列字段与取值）
+//   - 只有空闲/直连会话 ⇒ ok，Value=none
+func sessionTranscodeSignal(api string, sessions []embySession) Signal {
+	sg := Signal{API: api, FieldPath: "Sessions", Value: "none"}
+	var transcoding []string
+	for _, s := range sessions {
+		if s.isSelfSession() {
+			continue
+		}
+		if len(s.TranscodingInfo) == 0 {
+			continue
+		}
+		ti := s.TranscodingInfo
+		parts := []string{
+			"Client=" + formatValue(s.Client),
+			"VideoCodec=" + formatValue(ti["VideoCodec"]),
+			"AudioCodec=" + formatValue(ti["AudioCodec"]),
+			"TranscodeReasons=" + formatValue(ti["TranscodeReasons"]),
+		}
+		transcoding = append(transcoding, strings.Join(parts, " "))
+	}
+	if len(transcoding) == 0 {
+		sg.Note = "运行期无转码会话（空闲或直连播放）"
+		return sg
+	}
+	sg.Value = "transcoding"
+	sg.Violated = true
+	sg.Note = "运行期会话存在 TranscodingInfo，正在转码：" + strings.Join(transcoding, "；")
+	return sg
 }
 
 // getJSON 读一个 Emby JSON 接口；非 200 返回错误（调用方据此记「无信号源」）。
@@ -311,7 +364,10 @@ func (i *EmbyInspector) ScrapeSignals(ctx context.Context) ([]Signal, error) {
 	return out, nil
 }
 
-// TranscodeSignals 读取 INV-2 相关字段（用户策略里的转码开关）。
+// TranscodeSignals 读取 INV-2 相关字段：用户策略里的静态转码开关 +
+// GET /Sessions 的运行期转码证据面（TranscodingInfo）。
+// 每轮都会留一条 Sessions 读数信号：无转码 → ok（Value=none）；
+// 有会话正在转码 → violated；/Sessions 读取失败 → Err（无信号源，不得当 ok）。
 func (i *EmbyInspector) TranscodeSignals(ctx context.Context) ([]Signal, error) {
 	apiUsers := i.BaseURL + "/Users"
 	var users []embyUser
@@ -321,6 +377,14 @@ func (i *EmbyInspector) TranscodeSignals(ctx context.Context) ([]Signal, error) 
 	var out []Signal
 	for _, u := range users {
 		out = append(out, applyRules(apiUsers, "Policy["+u.Name+"]", u.Policy, inv2UserRules)...)
+	}
+
+	apiSessions := i.BaseURL + "/Sessions"
+	var sessions []embySession
+	if err := i.getJSON(ctx, "/Sessions", &sessions); err != nil {
+		out = append(out, Signal{API: apiSessions, FieldPath: "Sessions", Err: err})
+	} else {
+		out = append(out, sessionTranscodeSignal(apiSessions, sessions))
 	}
 	return out, nil
 }

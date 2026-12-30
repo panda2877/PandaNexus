@@ -48,10 +48,48 @@ func fakeEmby(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/System/Info/Public", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"Id":"27eb353a39c645a7931e577727156acd","ServerName":"test"}`))
 	})
+	mux.HandleFunc("/Sessions", func(w http.ResponseWriter, r *http.Request) {
+		// 空闲会话（无 NowPlayingItem / TranscodingInfo 键）+ 中枢自身会话
+		_, _ = w.Write([]byte(`[
+			{"Id":"s1","UserId":"u1","UserName":"panda","Client":"SenPlayer","RemoteEndPoint":"112.97.87.118","PlayState":{"IsPaused":false},"PlaylistLength":1},
+			{"Id":"s2","Client":"PandaNexus","PlayableMediaTypes":[],"PlayState":{"IsPaused":false}}
+		]`))
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
 }
+
+// sessionsEmby 起一个只关心 /Users 与 /Sessions 的假 Emby。
+func sessionsEmby(t *testing.T, usersJSON string, sessionsHandler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/Users", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(usersJSON))
+	})
+	mux.HandleFunc("/Sessions", sessionsHandler)
+	mux.HandleFunc("/Library/VirtualFolders", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[]`))
+	})
+	mux.HandleFunc("/System/Configuration", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	})
+	mux.HandleFunc("/System/Info/Public", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Id":"sid-1"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+const cleanUsersJSON = `[{"Name":"panda","Id":"u1","Policy":{
+	"EnableSubtitleDownloading":false,
+	"EnableVideoPlaybackTranscoding":false,
+	"EnableAudioPlaybackTranscoding":false,
+	"EnablePlaybackRemuxing":false,
+	"EnableTranscodingQuality":false,
+	"EnableSyncTranscoding":false,
+	"EnableMediaConversion":false}}]`
 
 func findSignal(t *testing.T, sigs []Signal, field string) Signal {
 	t.Helper()
@@ -116,6 +154,126 @@ func TestEmbyInspectorTranscodeSignals(t *testing.T) {
 	}
 	if s := findSignal(t, sigs, "EnableTranscodingQuality"); !s.Violated {
 		t.Errorf("EnableTranscodingQuality=true 应判破坏：%+v", s)
+	}
+}
+
+func TestEmbyInspectorTranscodeSignalsRuntimeTranscodingViolated(t *testing.T) {
+	sessions := `[
+		{"Id":"s-idle","UserId":"u1","UserName":"panda","Client":"SenPlayer","RemoteEndPoint":"112.97.87.118","PlayState":{"IsPaused":false},"PlaylistLength":1},
+		{"Id":"s-play","UserId":"u1","UserName":"panda","Client":"SenPlayer","RemoteEndPoint":"112.97.87.118","DeviceName":"Mac",
+		 "NowPlayingItem":{"Id":"7","Name":"扬名立万","Type":"Movie"},
+		 "PlayState":{"PositionTicks":123456,"PlayMethod":"Transcode"},
+		 "TranscodingInfo":{"VideoCodec":"h264","AudioCodec":"aac","Container":"mp4","IsVideoDirect":false,"IsAudioDirect":false,
+			"TranscodeReasons":["VideoCodecNotSupported"],"Bitrate":4000000,"CompletionPercentage":12.5}},
+		{"Id":"s-self","Client":"PandaNexus","UserId":"","PlayableMediaTypes":[],"PlayState":{"IsPaused":false}}
+	]`
+	srv := sessionsEmby(t, cleanUsersJSON, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(sessions))
+	})
+	insp := NewEmbyInspector(srv.URL, "key", 0)
+	sigs, err := insp.TranscodeSignals(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg := findSignal(t, sigs, "Sessions")
+	if !sg.Violated {
+		t.Errorf("运行期存在 TranscodingInfo 应判破坏：%+v", sg)
+	}
+	for _, want := range []string{"VideoCodec=h264", "AudioCodec=aac", "TranscodeReasons", "Client=SenPlayer"} {
+		if !strings.Contains(sg.Note, want) {
+			t.Errorf("Note 应点明字段与取值 %q：%q", want, sg.Note)
+		}
+	}
+	if strings.Contains(sg.Value+sg.Note+sg.FieldPath, "112.97.87.118") {
+		t.Errorf("RemoteEndPoint 不得明文落库/日志：%+v", sg)
+	}
+}
+
+func TestEmbyInspectorTranscodeSignalsIdleSessionsOK(t *testing.T) {
+	// 只有空闲会话（无 NowPlayingItem / TranscodingInfo 键）→ 判 ok；中枢自身会话即使带 TranscodingInfo 也过滤。
+	sessions := `[
+		{"Id":"s-idle","UserId":"u1","UserName":"panda","Client":"SenPlayer","RemoteEndPoint":"112.97.87.118","PlayState":{"IsPaused":false},"PlaylistLength":1},
+		{"Id":"s-self","Client":"PandaNexus","PlayableMediaTypes":[],"PlayState":{"IsPaused":false}},
+		{"Id":"s-self2","Client":"PandaNexus","UserId":"u1","TranscodingInfo":{"VideoCodec":"h264","AudioCodec":"aac","TranscodeReasons":["VideoCodecNotSupported"]}}
+	]`
+	srv := sessionsEmby(t, cleanUsersJSON, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(sessions))
+	})
+	insp := NewEmbyInspector(srv.URL, "key", 0)
+	sigs, err := insp.TranscodeSignals(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg := findSignal(t, sigs, "Sessions")
+	if sg.Violated {
+		t.Errorf("只有空闲会话不应判破坏：%+v", sg)
+	}
+	if sg.Value != "none" {
+		t.Errorf("空闲会话应留可观测读数 Value=none：%+v", sg)
+	}
+	if sg.Err != nil {
+		t.Errorf("空闲会话不是读不到：%+v", sg)
+	}
+}
+
+func TestEmbyInspectorTranscodeSignalsSessionsNoSignal(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusInternalServerError} {
+		st := status
+		srv := sessionsEmby(t, cleanUsersJSON, func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "fail", st)
+		})
+		insp := NewEmbyInspector(srv.URL, "key", 0)
+		sigs, err := insp.TranscodeSignals(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sg := findSignal(t, sigs, "Sessions")
+		if sg.Err == nil {
+			t.Errorf("HTTP %d 应产出 Err 信号（无信号源）：%+v", st, sg)
+		}
+		if sg.Violated {
+			t.Errorf("读不到不得判破坏：%+v", sg)
+		}
+	}
+}
+
+func TestGuardCheckSessionsFailureIsNoSignal(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusInternalServerError} {
+		st := status
+		ctx := context.Background()
+		dir := t.TempDir()
+		db, err := store.Open(filepath.Join(dir, "t.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		srv := sessionsEmby(t, cleanUsersJSON, func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "fail", st)
+		})
+		insp := NewEmbyInspector(srv.URL, "key", 0)
+		insp.ProxyClient = srv.Client()
+		insp.ProxyProbeURL = srv.URL + "/System/Info/Public"
+		svc := NewService(db, insp, nil, srv.URL, srv.URL)
+		rep, err := svc.Check(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Verdicts[INV2] != VerdictNoSignal {
+			t.Errorf("HTTP %d 时 INV2 应判 no_signal（不得当 ok），得到 %s", st, rep.Verdicts[INV2])
+		}
+		checks, _ := db.LatestInvariantChecks(ctx, INV2)
+		sawSessionsErr := false
+		for _, c := range checks {
+			if c.FieldPath == "Sessions" && c.Verdict == VerdictNoSignal && c.Detail != "" {
+				sawSessionsErr = true
+			}
+		}
+		if !sawSessionsErr {
+			t.Errorf("HTTP %d 应把 Sessions 无信号源留证写入 invariant_check：%+v", st, checks)
+		}
+		db.Close()
 	}
 }
 

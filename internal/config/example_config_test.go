@@ -18,6 +18,10 @@ func TestExampleConfigParses(t *testing.T) {
 	if !cfg.Health.Enabled {
 		t.Errorf("example 缺少 health.enabled=true")
 	}
+	if !cfg.Guard.Enabled || cfg.Guard.IntervalSec != 60 {
+		t.Errorf("guard 默认值期望 enabled=true interval_sec=60，实际 enabled=%v interval=%d",
+			cfg.Guard.Enabled, cfg.Guard.IntervalSec)
+	}
 	if cfg.Health.AliveIntervalSec != 60 || cfg.Health.FunctionIntervalSec != 300 || cfg.Health.DeepIntervalSec != 600 {
 		t.Errorf("health 周期默认值变了：alive=%d function=%d deep=%d",
 			cfg.Health.AliveIntervalSec, cfg.Health.FunctionIntervalSec, cfg.Health.DeepIntervalSec)

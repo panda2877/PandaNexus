@@ -33,7 +33,7 @@
 | 不变量 | 校验对象 | 判定 |
 |---|---|---|
 | INV-1 | Emby 各媒体库选项里的刮削/元数据刷新相关开关 + 用户权限里的刮削相关项 | **任一处开启即破坏** |
-| INV-2 | 用户策略里的转码/转换权限（视频/音频转码、转封装）+ 系统转码设置 | 检测到允许资源转码即破坏 |
+| INV-2 | 用户策略里的转码/转换权限（视频/音频转码、转封装）+ 运行期会话证据面（`GET /Sessions` 的 `TranscodingInfo`） | 检测到允许资源转码，或运行期有会话正在转码即破坏 |
 | INV-3 | 经代理出网探测 TMDB 是否可达 | 不可达即风险 |
 | INV-4 | 中枢播放入口可达 + 其 ServerId 与 Emby 原始实例（`:8096` `/System/Info/Public`）一致 | 不一致或不可达即风险 |
 
@@ -59,7 +59,7 @@
 
 ### 5. 校验周期与判定
 
-- 周期与 BR-7 一致：5 分钟一轮（满足发现时延 ≤5 分钟，BR-A8）。
+- 周期：**60 秒一轮**（默认 `guard.interval_sec: 60`）。需求验收口径是「手动打开 Emby 的刮削开关，**1 分钟内**收到 critical 告警」；BR-A8 只要求 ≤5 分钟，两者取更严的 60s（含一轮执行耗时仍满足 1 分钟内发现）。
 - 读到即判；**读不到**（接口失败/字段缺失）→ 标「无信号源」（BR-7.12），不判破坏、也不判正常。
 - 同一不变量破坏期间不重复推送（复用 BR-7 去重）。
 
@@ -77,19 +77,30 @@
 |---|---|---|---|
 | 初始化写入执行者 | 中枢写入 / 人工手改 | **中枢在部署/迁移阶段一次性写入并落审计** | 用户决定（选项 A）；审计自动 |
 | 破坏后动作 | 自动改回 / 只告警 | **只告警不改** | 用户决定（选项 A）；运行期只读是硬约束 |
-| 校验周期 | — | **5 分钟**（与 BR-7 一致） | BR-A8 ≤5 分钟 |
+| 校验周期 | 5 分钟 / 60 秒 | **60 秒** | 需求验收要求 1 分钟内发现，比 BR-A8 的 ≤5 分钟更严，取更严者 |
 | 读不到字段的判定 | 当正常 / 当异常 | **标无信号源，不判破坏也不判正常** | BR-7.12 |
 
 ## 未决问题
 
 - [x] Emby 实际 API 与字段名（库选项、UserPolicy、ServerId）→ **已只读实测**，见 [br-08-emby-api-probe.md](br-08-emby-api-probe.md)（库选项 `LibraryOptions.TypeOptions[].MetadataFetchers/ImageFetchers` + `MetadataSavers`；UserPolicy 6 个转码开关；`/System/Info/Public` 的 `Id`）
 - [x] 系统转码设置的读取入口（是否可从 API 读到）→ **可读**：`GET /System/Configuration/encoding`（具名配置；`/System/Configuration` 本身无转码段），但**无系统级「禁止转码」总开关**，决定信号在 UserPolicy（详见 probe 文档 §3）
-- [ ] 运行期转码证据面（`GET /Sessions` 的 `TranscodingInfo`）实测样本 → 待一次真实播放
+- [x] 运行期转码证据面（`GET /Sessions` 的 `TranscodingInfo`）→ **已实现**（`EmbyInspector.TranscodeSignals` 扩展读取 `/Sessions`，与 UserPolicy 静态开关同属 INV-2）；**真实播放样本待抓到后补录**（当前样例按 Emby 4.10 `/openapi.json` 的 `SessionInfo.TranscodingInfo` schema 构造，已在单测与离线 verify 覆盖）
 - [x] INV-2 初始化写入 → **已执行**（2026-12-30，用户授权后由 `pandanexus guard init --apply --with-transcode` 执行 10 项开关，落 `emby_sync_audit` 10 行；校验复核 INV-1~4 全 ok）
 
 ## 实现落地（2026-12-30）
 
 > **凭据口径**：中枢用的 Emby key 取自 Emby 自己的令牌表（`authentication.db` → `Tokens_2` 里 `AppName=PandaNexus` 且 `IsActive=1` 的那一行），**中枢自取自持，不向用户索取**、不进仓库、不打日志；Emby 一律回 `Access token is invalid or expired` 时先查这张令牌表（曾把 TMDB Token 误填进 `emby.api_key` 导致该症状）。核验：`GET /System/Info` 200，或服务器上 `pandanexus guard check` 四项全 ok。
+
+### 判定口径补充：运行期转码证据面（INV-2 第二证据面）
+
+- `TranscodeSignals` 除读取 `/Users` 的 6 个静态转码开关外，每轮还读取 `GET /Sessions`：
+  - 外部会话存在 `TranscodingInfo`（非空对象）⇒ 判 **violated**，`Note` 点明字段与取值（如 `Client=... VideoCodec=... AudioCodec=... TranscodeReasons=...`）。
+  - 只有空闲会话（无 `NowPlayingItem`/`TranscodingInfo` 键）或直连播放会话 ⇒ 判 **ok**，仍留一条 `Sessions` 读数证据（`Value=none`）；空闲**不能**当「读不到」。
+  - 过滤中枢自身会话：`Client=PandaNexus` 或缺失 `UserId` 的会话不计入运行期判定。
+  - `RemoteEndPoint` 等含 IP 的字段不写入 Value/Note/日志（不落库）。
+  - `/Sessions` 请求失败（如 401/500）⇒ 产出带 `Err` 的 `Sessions` 信号，该不变量判 **no_signal**（无信号源，不得当 ok）。
+- 即使静态转码开关已全关，只要运行期抓到 `TranscodingInfo` 仍判 INV-2 violated 并告警。
+- 周期默认 60 秒（`guard.interval_sec`），满足需求「1 分钟内收到 critical 告警」，比 BR-A8 ≤5 分钟更严。
 
 ### 代码位置
 

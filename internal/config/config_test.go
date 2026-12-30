@@ -40,6 +40,25 @@ func TestLoadDefaultsAndRedact(t *testing.T) {
 	}
 }
 
+// TestGuardIntervalDefault60 BR-8 需求验收：破坏后 1 分钟内告警（比 BR-A8 ≤5 分钟更严），默认 60s。
+func TestGuardIntervalDefault60(t *testing.T) {
+	if d := Default(); !d.Guard.Enabled || d.Guard.IntervalSec != 60 {
+		t.Fatalf("Default().Guard = %+v, want enabled=true interval_sec=60", d.Guard)
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(p, []byte("server:\n  addr: 0.0.0.0:9000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Guard.Enabled || c.Guard.IntervalSec != 60 {
+		t.Errorf("Load 回填后 Guard = %+v, want enabled=true interval_sec=60", c.Guard)
+	}
+}
+
 // TestMetadataAssetsDefaultsOff BR-4 §3：附加图片（logo/剧照/演员头像）默认全部关闭，
 // 保持既有部署行为不变；只给数量上限的缺省值。
 func TestMetadataAssetsDefaultsOff(t *testing.T) {

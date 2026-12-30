@@ -235,10 +235,10 @@ type TMDB struct {
 	ImageBaseURL string `yaml:"image_base_url" json:"image_base_url"`
 }
 
-// Guard 是 BR-8 不变量守护的周期配置（BR-A8：发现时延 ≤5 分钟）。
+// Guard 是 BR-8 不变量守护的周期配置（需求验收：破坏后 1 分钟内告警，比 BR-A8 的 ≤5 分钟更严）。
 type Guard struct {
 	Enabled     bool `yaml:"enabled" json:"enabled"`           // 是否启用周期校验（默认 true）
-	IntervalSec int  `yaml:"interval_sec" json:"interval_sec"` // 校验间隔（秒），默认 300
+	IntervalSec int  `yaml:"interval_sec" json:"interval_sec"` // 校验间隔（秒），默认 60（需求 1 分钟内告警）
 }
 
 // Metadata 是 BR-4 元数据刮削的调度与节流配置。
@@ -423,7 +423,7 @@ func Default() Config {
 			Assets: MetadataAssets{MaxStills: 3, MaxHeadshots: 5},
 		},
 		Library: Library{AutoIndex: true, BatchIndexLimit: 0, BatchMinGapMS: 1000},
-		Guard:   Guard{Enabled: true, IntervalSec: 300},
+		Guard:   Guard{Enabled: true, IntervalSec: 60},
 		Health: Health{
 			Enabled:               true,
 			AliveIntervalSec:      60,

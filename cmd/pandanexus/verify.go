@@ -196,32 +196,60 @@ func (q *vQuark) Quota(_ context.Context) (int64, int64, error) { return 1000, 2
 // verifyBR8RealEmby 用**真实 API 形状**的假 Emby 验证真实 Inspector（BR-8）。
 // 字段路径与 2026-12-30 xibei16g 上的 Emby 4.10.3 实测一致。
 func verifyBR8RealEmby(ctx context.Context, st *store.Store, v *verifier) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/Library/VirtualFolders", func(w http.ResponseWriter, r *http.Request) {
-		// TypeOptions 勾了下载器 = INV-1 的决定性破坏（口径见 docs/tech/br-08-emby-api-probe.md）
-		_, _ = w.Write([]byte(`[{"Name":"电影","CollectionType":"movies","Locations":["/media/电影"],"LibraryOptions":{"EnableRealtimeMonitor":true,"SaveLocalMetadata":false,"AutomaticRefreshIntervalDays":0,"EnablePhotos":false,"MetadataSavers":[],"TypeOptions":[{"Type":"Movie","MetadataFetchers":["tmdb"],"ImageFetchers":["tmdb"]}]}}]`))
-	})
-	mux.HandleFunc("/System/Configuration", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"EnableExternalContentInSuggestions":false,"EnableSavedMetadataForPeople":false}`))
-	})
-	mux.HandleFunc("/Users", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[{"Name":"panda","Id":"u1","Policy":{"EnableSubtitleDownloading":false,"EnableVideoPlaybackTranscoding":true,"EnableAudioPlaybackTranscoding":false,"EnablePlaybackRemuxing":false,"EnableTranscodingQuality":true,"EnableSyncTranscoding":false,"EnableMediaConversion":false}}]`))
-	})
-	mux.HandleFunc("/System/Info/Public", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"Id":"27eb353a39c645a7931e577727156acd"}`))
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+	const (
+		violatingUsers = `[{"Name":"panda","Id":"u1","Policy":{"EnableSubtitleDownloading":false,"EnableVideoPlaybackTranscoding":true,"EnableAudioPlaybackTranscoding":false,"EnablePlaybackRemuxing":false,"EnableTranscodingQuality":true,"EnableSyncTranscoding":false,"EnableMediaConversion":false}}]`
+		cleanUsers     = `[{"Name":"panda","Id":"u1","Policy":{"EnableSubtitleDownloading":false,"EnableVideoPlaybackTranscoding":false,"EnableAudioPlaybackTranscoding":false,"EnablePlaybackRemuxing":false,"EnableTranscodingQuality":false,"EnableSyncTranscoding":false,"EnableMediaConversion":false}}]`
+		transcodeSess  = `[
+			{"Id":"s-idle","UserId":"u1","UserName":"panda","Client":"SenPlayer","RemoteEndPoint":"112.97.87.118","PlayState":{"IsPaused":false},"PlaylistLength":1},
+			{"Id":"s-play","UserId":"u1","UserName":"panda","Client":"SenPlayer","RemoteEndPoint":"112.97.87.118","DeviceName":"Mac",
+			 "NowPlayingItem":{"Id":"7","Name":"扬名立万","Type":"Movie"},
+			 "PlayState":{"PositionTicks":123456,"PlayMethod":"Transcode"},
+			 "TranscodingInfo":{"VideoCodec":"h264","AudioCodec":"aac","Container":"mp4","IsVideoDirect":false,"IsAudioDirect":false,
+			   "TranscodeReasons":["VideoCodecNotSupported"],"Bitrate":4000000}},
+			{"Id":"s-self","Client":"PandaNexus","PlayableMediaTypes":[],"PlayState":{"IsPaused":false}}
+		]`
+		idleSess = `[
+			{"Id":"s-idle","UserId":"u1","UserName":"panda","Client":"SenPlayer","RemoteEndPoint":"112.97.87.118","PlayState":{"IsPaused":false},"PlaylistLength":1},
+			{"Id":"s-self","Client":"PandaNexus","PlayableMediaTypes":[],"PlayState":{"IsPaused":false}}
+		]`
+	)
+	newServer := func(usersJSON, sessionsJSON string) *httptest.Server {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/Library/VirtualFolders", func(w http.ResponseWriter, r *http.Request) {
+			// TypeOptions 勾了下载器 = INV-1 的决定性破坏（口径见 docs/tech/br-08-emby-api-probe.md）
+			_, _ = w.Write([]byte(`[{"Name":"电影","CollectionType":"movies","Locations":["/media/电影"],"LibraryOptions":{"EnableRealtimeMonitor":true,"SaveLocalMetadata":false,"AutomaticRefreshIntervalDays":0,"EnablePhotos":false,"MetadataSavers":[],"TypeOptions":[{"Type":"Movie","MetadataFetchers":["tmdb"],"ImageFetchers":["tmdb"]}]}}]`))
+		})
+		mux.HandleFunc("/System/Configuration", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"EnableExternalContentInSuggestions":false,"EnableSavedMetadataForPeople":false}`))
+		})
+		mux.HandleFunc("/Users", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(usersJSON))
+		})
+		mux.HandleFunc("/Sessions", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(sessionsJSON))
+		})
+		mux.HandleFunc("/System/Info/Public", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"Id":"27eb353a39c645a7931e577727156acd"}`))
+		})
+		return httptest.NewServer(mux)
+	}
+	checkServer := func(srv *httptest.Server) guard.Report {
+		insp := guard.NewEmbyInspector(srv.URL, "verify-key", 5*time.Second)
+		insp.ProxyClient = srv.Client()
+		insp.ProxyProbeURL = srv.URL + "/System/Info/Public"
+		svc := guard.NewService(st, insp, health.NewManager(st, []health.Notifier{health.NewFakeNotifier("guard-real")}), srv.URL, srv.URL)
+		rep, _ := svc.Check(ctx)
+		return rep
+	}
 
-	insp := guard.NewEmbyInspector(srv.URL, "verify-key", 5*time.Second)
-	insp.ProxyClient = srv.Client()
-	insp.ProxyProbeURL = srv.URL + "/System/Info/Public"
-	svc := guard.NewService(st, insp, health.NewManager(st, []health.Notifier{health.NewFakeNotifier("guard-real")}), srv.URL, srv.URL)
-	rep, err := svc.Check(ctx)
-	v.check("BR-8", "真实 Inspector 读取 Emby 字段并判破坏", err == nil &&
+	// 场景 A：静态转码开关打开 + 运行期会话正在转码。
+	srv := newServer(violatingUsers, transcodeSess)
+	rep := checkServer(srv)
+	srv.Close()
+	v.check("BR-8", "真实 Inspector 读取 Emby 字段并判破坏",
 		rep.Verdicts[guard.INV1] == guard.VerdictViolated &&
-		rep.Verdicts[guard.INV2] == guard.VerdictViolated,
-		fmt.Sprintf("INV1=%s INV2=%s err=%v", rep.Verdicts[guard.INV1], rep.Verdicts[guard.INV2], err))
+			rep.Verdicts[guard.INV2] == guard.VerdictViolated,
+		fmt.Sprintf("INV1=%s INV2=%s", rep.Verdicts[guard.INV1], rep.Verdicts[guard.INV2]))
 	v.check("BR-8", "真实 Inspector 的入口一致性判定 ok", rep.Verdicts[guard.INV4] == guard.VerdictOK, rep.Verdicts[guard.INV4])
 	sawAPI, sawPath := false, false
 	for _, c := range rep.Checks {
@@ -233,6 +261,44 @@ func verifyBR8RealEmby(ctx context.Context, st *store.Store, v *verifier) {
 		}
 	}
 	v.check("BR-8", "真实 Inspector 留证带接口与字段路径（BR-8.5）", sawAPI && sawPath)
+
+	// 运行期转码证据面：/Sessions 的 TranscodingInfo 判 violated，Note 点明字段与取值，IP 不落库。
+	var sessCheck store.InvariantCheck
+	sawSess := false
+	for _, c := range rep.Checks {
+		if c.Invariant == guard.INV2 && c.FieldPath == "Sessions" {
+			sessCheck, sawSess = c, true
+		}
+	}
+	v.check("BR-8", "运行期转码会话判 INV-2 violated 并留证字段取值",
+		sawSess && sessCheck.Verdict == guard.VerdictViolated &&
+			strings.Contains(sessCheck.Detail, "TranscodingInfo") &&
+			strings.Contains(sessCheck.Detail, "VideoCodec=h264") &&
+			strings.Contains(sessCheck.Detail, "AudioCodec=aac") &&
+			strings.Contains(sessCheck.Detail, "Client=SenPlayer") &&
+			!strings.Contains(sessCheck.Value+sessCheck.Detail, "112.97.87.118"),
+		fmt.Sprintf("saw=%v check=%+v", sawSess, sessCheck))
+
+	// 场景 B：静态开关全关，仅运行期正在转码 → INV-2 仍 violated。
+	srvB := newServer(cleanUsers, transcodeSess)
+	repB := checkServer(srvB)
+	srvB.Close()
+	v.check("BR-8", "静态开关关闭但运行期转码仍判 INV-2 violated",
+		repB.Verdicts[guard.INV2] == guard.VerdictViolated, repB.Verdicts[guard.INV2])
+
+	// 场景 C：静态开关全关 + 会话空闲（无 NowPlayingItem/TranscodingInfo）→ INV-2 ok。
+	srvC := newServer(cleanUsers, idleSess)
+	repC := checkServer(srvC)
+	srvC.Close()
+	seenNone := false
+	for _, c := range repC.Checks {
+		if c.Invariant == guard.INV2 && c.FieldPath == "Sessions" && c.Verdict == guard.VerdictOK && c.Value == "none" {
+			seenNone = true
+		}
+	}
+	v.check("BR-8", "运行期会话空闲判 INV-2 ok 且 Sessions 读数留证 none",
+		repC.Verdicts[guard.INV2] == guard.VerdictOK && seenNone,
+		fmt.Sprintf("INV2=%s seenNone=%v", repC.Verdicts[guard.INV2], seenNone))
 }
 
 // ---------- BR-8 假 Inspector ----------
