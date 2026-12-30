@@ -145,6 +145,45 @@ func (s *Service) ResolveRedirect(ctx context.Context, pickcode, ua string) (Pla
 	}, nil
 }
 
+// resetOutcome 是单条重置的结果（.strm 是否实际重写 / strm_link 是否变化）。
+type resetOutcome struct {
+	Written     bool
+	LinkChanged bool
+}
+
+// resetItemToRedirect 把单条条目的 .strm 原子重写为 302 换链地址，并把 strm_link 复位回
+// redirect 模式：清空 player_ua / player_ua_hits / expires_at / failure_kind / raw_error，
+// url 改为换链地址；multi_ua 标记按既有语义保留（防回写）。不调 115。
+func (s *Service) resetItemToRedirect(ctx context.Context, m store.MediaItem, l store.Link, hasLink bool) (resetOutcome, error) {
+	var out resetOutcome
+	if m.P115Pickcode == "" {
+		return out, fmt.Errorf("library: 条目 %d 缺少 pickcode，无法复位为 302 换链地址", m.ID)
+	}
+	if s.cfg.PlayBaseURL == "" {
+		return out, errors.New("library: 未配置 PlayBaseURL，无法复位为 302 换链地址")
+	}
+	target := s.playEndpoint(m.P115Pickcode)
+	if m.StrmRelPath != "" {
+		changed, err := strm.WriteAtomic(s.cfg.Root, m.StrmRelPath, target)
+		if err != nil {
+			return out, err
+		}
+		out.Written = changed
+	}
+	multi := hasLink && l.MultiUA
+	changed, err := s.st.UpsertStrmLink(ctx, store.Link{
+		MediaItemID: m.ID, FileID: m.P115FileID, Pickcode: m.P115Pickcode,
+		Mode: ModeRedirect, PlayerUA: "", PlayerUAHits: 0, MultiUA: multi,
+		URL: target, URLHash: strm.URLHash(target),
+		IssuedAt: s.now().Format(time.RFC3339), CheckResult: "ok",
+	})
+	if err != nil {
+		return out, err
+	}
+	out.LinkChanged = changed
+	return out, nil
+}
+
 // ResetToRedirect 把条目 .strm 复位为 302 换链地址（清掉 UA 学习状态；multi_ua 标记保留）。
 // 用于：多设备/换播放器导致回写直链后别人 403 时的人工自救。
 func (s *Service) ResetToRedirect(ctx context.Context, itemID int64) error {
@@ -152,26 +191,11 @@ func (s *Service) ResetToRedirect(ctx context.Context, itemID int64) error {
 	if err != nil {
 		return err
 	}
-	if m.P115Pickcode == "" {
-		return fmt.Errorf("library: 条目 %d 缺少 pickcode，无法复位为 302 换链地址", itemID)
-	}
-	if s.cfg.PlayBaseURL == "" {
-		return errors.New("library: 未配置 PlayBaseURL，无法复位为 302 换链地址")
-	}
-	target := s.playEndpoint(m.P115Pickcode)
-	if m.StrmRelPath != "" {
-		if _, err := strm.WriteAtomic(s.cfg.Root, m.StrmRelPath, target); err != nil {
-			return err
-		}
-	}
 	l, lerr := s.st.GetStrmLink(ctx, itemID)
-	multi := lerr == nil && l.MultiUA
-	_, err = s.st.UpsertStrmLink(ctx, store.Link{
-		MediaItemID: itemID, FileID: m.P115FileID, Pickcode: m.P115Pickcode,
-		Mode: ModeRedirect, PlayerUA: "", PlayerUAHits: 0, MultiUA: multi,
-		URL: target, URLHash: strm.URLHash(target),
-		IssuedAt: s.now().Format(time.RFC3339), CheckResult: "ok",
-	})
+	if lerr != nil && !errors.Is(lerr, sql.ErrNoRows) {
+		return lerr
+	}
+	_, err = s.resetItemToRedirect(ctx, m, l, lerr == nil)
 	return err
 }
 
