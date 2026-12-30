@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"pandanexus/internal/config"
 	"pandanexus/internal/health"
 	"pandanexus/internal/library"
 	"pandanexus/internal/linkprovider"
@@ -357,4 +358,96 @@ func TestPatrol_InvalidRatioAlertResolvedAfterRecovery(t *testing.T) {
 	if !resolved {
 		t.Errorf("未见恢复通知：%+v", env.fake.Sent)
 	}
+}
+
+// BR-5 待办 #4：默认阈值常量必须与 config 默认值一致，且 New 在未配置时回落到该默认值。
+func TestInvalidRatioThresholdDefaultsConsistent(t *testing.T) {
+	const want = 0.01
+	if DefaultInvalidRatioThreshold != want {
+		t.Fatalf("DefaultInvalidRatioThreshold = %v，期望 %v（1%%）", DefaultInvalidRatioThreshold, want)
+	}
+	if got := config.Default().Playback.InvalidAlertRatio; got != DefaultInvalidRatioThreshold {
+		t.Fatalf("config 默认 %v 与 patrol 默认 %v 不一致", got, DefaultInvalidRatioThreshold)
+	}
+	pt := New(nil, nil, nil, Config{})
+	if pt.cfg.InvalidRatioThreshold != want {
+		t.Fatalf("New 未配置阈值时回落 = %v，期望 %v", pt.cfg.InvalidRatioThreshold, want)
+	}
+}
+
+// 阈值粒度（按 2026-12-30 xibei16g 实测 182 条已检测链路复核）：
+// 严格大于才告警 —— 1/182 = 0.55% 不告警，2/182 = 1.10% 告警。
+// 这样单条偶发失效不会升级成库级 critical（单条由巡检降级/续期恢复兜住），
+// 也不会像 2% 那样要 4 条失效才报。
+func TestPatrol_InvalidRatioThresholdGranularity(t *testing.T) {
+	cases := []struct {
+		name    string
+		total   int
+		invalid int
+		want    bool
+	}{
+		{"1/182=0.55% 不告警", 182, 1, false},
+		{"2/182=1.10% 告警", 182, 2, true},
+		{"0/182 不告警", 182, 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newRatioCountEnv(t, tc.total, tc.invalid)
+			pt := New(env.st, nil, nil, Config{
+				Sample: 1, Limiter: fastLimiter(), probeFn: playableProbe,
+				Alerts: env.mgr, InvalidRatioThreshold: DefaultInvalidRatioThreshold,
+				Now: func() time.Time { return env.now },
+			})
+			// 直接算比例（不跑 RunOnce，避免抽检改写 check_result 干扰计数）。
+			pt.checkInvalidRatio(context.Background())
+			cur, err := env.st.GetAlertState(context.Background(), InvalidRatioAlertKey)
+			if tc.want {
+				if err != nil || cur.State != "open" || cur.Level != health.LevelCritical {
+					t.Fatalf("期望落 open/critical 告警，got state=%+v err=%v", cur, err)
+				}
+			} else if err == nil && cur.State == "open" {
+				t.Fatalf("不应告警，got %+v", cur)
+			}
+		})
+	}
+}
+
+// newRatioCountEnv 构造 total 条已检测链路，其中前 invalid 条为 link_invalid，其余为 ok。
+func newRatioCountEnv(t *testing.T, total, invalid int) *ratioEnv {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "ratio-granularity.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env := &ratioEnv{st: st, now: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)}
+	env.fake = health.NewFakeNotifier("fake")
+	env.mgr = health.NewManager(st, []health.Notifier{env.fake})
+	for i := 0; i < total; i++ {
+		res := store.LinkCheckOK
+		if i < invalid {
+			res = store.LinkCheckLinkInvalid
+		}
+		title := fmt.Sprintf("条目 %d", i+1)
+		id, err := st.InsertMediaItem(ctx, store.MediaItem{
+			Kind: "movie", Title: title, Year: 2025, Category: "科幻", State: library.StateIndexed,
+			P115FileID: fmt.Sprintf("f-g%d", i+1), P115Pickcode: fmt.Sprintf("pc-g%d", i+1),
+			StrmRelPath: fmt.Sprintf("电影/科幻/%s (2025)/%s (2025).strm", title, title),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.UpsertStrmLink(ctx, store.Link{
+			MediaItemID: id, Pickcode: fmt.Sprintf("pc-g%d", i+1), Mode: library.ModeRedirect,
+			URL: "https://cdn.example.invalid/x", URLHash: fmt.Sprintf("h-g%d", i),
+			CheckResult: res,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return env
 }

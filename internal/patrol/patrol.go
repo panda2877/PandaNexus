@@ -36,7 +36,7 @@ type Config struct {
 	// Alerts 是告警管理器（nil = 用无通知通道的管理器，只落 alert_state 不发通知）。
 	// 告警渠道 U-7 未拍板：注入带通道的 manager 才会真的推送出去。
 	Alerts *health.Manager
-	// InvalidRatioThreshold 是直链失效比例告警阈值（<=0 时用默认 0.01）。
+	// InvalidRatioThreshold 是直链失效比例告警阈值（<=0 时用默认 0.01 = 1%，依据见 DefaultInvalidRatioThreshold）。
 	InvalidRatioThreshold float64
 
 	probeFn func(ctx context.Context, rawURL, ua string) probe.LinkResult // 测试注入；nil = 默认探测
@@ -48,6 +48,11 @@ const (
 	// InvalidRatioAlertKey 是失效比例告警的去重键。
 	InvalidRatioAlertKey = "library:invalid_ratio"
 	// DefaultInvalidRatioThreshold 是失效比例告警的默认阈值（1%）。
+	//
+	// 2026-12-30 xibei16g 生产库实测复核后维持 0.01（BR-5 待办 #4）：已检测 182 条全 ok、
+	// probe_record 305 条全 ok、0 条失效；0/305 的 95% 上界 ≈ 0.98%（rule of three），与 1% 相符。
+	// 按 182 条规模：1 条失效 = 0.55%（不告警）、2 条 = 1.10%（告警）。
+	// 必须与 config.Default().Playback.InvalidAlertRatio 保持一致（有单测卡住）。
 	DefaultInvalidRatioThreshold = 0.01
 )
 
