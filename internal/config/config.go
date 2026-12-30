@@ -288,7 +288,16 @@ type Playback struct {
 	DefaultUA        string `yaml:"default_ua" json:"default_ua"`               // 入库/续期默认取链 UA；空则内置 Chrome UA
 	DisableWriteback bool   `yaml:"disable_writeback" json:"disable_writeback"` // true = 永不回写直链（只走 302 换链）
 	// InvalidAlertRatio 是直链失效比例告警阈值（0..1，默认 0.01 = 1%）。
-	// 巡检每轮算一次失效比例（分母 = 检测过的链路数），超过它落 critical 告警，回落后自动关闭（BR-5.4）。
+	// 巡检每轮算一次失效比例（分母 = 检测过的链路数，即 check_result 非空），超过它落 critical 告警，
+	// 回落后自动关闭（BR-5.4）。比较是严格大于（ratio > threshold），等于阈值不告警。
+	//
+	// 初值 0.01 经 2026-12-30 xibei16g 生产库实测复核后保持不变（BR-5 待办 #4）：
+	// 当时 strm_link 182 条全部 check_result=ok（redirect 181 / direct 1），probe_record 305 条全 ok、
+	// 0 条 link_invalid / resource_deleted / unknown。按二项分布「rule of three」，0/305 的 95% 上界 ≈ 0.98%，
+	// 1% 正好落在上界附近；按当前 182 条规模，1 条失效 = 0.55%（不告警）、2 条 = 1.10%（告警），
+	// 既能兜住「单条偶发失效」（单条由巡检降级/续期恢复处理，不升级为库级 critical），
+	// 又不会放到 2% 那样需要 4 条失效才报。样本量仍小（182 条、真实探测过的仅 13 条），
+	// 等库规模上来或出现真实失效后按实际分布再调。
 	InvalidAlertRatio float64 `yaml:"invalid_alert_ratio" json:"invalid_alert_ratio"`
 }
 
@@ -357,6 +366,7 @@ type Transfer struct {
 }
 
 // Default 返回缺省配置。
+// 其中 Playback.InvalidAlertRatio 初值 0.01（1%），实测复核依据见 Playback.InvalidAlertRatio 注释。
 func Default() Config {
 	return Config{
 		Server:   Server{Addr: "127.0.0.1:8080"},

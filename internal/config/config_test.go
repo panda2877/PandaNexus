@@ -417,3 +417,56 @@ func TestServerAccessURLs(t *testing.T) {
 		t.Errorf("空回退 base_url 失败: lan=%q wan=%q", c3.Server.LanBase(), c3.Server.WanBase())
 	}
 }
+
+// BR-5 待办 #4：失效比例告警阈值初值 0.01（1%）经生产实测复核保持。
+// 依据：2026-12-30 xibei16g 库 182 条已检测链路全 ok、305 条 probe_record 全 ok、0 条失效；
+// 0/305 的 95% 上界 ≈ 0.98%（rule of three），1% 与之相符；182 条规模下 1 条失效 = 0.55%（不告警）、
+// 2 条 = 1.10%（告警）。
+func TestInvalidAlertRatioDefault(t *testing.T) {
+	if got := Default().Playback.InvalidAlertRatio; got != 0.01 {
+		t.Fatalf("默认 playback.invalid_alert_ratio = %v，期望 0.01（1%%）", got)
+	}
+
+	// 空配置走默认 0.01。
+	dir := t.TempDir()
+	p := filepath.Join(dir, "empty.yaml")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Playback.InvalidAlertRatio != 0.01 {
+		t.Errorf("空配置默认阈值 = %v，期望 0.01", c.Playback.InvalidAlertRatio)
+	}
+
+	// 显式写 0 表示「零容忍」，不得被默认值回填覆盖。
+	p0 := filepath.Join(dir, "zero.yaml")
+	if err := os.WriteFile(p0, []byte("playback:\n  invalid_alert_ratio: 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c0, err := Load(p0)
+	if err != nil {
+		t.Fatalf("Load(zero): %v", err)
+	}
+	if c0.Playback.InvalidAlertRatio != 0 {
+		t.Errorf("显式 0 被改写为 %v", c0.Playback.InvalidAlertRatio)
+	}
+
+	// 合法边界 0 与 1 均可通过校验，越界必须报错。
+	for _, r := range []float64{0, 0.01, 1} {
+		cc := Default()
+		cc.Playback.InvalidAlertRatio = r
+		if err := cc.Validate(); err != nil {
+			t.Errorf("合法阈值 %v 校验失败: %v", r, err)
+		}
+	}
+	for _, r := range []float64{-0.01, 1.01} {
+		cc := Default()
+		cc.Playback.InvalidAlertRatio = r
+		if err := cc.Validate(); err == nil || !strings.Contains(err.Error(), "invalid_alert_ratio") {
+			t.Errorf("非法阈值 %v 应报错，got %v", r, err)
+		}
+	}
+}

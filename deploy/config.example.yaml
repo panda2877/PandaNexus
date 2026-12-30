@@ -102,7 +102,10 @@ playback:                    # BR-5 播放入口（302 换链地址与失效告�
   base_url: ""                # 302 换链端点对外前缀（如 http://127.0.0.1:8080/play）；留空取 server.base_url + "/play"
   default_ua: ""              # 入库/续期取链用的 UA；留空用内置 Chrome UA
   disable_writeback: false    # true = 永不回写直链（.strm 恒为 302 换链地址）
-  invalid_alert_ratio: 0.01   # 直链失效比例告警阈值（0..1）：巡检算出的失效比例超过它落 critical 告警，回落后自动关闭
+  invalid_alert_ratio: 0.01   # 直链失效比例告警阈值（0..1，严格大于才告警）：巡检算出的失效比例超过它落 critical 告警，回落后自动关闭。
+                              # 分母 = 已检测链路数（check_result 非空），link_invalid 与 resource_deleted 合并计入分子。
+                              # 初值 1% 经 2026-12-30 生产实测复核保持（182 条全 ok / 305 条探测全 ok / 0 失效）：
+                              # 182 条规模下 1 条失效=0.55% 不告警、2 条=1.10% 告警；样本变大或出现真实失效后再调。
 
 notifier:                     # BR-7 通知通道（适配器形态，可并列多个通道）
   astrbot:                    # AstrBot 4.30 Open API：消息直投微信/QQ 会话，不经 LLM、不耗 token
