@@ -213,7 +213,7 @@ func DefaultProxyRoutes() []string {
 	return []string{
 		"dmhy.org", "acg.rip", "nyaa.si", "pansearch.me", "t.me",
 		"github.com", "githubusercontent.com", "objects.githubusercontent.com",
-		"themoviedb.org",
+		"themoviedb.org", "tmdb.org",
 	}
 }
 

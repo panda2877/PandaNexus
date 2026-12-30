@@ -18,7 +18,7 @@ proxy:
   url: ""                     # 中枢出网代理（HTTP/SOCKS），TMDB 等境外源用
   # routes：走代理的域名后缀（子域也算命中），其余目标一律直连——
   #        115 / 夸克 / Emby / 302 播放永远直连。显式写 [] 可关闭分流。
-  routes: ["dmhy.org", "acg.rip", "nyaa.si", "pansearch.me", "t.me", "github.com", "githubusercontent.com", "objects.githubusercontent.com", "themoviedb.org"]
+  routes: ["dmhy.org", "acg.rip", "nyaa.si", "pansearch.me", "t.me", "github.com", "githubusercontent.com", "objects.githubusercontent.com", "themoviedb.org", "tmdb.org"]
   # ---- 出网管理（mihomo 控制口；用于目标站探活与换节点自愈）----
   controller: "http://127.0.0.1:9090"   # mihomo external-controller；留空 = 不做节点管理
   controller_secret: ""                 # 控制口 secret；留空则从凭据库读（credential 名 mihomo_secret）
