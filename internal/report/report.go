@@ -65,12 +65,15 @@ type Item struct {
 }
 
 // Round 是一轮巡检的报告。
+// Summary 可选：调用方追加的结构化摘要字段（如 BR-5 比例证据的 ratio / attribution），
+// 会合并进 derived 摘要与 report 表 summary_json（核心字段 round_id/started_at/elapsed_ms/ok/items/failed 不被覆盖）。
 type Round struct {
-	ID        string `json:"id"`
-	StartedAt string `json:"started_at"`
-	ElapsedMS int64  `json:"elapsed_ms"`
-	OK        bool   `json:"ok"`
-	Items     []Item `json:"items"`
+	ID        string         `json:"id"`
+	StartedAt string         `json:"started_at"`
+	ElapsedMS int64          `json:"elapsed_ms"`
+	OK        bool           `json:"ok"`
+	Items     []Item         `json:"items"`
+	Summary   map[string]any `json:"summary,omitempty"`
 }
 
 // rawLine 是 raw 层的一行（按天分档 jsonl.gz）。
@@ -114,6 +117,17 @@ func (s *Service) AppendRound(ctx context.Context, r Round) error {
 		}
 		d := fmt.Sprintf("%s %s %s", it.Target, it.Result, it.Detail)
 		summary["details"] = append(summary["details"].([]string), strings.TrimSpace(d))
+	}
+	if len(r.Summary) > 0 {
+		// 结构化摘要字段（比例统计 / 归因）合并进 derived 摘要与 report 表。
+		// 核心字段由服务统一生成，调用方不得覆盖。
+		for k, v := range r.Summary {
+			switch k {
+			case "round_id", "started_at", "elapsed_ms", "ok", "items", "failed":
+				continue
+			}
+			summary[k] = v
+		}
 	}
 	if err := writeJSON(sumPath, summary); err != nil {
 		return err
