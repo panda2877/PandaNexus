@@ -70,6 +70,86 @@ func TestGatewayRoutes(t *testing.T) {
 	}
 }
 
+// TestGatewayFallbackSanitizesForwardedHeaders 验证网关反代到中枢前不会原样透传
+// 不可信客户端伪造的 X-Forwarded-Host/Proto/For（BR-5 待办 #5）。
+func TestGatewayFallbackSanitizesForwardedHeaders(t *testing.T) {
+	type seen struct {
+		host, proto, xff, rHost string
+	}
+	gotCh := make(chan seen, 4)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCh <- seen{
+			host:  r.Header.Get("X-Forwarded-Host"),
+			proto: r.Header.Get("X-Forwarded-Proto"),
+			xff:   r.Header.Get("X-Forwarded-For"),
+			rHost: r.Host,
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer hub.Close()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir + "/t.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	cfg := config.Default()
+	cfg.Data.Dir = dir
+	cfg.Media.Root = dir + "/media"
+	g, err := NewGateway(cfg, st, "test", hub.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := g.Handler()
+
+	do := func(remoteAddr, host string, headers map[string]string) seen {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		r.RemoteAddr = remoteAddr
+		r.Host = host
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("code=%d body=%q", rec.Code, rec.Body.String())
+		}
+		return <-gotCh
+	}
+
+	// 不可信直连：覆盖伪造的 host/proto，并丢弃伪造 XFF（仅保留网关追加的真实对端）。
+	untrusted := do("203.0.113.9:1234", "192.168.1.5:8080", map[string]string{
+		"X-Forwarded-Host":  "evil.example:9999",
+		"X-Forwarded-Proto": "https",
+		"X-Forwarded-For":   "127.0.0.1",
+	})
+	if untrusted.host != "192.168.1.5:8080" || untrusted.proto != "http" || untrusted.rHost != "192.168.1.5:8080" {
+		t.Fatalf("untrusted sanitized=%+v", untrusted)
+	}
+	if untrusted.xff != "203.0.113.9" {
+		t.Fatalf("untrusted xff=%q want 203.0.113.9", untrusted.xff)
+	}
+
+	// 可信代理：保留其给出的 host/proto 与 XFF 链，并由 ReverseProxy 追加网关对端。
+	trusted := do("127.0.0.1:5555", "other:1", map[string]string{
+		"X-Forwarded-Host":  "10.0.0.2:80",
+		"X-Forwarded-Proto": "https",
+		"X-Forwarded-For":   "203.0.113.9, 10.0.0.3",
+	})
+	if trusted.host != "10.0.0.2:80" || trusted.proto != "https" {
+		t.Fatalf("trusted sanitized=%+v", trusted)
+	}
+	if trusted.xff != "203.0.113.9, 10.0.0.3, 127.0.0.1" {
+		t.Fatalf("trusted xff=%q", trusted.xff)
+	}
+}
+
 // TestGatewayHubDown 验证中枢不可达时，/emby 路径仍可用（BR-R4 降级承诺）。
 func TestGatewayHubDown(t *testing.T) {
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))

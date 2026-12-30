@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"pandanexus/internal/config"
 )
 
 // Emby 入口层的直链拦截（BR-5 §1 方案 1+2 的落地方式）。
@@ -81,7 +83,7 @@ func (s *Server) tryEmbyDirectPlay(w http.ResponseWriter, r *http.Request, embyP
 		return false
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	base := playBaseForRequest(s.cfg.PlayBaseURL(), strings.TrimSpace(s.cfg.Playback.BaseURL) != "", r)
+	base := playBaseForRequest(s.cfg.PlayBaseURL(), strings.TrimSpace(s.cfg.Playback.BaseURL) != "", r, s.cfg.Playback.TrustedProxies)
 	http.Redirect(w, r, base+"/"+url.PathEscape(pick), http.StatusFound)
 	return true
 }
@@ -92,8 +94,11 @@ func (s *Server) tryEmbyDirectPlay(w http.ResponseWriter, r *http.Request, embyP
 //   - explicit=true → 用当次请求派生的 scheme+host 替换配置的 scheme+host，path 沿用配置（通常 /play）；
 //   - 派生结果与配置等价（scheme+host 相同）→ 直接返回 cfgBase 原值。
 //
+// trustedProxies 是可信代理白名单（playback.trusted_proxies）：仅直连对端命中白名单时才采信
+// X-Forwarded-Host / X-Forwarded-Proto，否则忽略转发头、回退 r.Host（BR-5 待办 #5）。
+//
 // 目的：显式配置了公网入口时，局域网客户端也能拿到内网地址，不必绕公网回连。
-func playBaseForRequest(cfgBase string, explicit bool, r *http.Request) string {
+func playBaseForRequest(cfgBase string, explicit bool, r *http.Request, trustedProxies []string) string {
 	base := strings.TrimRight(strings.TrimSpace(cfgBase), "/")
 	if !explicit || base == "" {
 		return base
@@ -102,7 +107,7 @@ func playBaseForRequest(cfgBase string, explicit bool, r *http.Request) string {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return base
 	}
-	host, scheme, ok := parseForwardedHost(r)
+	host, scheme, ok := parseForwardedHost(r, trustedProxies)
 	if !ok {
 		return base
 	}
@@ -115,29 +120,97 @@ func playBaseForRequest(cfgBase string, explicit bool, r *http.Request) string {
 	return scheme + "://" + host + strings.TrimRight(u.Path, "/")
 }
 
-// parseForwardedHost 解析当次请求的对外 host 与 scheme（BR-5 W-5）。
+// parseForwardedHost 解析当次请求的对外 host 与 scheme（BR-5 W-5 / 待办 #5）。
 //
-//   - host：优先 X-Forwarded-Host（逗号列表取第一项，只取 host 部分，端口原样保留）；
+// 安全口径：
+//   - 只有直连对端 RemoteAddr 命中 trustedProxies（CIDR 或单个 IP）时才采信转发头；
+//     直连客户端（RemoteAddr 不在白名单）伪造的 X-Forwarded-Host / X-Forwarded-Proto 一律忽略，
+//     回退 r.Host；
+//   - 多跳代理链：是否采信只看「离我们最近的一跳」RemoteAddr，X-Forwarded-For 左侧任意值
+//     可由客户端伪造，不参与信任判定（forwardedClientIP 仅从右往左跳过可信代理定位真实客户端）；
+//   - 白名单为空或配置非法 → 一律不信任（fail closed）。
+//
+// 字段口径：
+//   - host：可信代理场景优先 X-Forwarded-Host（逗号列表取第一项，只取 host 部分，端口原样保留）；
 //     缺省或非法时回退 r.Host；
-//   - scheme：取 X-Forwarded-Proto（逗号列表取第一项）；非 http/https 视为缺省（调用方沿用配置 scheme）。
+//   - scheme：可信代理场景取 X-Forwarded-Proto（逗号列表取第一项）；非 http/https 视为缺省
+//     （调用方沿用配置 scheme）。
 //
 // ok=false 表示拿不到可用 host。
-func parseForwardedHost(r *http.Request) (host, scheme string, ok bool) {
+func parseForwardedHost(r *http.Request, trustedProxies []string) (host, scheme string, ok bool) {
 	if r == nil {
 		return "", "", false
 	}
-	host = normalizeHost(firstForwardedValue(r.Header.Get("X-Forwarded-Host")))
+	if trustForwardedHeaders(r, trustedProxies) {
+		host = normalizeHost(firstForwardedValue(r.Header.Get("X-Forwarded-Host")))
+		scheme = strings.ToLower(firstForwardedValue(r.Header.Get("X-Forwarded-Proto")))
+		if scheme != "http" && scheme != "https" {
+			scheme = ""
+		}
+	}
 	if host == "" {
 		host = normalizeHost(r.Host)
 	}
 	if host == "" {
 		return "", "", false
 	}
-	scheme = strings.ToLower(firstForwardedValue(r.Header.Get("X-Forwarded-Proto")))
-	if scheme != "http" && scheme != "https" {
-		scheme = ""
-	}
 	return host, scheme, true
+}
+
+// trustForwardedHeaders 判断是否采信本次请求的转发头：仅当直连对端 RemoteAddr 命中可信代理白名单。
+// 非法白名单配置按 fail closed 处理（视为不可信）。
+func trustForwardedHeaders(r *http.Request, trustedProxies []string) bool {
+	if r == nil || len(trustedProxies) == 0 {
+		return false
+	}
+	nets, err := config.ParseTrustedProxies(trustedProxies)
+	if err != nil {
+		return false
+	}
+	return config.IsTrustedProxyAddr(r.RemoteAddr, nets)
+}
+
+// forwardedClientIP 从 X-Forwarded-For 按安全口径（右→左）定位客户端 IP：
+//   - RemoteAddr 不在可信代理白名单 → 不采信 XFF，直接返回直连对端 IP；
+//   - RemoteAddr 可信 → 从右往左跳过白名单内的代理跳，第一个不在白名单的地址即真实客户端；
+//   - 全部跳都在白名单内时返回最左项（最外层代理看到的来源），无 XFF 时返回 RemoteAddr。
+//
+// 注意：该结果只用于观测/日志语义，不参与「是否采信 X-Forwarded-Host/Proto」的判定（只看 RemoteAddr）。
+func forwardedClientIP(r *http.Request, trustedProxies []string) string {
+	if r == nil {
+		return ""
+	}
+	nets, err := config.ParseTrustedProxies(trustedProxies)
+	if err != nil {
+		nets = nil
+	}
+	if !config.IsTrustedProxyAddr(r.RemoteAddr, nets) {
+		if ip := config.ParseRemoteAddrIP(r.RemoteAddr); ip != nil {
+			return ip.String()
+		}
+		return ""
+	}
+	var hops []string
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		for _, p := range strings.Split(v, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				hops = append(hops, p)
+			}
+		}
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		if config.IsTrustedProxyAddr(hops[i], nets) {
+			continue
+		}
+		return hops[i]
+	}
+	if len(hops) > 0 {
+		return hops[0]
+	}
+	if ip := config.ParseRemoteAddrIP(r.RemoteAddr); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 // firstForwardedValue 取逗号分隔列表的第一项（反向代理可能把多个值拼在一个头里）。

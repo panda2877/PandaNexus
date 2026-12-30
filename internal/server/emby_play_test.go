@@ -71,11 +71,13 @@ func TestStrmRelFromEmbyPathDefaultMount(t *testing.T) {
 	}
 }
 
-// TestPlayBaseForRequest：Location 前缀按当次请求 Host 派生（BR-5 W-5）。
+// TestPlayBaseForRequest：Location 前缀按当次请求 Host 派生（BR-5 W-5 / 待办 #5 可信代理白名单）。
 func TestPlayBaseForRequest(t *testing.T) {
 	const explicitBase = "http://103.39.66.167:60725/play"
-	newReq := func(host string, headers map[string]string) *http.Request {
+	defaultTrusted := []string{"127.0.0.1/32", "::1/128"}
+	newReq := func(remoteAddr, host string, headers map[string]string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/emby/Videos/7/stream?static=true", nil)
+		r.RemoteAddr = remoteAddr
 		r.Host = host
 		for k, v := range headers {
 			r.Header.Set(k, v)
@@ -83,34 +85,60 @@ func TestPlayBaseForRequest(t *testing.T) {
 		return r
 	}
 	cases := []struct {
-		name     string
-		base     string
-		explicit bool
-		host     string
-		headers  map[string]string
-		want     string
+		name       string
+		base       string
+		explicit   bool
+		trusted    []string // nil = 用默认白名单
+		remoteAddr string
+		host       string
+		headers    map[string]string
+		want       string
 	}{
-		{"带 X-Forwarded-Host 用该 host", explicitBase, true, "192.168.1.5:8080",
+		{"带 X-Forwarded-Host 用该 host（回环可信代理）", explicitBase, true, nil, "127.0.0.1:5555", "192.168.1.5:8080",
 			map[string]string{"X-Forwarded-Host": "192.168.1.5:8080"}, "http://192.168.1.5:8080/play"},
-		{"不带转发头用 r.Host", explicitBase, true, "192.168.1.5:8080", nil, "http://192.168.1.5:8080/play"},
-		{"转发 proto 为 https", explicitBase, true, "192.168.1.5:8080",
+		{"不带转发头用 r.Host", explicitBase, true, nil, "127.0.0.1:5555", "192.168.1.5:8080", nil, "http://192.168.1.5:8080/play"},
+		{"转发 proto 为 https", explicitBase, true, nil, "127.0.0.1:5555", "192.168.1.5:8080",
 			map[string]string{"X-Forwarded-Host": "192.168.1.5:8080", "X-Forwarded-Proto": "https"}, "https://192.168.1.5:8080/play"},
-		{"与配置等价用配置原值", explicitBase, true, "other:1",
+		{"与配置等价用配置原值", explicitBase, true, nil, "127.0.0.1:5555", "other:1",
 			map[string]string{"X-Forwarded-Host": "103.39.66.167:60725"}, explicitBase},
-		{"未显式配置保持原值", "http://entry.test:60725/play", false, "192.168.1.5:8080",
+		{"未显式配置保持原值", "http://entry.test:60725/play", false, nil, "127.0.0.1:5555", "192.168.1.5:8080",
 			map[string]string{"X-Forwarded-Host": "192.168.1.5:8080"}, "http://entry.test:60725/play"},
-		{"转发 host 逗号列表取第一项", explicitBase, true, "other:1",
+		{"转发 host 逗号列表取第一项", explicitBase, true, nil, "127.0.0.1:5555", "other:1",
 			map[string]string{"X-Forwarded-Host": "10.0.0.2:80, 10.0.0.3:80"}, "http://10.0.0.2:80/play"},
-		{"转发 host 带 path 只取 host", explicitBase, true, "other:1",
+		{"转发 host 带 path 只取 host", explicitBase, true, nil, "127.0.0.1:5555", "other:1",
 			map[string]string{"X-Forwarded-Host": "10.0.0.2:80/foo"}, "http://10.0.0.2:80/play"},
-		{"非法转发 host 回退 r.Host", explicitBase, true, "192.168.1.5:8080",
+		{"非法转发 host 回退 r.Host", explicitBase, true, nil, "127.0.0.1:5555", "192.168.1.5:8080",
 			map[string]string{"X-Forwarded-Host": "bad host"}, "http://192.168.1.5:8080/play"},
-		{"非法转发 proto 沿用配置 scheme", explicitBase, true, "other:1",
+		{"非法转发 proto 沿用配置 scheme", explicitBase, true, nil, "127.0.0.1:5555", "other:1",
 			map[string]string{"X-Forwarded-Host": "10.0.0.2:80", "X-Forwarded-Proto": "gopher"}, "http://10.0.0.2:80/play"},
+		{"不可信直连忽略 X-Forwarded-Host 与 Proto", explicitBase, true, nil, "203.0.113.7:4567", "192.168.1.5:8080",
+			map[string]string{"X-Forwarded-Host": "evil.example:9999", "X-Forwarded-Proto": "https"}, "http://192.168.1.5:8080/play"},
+		{"可信网段命中", explicitBase, true, []string{"10.0.0.0/8"}, "10.1.2.3:1234", "other:1",
+			map[string]string{"X-Forwarded-Host": "192.168.1.9:8080"}, "http://192.168.1.9:8080/play"},
+		{"可信网段未命中回退 r.Host", explicitBase, true, []string{"10.0.0.0/8"}, "192.168.9.9:1234", "192.168.1.5:8080",
+			map[string]string{"X-Forwarded-Host": "evil.example:9999"}, "http://192.168.1.5:8080/play"},
+		{"IPv6 回环可信", explicitBase, true, nil, "[::1]:1234", "other:1",
+			map[string]string{"X-Forwarded-Host": "192.168.1.6:8080"}, "http://192.168.1.6:8080/play"},
+		{"IPv6 CIDR 命中", explicitBase, true, []string{"2001:db8::/32"}, "[2001:db8::5]:1234", "other:1",
+			map[string]string{"X-Forwarded-Host": "[2001:db8::1]:8080"}, "http://[2001:db8::1]:8080/play"},
+		{"IPv6 未命中回退 r.Host", explicitBase, true, []string{"2001:db8::/32"}, "[2001:db9::5]:1234", "192.168.1.5:8080",
+			map[string]string{"X-Forwarded-Host": "evil.example:9999"}, "http://192.168.1.5:8080/play"},
+		{"白名单为空不信任任何代理", explicitBase, true, []string{}, "127.0.0.1:5555", "192.168.1.5:8080",
+			map[string]string{"X-Forwarded-Host": "evil.example:9999"}, "http://192.168.1.5:8080/play"},
+		{"白名单非法配置 fail closed", explicitBase, true, []string{"not-a-cidr"}, "127.0.0.1:5555", "192.168.1.5:8080",
+			map[string]string{"X-Forwarded-Host": "evil.example:9999"}, "http://192.168.1.5:8080/play"},
+		{"可信代理多跳 XFF 仍采信转发头", explicitBase, true, []string{"127.0.0.1/32", "10.0.0.0/8"}, "127.0.0.1:5555", "other:1",
+			map[string]string{"X-Forwarded-Host": "10.0.0.2:80", "X-Forwarded-For": "203.0.113.9, 10.0.0.3, 10.0.0.4"}, "http://10.0.0.2:80/play"},
+		{"不可信直连伪造 XFF 不提升信任", explicitBase, true, nil, "203.0.113.7:4567", "192.168.1.5:8080",
+			map[string]string{"X-Forwarded-Host": "evil.example:9999", "X-Forwarded-For": "127.0.0.1"}, "http://192.168.1.5:8080/play"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := playBaseForRequest(tc.base, tc.explicit, newReq(tc.host, tc.headers))
+			trusted := tc.trusted
+			if trusted == nil {
+				trusted = defaultTrusted
+			}
+			got := playBaseForRequest(tc.base, tc.explicit, newReq(tc.remoteAddr, tc.host, tc.headers), trusted)
 			if got != tc.want {
 				t.Fatalf("playBaseForRequest=%q want %q", got, tc.want)
 			}
@@ -118,30 +146,76 @@ func TestPlayBaseForRequest(t *testing.T) {
 	}
 }
 
-// TestParseForwardedHost：转发头解析（逗号列表取首项、非法值回退 r.Host）。
+// TestParseForwardedHost：转发头解析（可信代理才采信、逗号列表取首项、非法值回退 r.Host）。
 func TestParseForwardedHost(t *testing.T) {
+	trusted := []string{"127.0.0.1/32", "::1/128"}
 	r := httptest.NewRequest(http.MethodGet, "/emby/Videos/7/stream", nil)
+	r.RemoteAddr = "127.0.0.1:5555"
 	r.Host = "192.168.1.5:8080"
 	r.Header.Set("X-Forwarded-Host", "10.0.0.2:80, 10.0.0.3:80")
-	r.Header.Set("X-Forwarded-Proto", "HTTPS")
-	host, scheme, ok := parseForwardedHost(r)
+	r.Header.Set("X-Forwarded-Proto", "HTTPS, http")
+	host, scheme, ok := parseForwardedHost(r, trusted)
 	if !ok || host != "10.0.0.2:80" || scheme != "https" {
 		t.Fatalf("got (%q,%q,%v)", host, scheme, ok)
 	}
 	// 无转发头 → 用 r.Host
 	r2 := httptest.NewRequest(http.MethodGet, "/emby/Videos/7/stream", nil)
+	r2.RemoteAddr = "127.0.0.1:5555"
 	r2.Host = "192.168.1.5:8080"
-	host2, scheme2, ok2 := parseForwardedHost(r2)
+	host2, scheme2, ok2 := parseForwardedHost(r2, trusted)
 	if !ok2 || host2 != "192.168.1.5:8080" || scheme2 != "" {
 		t.Fatalf("got (%q,%q,%v)", host2, scheme2, ok2)
 	}
 	// 转发 host 非法 → 回退 r.Host
 	r3 := httptest.NewRequest(http.MethodGet, "/emby/Videos/7/stream", nil)
+	r3.RemoteAddr = "127.0.0.1:5555"
 	r3.Host = "192.168.1.5:8080"
 	r3.Header.Set("X-Forwarded-Host", "in valid")
-	host3, _, ok3 := parseForwardedHost(r3)
+	host3, _, ok3 := parseForwardedHost(r3, trusted)
 	if !ok3 || host3 != "192.168.1.5:8080" {
 		t.Fatalf("got (%q,%v)", host3, ok3)
+	}
+	// 不可信直连 → 转发头一律忽略（含 proto）
+	r4 := httptest.NewRequest(http.MethodGet, "/emby/Videos/7/stream", nil)
+	r4.RemoteAddr = "203.0.113.9:5555"
+	r4.Host = "192.168.1.5:8080"
+	r4.Header.Set("X-Forwarded-Host", "evil.example:80")
+	r4.Header.Set("X-Forwarded-Proto", "https")
+	host4, scheme4, ok4 := parseForwardedHost(r4, trusted)
+	if !ok4 || host4 != "192.168.1.5:8080" || scheme4 != "" {
+		t.Fatalf("got (%q,%q,%v)", host4, scheme4, ok4)
+	}
+}
+
+// TestForwardedClientIP：XFF 多跳按安全口径右→左跳过可信代理；直连不采信 XFF。
+func TestForwardedClientIP(t *testing.T) {
+	trusted := []string{"127.0.0.1/32", "10.0.0.0/8", "::1/128"}
+	mk := func(remoteAddr, xff string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/emby/Videos/7/stream", nil)
+		r.RemoteAddr = remoteAddr
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		return r
+	}
+	cases := []struct {
+		name       string
+		remoteAddr string
+		xff        string
+		want       string
+	}{
+		{"直连不采信 XFF", "203.0.113.7:1234", "127.0.0.1", "203.0.113.7"},
+		{"可信代理单跳取 XFF", "127.0.0.1:1234", "203.0.113.9", "203.0.113.9"},
+		{"多跳跳过可信代理定位客户端", "127.0.0.1:1234", "203.0.113.9, 10.0.0.3, 10.0.0.4", "203.0.113.9"},
+		{"无 XFF 返回 RemoteAddr", "10.0.0.2:1234", "", "10.0.0.2"},
+		{"IPv6 回环代理", "[::1]:1234", "2001:db8::9", "2001:db8::9"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := forwardedClientIP(mk(tc.remoteAddr, tc.xff), trusted); got != tc.want {
+				t.Fatalf("forwardedClientIP=%q want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -151,9 +225,10 @@ func TestEmbyDirectPlayLocationUsesRequestHost(t *testing.T) {
 	seed := func(s *Server) {
 		s.embyPick = map[string]embyPickEntry{"7": {pickcode: "pc-abc123", expireAt: time.Now().Add(time.Minute)}}
 	}
-	do := func(t *testing.T, s *Server, host string, headers map[string]string) string {
+	do := func(t *testing.T, s *Server, remoteAddr, host string, headers map[string]string) string {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, "/emby/Videos/7/stream?static=true", nil)
+		r.RemoteAddr = remoteAddr
 		r.Host = host
 		for k, v := range headers {
 			r.Header.Set(k, v)
@@ -168,11 +243,19 @@ func TestEmbyDirectPlayLocationUsesRequestHost(t *testing.T) {
 		return rec.Header().Get("Location")
 	}
 
-	// 显式配置公网入口 + 局域网客户端（带转发头）→ 302 到内网地址
+	// 显式配置公网入口 + 可信代理（回环）转发头 → 302 到转发 host（内网地址）
 	s, _, _, _, _ := newPlayTestServer(t)
 	s.cfg.Playback.BaseURL = publicBase
 	seed(s)
-	if got := do(t, s, "192.168.1.5:8080", map[string]string{"X-Forwarded-Host": "192.168.1.5:8080"}); got != "http://192.168.1.5:8080/play/pc-abc123" {
+	if got := do(t, s, "127.0.0.1:5555", "192.168.1.5:8080", map[string]string{"X-Forwarded-Host": "192.168.1.5:8080"}); got != "http://192.168.1.5:8080/play/pc-abc123" {
+		t.Fatalf("Location=%q", got)
+	}
+
+	// 显式配置公网入口 + 不可信直连伪造 X-Forwarded-Host → 忽略转发头，302 用 r.Host
+	s4, _, _, _, _ := newPlayTestServer(t)
+	s4.cfg.Playback.BaseURL = publicBase
+	seed(s4)
+	if got := do(t, s4, "203.0.113.9:4567", "192.168.1.5:8080", map[string]string{"X-Forwarded-Host": "evil.example:9999"}); got != "http://192.168.1.5:8080/play/pc-abc123" {
 		t.Fatalf("Location=%q", got)
 	}
 
@@ -180,14 +263,14 @@ func TestEmbyDirectPlayLocationUsesRequestHost(t *testing.T) {
 	s2, _, _, _, _ := newPlayTestServer(t)
 	s2.cfg.Playback.BaseURL = publicBase
 	seed(s2)
-	if got := do(t, s2, "192.168.1.5:8080", nil); got != "http://192.168.1.5:8080/play/pc-abc123" {
+	if got := do(t, s2, "203.0.113.9:4567", "192.168.1.5:8080", nil); got != "http://192.168.1.5:8080/play/pc-abc123" {
 		t.Fatalf("Location=%q", got)
 	}
 
 	// 未显式配置 playback.base_url → Location 仍为原配置值（回归保护）
 	s3, _, _, _, _ := newPlayTestServer(t)
 	seed(s3)
-	if got := do(t, s3, "192.168.1.5:8080", map[string]string{"X-Forwarded-Host": "192.168.1.5:8080"}); got != "http://entry.test:60725/play/pc-abc123" {
+	if got := do(t, s3, "127.0.0.1:5555", "192.168.1.5:8080", map[string]string{"X-Forwarded-Host": "192.168.1.5:8080"}); got != "http://entry.test:60725/play/pc-abc123" {
 		t.Fatalf("Location=%q", got)
 	}
 }
