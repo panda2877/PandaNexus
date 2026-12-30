@@ -106,7 +106,7 @@
 | `Policy.EnableMediaPlayback` | 允许播放（须保持 `true`，不是转码开关） | `true` | — |
 | `Policy.RemoteClientBitrateLimit` / `Policy.SimultaneousStreamLimit` | 远程码率限制 / 并发流限制 | `0` / `0`（=不限） | 非转码开关；限流会诱导客户端降码率→触发转码，建议一并记录**值**但**不判**破坏 |
 
-- 当前实机状态：`panda` 是**管理员**且上表 6 个转码开关**全开** ⇒ **若现在接上紧守护，INV-2 会立刻判 violated**（这是真实读数，不是脚本错误）。BR-8 的初始化写入（部署/迁移阶段一次性把 6 个开关关掉，落 `emby_sync_audit`）需要用户开绿灯后执行；本次只读不改。
+- 采集时实机状态（2026-12-30 只读探测快照）：`panda` 是**管理员**且上表 6 个转码开关**全开** ⇒ 当时若接上紧守护 INV-2 会立刻判 violated（真实读数，不是脚本错误）。**已解决（2026-12-30 当晚）**：用户授权后由 `pandanexus guard init --apply --with-transcode` 一次性写入关闭 6 个开关，`emby_sync_audit` 落 10 行；当前 6 开关全 `false`、INV-2 判 `ok`。上表「当前实测值」为探测时快照。
 - 写入通道（将来用）：`POST /Users/{Id}/Policy`（OpenAPI 有对应路由）或 `POST /Users/{Id}`；判定要**读回校验**。
 
 ### 2.3 会话 → 播放状态字段（BR-5 §8 播放状态）
@@ -210,7 +210,7 @@
 | 项 | 现状 | 需要谁做什么 |
 |---|---|---|
 | Emby API Key | **已有**（`config.yaml` 的 `emby.api_key`，32 位 hex，`***`），本次全部只读实测已跑通 | 无需操作（若将来要换：后台 高级 → API Keys → 新建 → 写入 config → 重启中枢） |
-| INV-2 初始化写入 | 用户 `panda` 的 6 个转码开关**当前全开**（实测） | 用户开绿灯：要么在 Emby 后台 用户 → `panda` → 媒体播放 里把「允许视频转码/允许音频转码/允许转封装/允许转码质量/允许媒体转换/允许离线转换」全关，要么授权中枢在部署阶段一次性写入并落 `emby_sync_audit`（BR-8.6）。**本次未改任何设置** |
+| INV-2 初始化写入 | ✅ **已完成（2026-12-30）**：探测时 6 个转码开关全开，用户授权后由中枢 `guard init --apply --with-transcode` 一次性关闭并落 `emby_sync_audit` 10 行；现全 `false`、INV-2 `ok` | 无需操作（本行保留为历史记录） |
 | 库选项刮削字段结构确认 | `TypeOptions=[]` 为空，字段名取自 OpenAPI `TypeOptions`（`MetadataFetchers`/`ImageFetchers`/`MetadataFetcherOrder`/`ImageFetcherOrder`/`ImageOptions`/`Type`），**无实测非空样本** | 需人工在 Emby 后台给电影库勾一次再取消（写操作），或接受「空数组=无勾选=未破坏」判据 |
 | 播放中会话样本 | 只读下未制造播放 ⇒ `NowPlayingItem` / `TranscodingInfo` 仅有 schema、无实测取值 | 下次真实播放时抓一条 `/Sessions` 存档即可（只读） |
 | 内网入口地址 | 已定（`server.lan_base_url`；xibei16g 网卡 `172.16.0.13`、gateway `0.0.0.0:8080` ⇒ `http://172.16.0.13:8080/emby`）；验收以 xibei16g 公网入口为准 | 不要求盒子/内网实测（用户 2026-12-30 口径） |
