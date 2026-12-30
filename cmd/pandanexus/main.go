@@ -79,6 +79,8 @@ func usage() {
   pandanexus library --config FILE --action index-batch        # 批量把「已刮削且有 pickcode」的条目入库
   pandanexus emby --config FILE --action ensure-libraries [--dry-run] [--media-mount /media]
   pandanexus library --config FILE --action reset-direct [--pickcode PC]  # 把 direct 模式条目批量重置回 redirect（不调 115）
+  pandanexus library --config FILE --action baseline-scan [--limit N] [--threshold 0.99] [--run-id ID] [--json]   # BR-5 §12 基线扫描：已入库条目 .strm 链路有效性 + 归因，落 report
+  pandanexus library --config FILE --action degrade-drill [--entry URL] [--limit N] [--threshold 0.99] [--run-id ID] [--json]  # 降级演练统计：先手工停中枢（保留 gateway+Emby），再经 /emby 播放探测，落 report
   pandanexus probe strm --file FILE.strm [--json]
   pandanexus probe emby --base URL --item ID [--apikey K] [--expect-file FILE.strm]
   pandanexus probe serve --addr 127.0.0.1:8888 [--ttl 30m] [--emit-strm FILE]

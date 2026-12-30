@@ -33,7 +33,7 @@ import (
 func runLibrary(args []string) error {
 	fs := flag.NewFlagSet("library", flag.ExitOnError)
 	cfgPath := fs.String("config", "/opt/pandanexus/config.yaml", "config.yaml 路径")
-	action := fs.String("action", "index", "index | show | reset | reset-direct | refresh | play | check | probe | backfill-pickcode | index-batch")
+	action := fs.String("action", "index", "index | show | reset | reset-direct | refresh | play | check | probe | backfill-pickcode | index-batch | baseline-scan | degrade-drill")
 	pickcode := fs.String("pickcode", "", "115 pickcode（单条动作必填；reset-direct 可省略表示全部 direct 条目）")
 	ua := fs.String("ua", "", "模拟播放器 UA（play/probe 用，缺省用已学习的 PlayerUA）")
 	fileID := fs.String("file-id", "", "115 file_id（可选）")
@@ -41,13 +41,17 @@ func runLibrary(args []string) error {
 	title := fs.String("title", "", "片名（新建条目用）")
 	year := fs.Int("year", 0, "年份（新建条目用）")
 	rootCID := fs.String("root-cid", "", "115 已整理根目录 cid（backfill-pickcode 用；缺省读 app_setting）")
-	limit := fs.Int("limit", 0, "批量处理上限（index-batch：0 = 按 config library.batch_index_limit，-1 = 不限；backfill-pickcode：0/-1 = 不限）")
+	limit := fs.Int("limit", 0, "批量处理上限（index-batch：0 = 按 config library.batch_index_limit，-1 = 不限；backfill-pickcode：0/-1 = 不限；baseline-scan/degrade-drill：0/-1 = 已入库全量，>0 = 按上次检测最旧抽样前 N）")
+	entry := fs.String("entry", "", "统一入口基地址（degrade-drill 用；缺省用 config server.base_url，否则 http://<server.addr>）")
+	threshold := fs.Float64("threshold", 0.99, "可播比例门槛（baseline-scan/degrade-drill，BR-A5/BR-A9 ≥99%）")
+	jsonOut := fs.Bool("json", false, "baseline-scan/degrade-drill 以 JSON 输出结果")
+	runID := fs.String("run-id", "", "baseline-scan/degrade-drill 固定报告 id（幂等重跑用；缺省按 UTC 时间戳生成）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	// 批量动作（backfill-pickcode / index-batch / reset-direct）不按单条条目走：
+	// 批量动作（backfill-pickcode / index-batch / reset-direct / baseline-scan / degrade-drill）不按单条条目走：
 	// 前两者要跑很久，且都要能 Ctrl-C 中断；reset-direct 可全量执行。
-	batch := *action == "backfill-pickcode" || *action == "index-batch" || *action == "reset-direct"
+	batch := *action == "backfill-pickcode" || *action == "index-batch" || *action == "reset-direct" || *action == "baseline-scan" || *action == "degrade-drill"
 	if !batch && strings.TrimSpace(*pickcode) == "" {
 		return errors.New("library: --pickcode 必填")
 	}
@@ -103,6 +107,10 @@ func runLibrary(args []string) error {
 		return runIndexBatch(ctx, cfg, st, svc, *limit)
 	case "reset-direct":
 		return runResetDirect(ctx, svc, strings.TrimSpace(*pickcode))
+	case "baseline-scan":
+		return runBaselineScan(ctx, cfg, st, *limit, *threshold, *runID, *jsonOut)
+	case "degrade-drill":
+		return runDegradeDrill(ctx, cfg, st, *limit, *entry, *threshold, *runID, *jsonOut)
 	}
 
 	item, err := st.GetMediaItemByPickcode(ctx, *pickcode)
