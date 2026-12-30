@@ -58,7 +58,13 @@ type Service struct {
 	entryBase string // 中枢播放入口
 	embyBase  string // Emby 原始实例（:8096）
 	now       func() time.Time
+	// proxyFails 是经代理探测的连续失败次数（INV-3 抖动保护）。
+	proxyFails int
 }
+
+// ProxyFailThreshold 是 INV-3 判定为破坏所需的连续失败次数。
+// 单次失败只记「无信号源」——代理节点抖动是常态，直接开 critical 告警噪声太大。
+const ProxyFailThreshold = 2
 
 // NewService 构造守护服务。
 func NewService(st *store.Store, insp Inspector, alerter *health.Manager, entryBase, embyBase string) *Service {
@@ -153,6 +159,17 @@ func (s *Service) Check(ctx context.Context) (Report, error) {
 		sg = Signal{API: "proxy", FieldPath: "tmdb_reachable", Err: err}
 		collect(INV3, []Signal{sg})
 	} else {
+		// INV-3 单次探测失败可能只是节点抖动：连续 ProxyFailThreshold 次失败才判破坏，
+		// 否则记为「无信号源」，避免开一条又立刻关掉的 critical 告警。
+		if sg.Violated {
+			s.proxyFails++
+			if s.proxyFails < ProxyFailThreshold {
+				sg.Violated = false
+				sg.Err = fmt.Errorf("经代理探测失败（连续 %d/%d 次，暂按抖动处理）", s.proxyFails, ProxyFailThreshold)
+			}
+		} else {
+			s.proxyFails = 0
+		}
 		collect(INV3, []Signal{sg})
 	}
 
