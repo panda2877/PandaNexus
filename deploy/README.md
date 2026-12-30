@@ -151,6 +151,65 @@ sudo -u pandanexus /opt/pandanexus/bin/pandanexus notify test
   astrbot 只是一个投递通道。
 - 通道地址只在本机（`127.0.0.1`），不经公网。
 
+## 中枢外部 watchdog（BR-7 §3，探活 + 推送）
+
+中枢内置巡检之外还有一层**外部轻量探活**：独立进程 + systemd timer 每 60s 跑一次
+`deploy/watchdog/pandanexus-watchdog.sh`，只做「`GET /healthz` + 推送 + 留痕」，**不做业务操作**。
+它解决的是「中枢进程挂了，告警跟着一起停」的单点：中枢整个挂掉时，探活与告警仍独立运行。
+
+安装（xibei16g 上中枢只绑 `127.0.0.1:8080`，同机装即可；也可装到 frp 公网服务器并改 `PROBE_URL`）：
+
+```bash
+scp -r deploy/watchdog xibei16g:/tmp/pandanexus-watchdog
+ssh xibei16g 'bash /tmp/pandanexus-watchdog/install.sh'
+# 安装脚本：脚本 → /opt/pandanexus/watchdog/；配置 → /etc/pandanexus-watchdog.env（600，已存在则不覆盖）；
+#           unit → /etc/systemd/system/pandanexus-watchdog.{service,timer}；状态目录 /var/lib/pandanexus-watchdog
+```
+
+关键环境变量（完整表见 `deploy/watchdog/watchdog.env.example` 与 `deploy/watchdog/README.md`）：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PROBE_URL` | `http://127.0.0.1:8080/healthz` | 探活地址 |
+| `PROBE_EXPECT_STATUS` / `PROBE_EXPECT_BODY` | `200` / `ok` | 健康判定（响应体片段留空则不看响应体） |
+| `FAIL_THRESHOLD` | `3` | 连续失败达此次数 → 告警（60s 周期下约 3 分钟，满足 BR-A6 ≤5 分钟） |
+| `RECOVER_NOTIFY` | `1` | 恢复时也推恢复通知（BR-7.7） |
+| `STATE_DIR` / `LOG_FILE` | `/var/lib/pandanexus-watchdog` / 其下 `watchdog.log` | 状态文件 `state` 与留痕日志 |
+| `NOTIFY_CHANNEL` | `none` | `none`（只记日志）/ `astrbot` / `webhook` |
+| `ASTRBOT_BASE_URL` / `ASTRBOT_API_KEY` / `ASTRBOT_UMO` | `http://127.0.0.1:16185` / 空 / 空 | 走 AstrBot（`POST /api/im/message`，与中枢同一格式）；缺 key 或 umo → 跳过只记日志不报错 |
+| `WEBHOOK_URL` / `WEBHOOK_TOKEN` | 空 | 走通用 webhook（可选 Bearer）；缺 URL → 跳过只记日志 |
+
+**告警通道现状**：用户 2026-12-30 决定告警通道先搁置（中枢 `notifier.astrbot.enabled=false`），
+所以 watchdog 默认 `NOTIFY_CHANNEL=none`：探活/状态机/告警与恢复照常跑，但消息**只进日志不推送**。
+要开推送改 `NOTIFY_CHANNEL=astrbot`（或 `webhook`）并填齐对应配置，然后
+`systemctl restart pandanexus-watchdog.timer`（AstrBot 的 key/umo 与中枢侧同源，可复用）。
+
+验证：
+
+```bash
+ssh xibei16g 'systemctl list-timers pandanexus-watchdog.timer --no-pager'
+ssh xibei16g 'systemctl start pandanexus-watchdog.service'
+ssh xibei16g '/opt/pandanexus/watchdog/pandanexus-watchdog.sh status'      # state / fail_count / threshold
+ssh xibei16g 'tail -n 20 /var/lib/pandanexus-watchdog/watchdog.log'        # 只在状态变化时记一行
+ssh xibei16g '/opt/pandanexus/watchdog/pandanexus-watchdog.sh test-notify' # 推送自测（none 时只打印跳过）
+ssh xibei16g 'journalctl -u pandanexus-watchdog.service -n 20 --no-pager'
+```
+
+与中枢内置巡检的区别：内置巡检（`internal/health`）管**功能可用与静默故障**（限流、直链失效、跨盘失败…，
+落库 + 健康页可见）；外部 watchdog 只管**中枢是否还活着**（`/healthz`），独立于中枢进程，中枢挂了它还在。
+两者互补，不要互相替代。
+
+部署物：
+
+| 文件 | 用途 |
+|---|---|
+| `deploy/watchdog/pandanexus-watchdog.sh` | 探活脚本（POSIX sh + curl）：探活、连续失败计数、去重推送、恢复通知、留痕 |
+| `deploy/watchdog/watchdog.env.example` | 配置模板（EnvironmentFile → `/etc/pandanexus-watchdog.env`，600） |
+| `deploy/watchdog/pandanexus-watchdog.service` | systemd `Type=oneshot` unit（`StateDirectory`，NoNewPrivileges） |
+| `deploy/watchdog/pandanexus-watchdog.timer` | timer：开机 30s 后首次，此后每 60s |
+| `deploy/watchdog/install.sh` | 安装脚本（装脚本/配置/unit 并 `enable --now` timer） |
+| `deploy/watchdog/README.md` | 环境变量全表、状态机行为、演练与排障 |
+
 ## 配置项说明
 
 见 `deploy/config.example.yaml` 注释；密钥类（Cookie / API Key / 代理地址）由中枢侧按 `***` 脱敏，不落日志、不回显。

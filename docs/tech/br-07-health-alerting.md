@@ -81,6 +81,31 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - 探活连续 N 次失败（默认 3 次）→ 直接推告警（同一通道），解决「中枢挂了告警一起停」的单点。
 - 探活只做健康检查（`/health`）与推送，不做业务操作。
 
+#### 已落地（2026-12-30，落地物 `deploy/watchdog/`）
+
+决策不变（内置巡检 + 外部轻量探活），以下是落地形态：
+
+| 落地物 | 说明 |
+|---|---|
+| `deploy/watchdog/pandanexus-watchdog.sh` | 探活脚本（POSIX sh + `curl`）：`GET $PROBE_URL`（默认 `http://127.0.0.1:8080/healthz`，校验状态码 200 与响应体含 `ok`）→ 连续失败计数 → 达阈值告警 → 恢复通知 → 留痕；**不做任何业务操作** |
+| `deploy/watchdog/pandanexus-watchdog.service` | systemd `Type=oneshot` unit，`EnvironmentFile=-/etc/pandanexus-watchdog.env`，`StateDirectory=pandanexus-watchdog` |
+| `deploy/watchdog/pandanexus-watchdog.timer` | timer：`OnBootSec=30s`、`OnUnitActiveSec=60s`（周期 60s，落在 1–2 分钟区间内） |
+| `deploy/watchdog/watchdog.env.example` | 配置模板（安装到 `/etc/pandanexus-watchdog.env`，600） |
+| `deploy/watchdog/install.sh` | 安装脚本（装脚本/配置/unit，`enable --now` timer；已存在的配置不覆盖） |
+| `deploy/watchdog/README.md` | 环境变量全表、状态机行为、演练与排障；`deploy/README.md`「中枢外部 watchdog」节有安装/验证步骤 |
+
+口径与行为：
+
+- **判定**：`FAIL_THRESHOLD`（默认 3）连续失败判定不可用；60s 周期下最坏告警时延 ≈ 3 分钟（满足 BR-A6 ≤5 分钟）。成功一次即清零计数。
+- **去重**：状态文件 `state` 记 `STATE=ok|firing`；`firing` 期间不重复推（BR-7.8），只每 10 次失败记一条留痕（含首次失败时间与持续时长，对应 BR-7.11 的本地留痕形态）。
+- **恢复**：`firing → ok` 时推恢复通知（BR-7.7，`RECOVER_NOTIFY=1`）。
+- **推送通道**：`NOTIFY_CHANNEL=none|astrbot|webhook`。`astrbot` 复用中枢同一格式 `POST {ASTRBOT_BASE_URL}/api/im/message`（`Authorization: Bearer <key>`，体 `{"umo","message","type":"text"}`，直投平台会话、不经 LLM）；`webhook` 发通用 JSON。失败按 `NOTIFY_ATTEMPTS`（默认 3）带间隔重试并记 `ERROR` 日志（BR-7.10）。
+- **通道搁置期**：用户 2026-12-30 决定告警通道先搁置（中枢侧 `notifier.astrbot.enabled=false`），因此 watchdog 默认 `NOTIFY_CHANNEL=none`——探活、状态机、告警/恢复均照常，但消息**只记日志不推送**；**缺 `ASTRBOT_API_KEY`/`ASTRBOT_UMO` 或 `WEBHOOK_URL` 时跳过推送只记日志，不报错**。启用推送只改配置、不改脚本。
+- **留痕**：`/var/lib/pandanexus-watchdog/watchdog.log`（状态变化一行，ISO UTC 时间戳）+ `journalctl -u pandanexus-watchdog.service`。
+- **部署位置**：当前 xibei16g 上中枢只绑 `127.0.0.1:8080`，watchdog 同机安装即可（默认 `PROBE_URL` 直接可用）；脚本本身与主机无关，后续可挪到 frp 公网服务器只改 `PROBE_URL`。同机部署仍共享电源/网络故障域（见「风险」）。
+- **与内置巡检的分工**：内置巡检（`internal/health`）管功能可用与静默故障、落库并在健康页可见；外部 watchdog 只管「中枢是否还活着」，独立于中枢进程——中枢整个挂掉时它仍能告警。
+- 本落地物**不改 Go 代码**，不依赖中枢的任何接口扩展（只用已存在的 `GET /healthz`）。
+
 ### 4. 探测项与节奏
 
 | 类型 | 内容 | 周期 |

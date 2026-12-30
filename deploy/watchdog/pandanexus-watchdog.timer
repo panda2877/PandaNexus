@@ -1,0 +1,13 @@
+[Unit]
+Description=PandaNexus external watchdog timer (every 60s)
+Documentation=https://github.com/pandanexus/docs
+
+[Timer]
+# 开机 30s 后第一次，此后每 60s 一次（BR-7 §3：周期 1–2 分钟）
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=1s
+Unit=pandanexus-watchdog.service
+
+[Install]
+WantedBy=timers.target

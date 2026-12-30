@@ -1,0 +1,24 @@
+[Unit]
+Description=PandaNexus external watchdog (probe + alert only, no business ops)
+Documentation=https://github.com/pandanexus/docs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# 配置走 EnvironmentFile（600，root）；缺文件也能跑（全部走脚本默认值：只记日志不推送）
+EnvironmentFile=-/etc/pandanexus-watchdog.env
+ExecStart=/opt/pandanexus/watchdog/pandanexus-watchdog.sh
+# 状态与日志目录（systemd 自动创建，属主 root）
+StateDirectory=pandanexus-watchdog
+StateDirectoryMode=0750
+# 探活失败不算 unit 失败（失败由状态机与告警表达，脚本恒返回 0；
+# 只有用法/配置错误才会非 0 并让 unit 标 failed，那是真故障）
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/pandanexus-watchdog
+
+[Install]
+WantedBy=multi-user.target
