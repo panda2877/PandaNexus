@@ -73,11 +73,11 @@
 | Emby 配置目录摘要 | `internal/embyclient/migrate.go`：`ConfigDirDigest` / `ConfigDirDigestWithOptions` | 逐文件 sha256 + 排序树摘要，默认排除 cache/log/logs/transcodes；空目录报错 |
 | Emby 观看进度/收藏（V-3 / BR-A10） | `internal/embyclient/migrate.go`：`ExtractProgress`（只读 GET `/Users` + `/Users/{id}/Items` 分页）、`ProgressDigest`（按 `(UserID, ItemID)` 稳定排序）、`DiffProgress`（missing/changed/extra）、`RetentionRate`、`BuildRetentionReport` | 保留率 `Matched / BeforeCount`（BeforeCount=0 记 1.0）；API Key 只在 `X-Emby-Token` 头、错误文本打码；`ReadApiKeyFromAuthDB` 可在 `emby.api_key` 为空时从 authentication.db 取回 |
 | 分类规则迁移（T-4.4） | `internal/organize/rules_export.go`：`ExportRules` / `WriteRulesFile`（临时文件+fsync+rename 原子写）/ `ImportRules`（事务全量替换幂等） | 规则数据源为 DB `organize_rule` |
-| 路径失配检查（BR-12.2 / BR-A11） | `internal/library/pathcheck.go`：`CheckPaths`（root/rel 越界、.strm 存在/可读/非空、redirect `/play/<pickcode>`、Emby 库路径边界）、`ScanPaths`（复用 store 行）、`SummarizePathIssues` | 失配 Kind：`invalid_root`/`media_root`/`invalid_rel_path`/`strm_missing`/`strm_unreadable`/`strm_empty`/`redirect_mismatch`/`emby_library_path` |
+| 路径失配检查（BR-12.2 / BR-A11） | `internal/library/pathcheck.go`：`CheckPaths`（root/rel 越界、.strm 存在/可读/非空、redirect `/play/<pickcode>`、Emby 库路径边界）、`ScanPaths`（复用 store 行）、`SummarizePathIssues`；CLI `translateEmbyPaths` 按 `emby.media_mount` 把 Emby 容器内库路径（如 `/media/电影`）映回宿主媒体根（`/opt/pandanexus/media/电影`）再比较 | 失配 Kind：`invalid_root`/`media_root`/`invalid_rel_path`/`strm_missing`/`strm_unreadable`/`strm_empty`/`redirect_mismatch`/`emby_library_path` |
 | 回滚预案（BR-12.4 / BR-12.6） | `internal/report/migration.go`：`BuildRollbackPlan`（6 步，全部 `ReadOnlyOnOldEnv=true`，含 `DiffSnapshots` 差异清单）+ `RollbackPlanMarkdown` | 步骤：停新宿主 → 基线快照还原新宿主配置 → 核对快照差异 → frp 入口切回旧环境 → 只读校验旧环境 healthz/api/v1/health 与快照 SHA → 确认旧环境保持可运行且零写 |
 | 迁移运行记录 | `internal/store/ext_migration.go`：`migration_run` / `migration_check`（`CreateMigrationRun` / `FinishMigrationRun` / `AddMigrationCheck` / `ListMigrationRuns` / `ListMigrationChecks`） | CLI 每次执行都落一条运行记录，验收断言落 `migration_check` |
 | 运维 CLI | `cmd/pandanexus/migrate.go`：`migrate --action snapshot|rollback-plan|emby-digest|emby-progress|progress-diff|path-check|rules-export|rules-import|runs` | `progress-diff` 低于 `--min-rate`（默认 1.0）返回非 0；`path-check` 失配 >0 返回非 0 |
-| 离线断言 | `cmd/pandanexus/verify.go` `verifyBR12` | 共 12 条：快照保存回读/自比无差异/不含凭据明文、回滚预案旧环境零写、进度指纹摘要稳定与保留率 100%（BR-A10）、保留率下降并列出差异字段、配置目录摘要稳定排除 cache、路径对齐/缺失/媒体根不一致/rel 越界（BR-A11）、规则导出幂等导入/原子文件回读、迁移运行记录回读、任意敏感键脱敏 |
+| 离线断言 | `cmd/pandanexus/verify.go` `verifyBR12` | 共 13 条：快照保存回读/自比无差异/不含凭据明文、回滚预案旧环境零写、进度指纹摘要稳定与保留率 100%（BR-A10）、保留率下降并列出差异字段、配置目录摘要稳定排除 cache、路径对齐/缺失/媒体根不一致/rel 越界（BR-A11）、Emby 容器路径经 media_mount 映回宿主根后口径一致、规则导出幂等导入/原子文件回读、迁移运行记录回读、任意敏感键脱敏（全量 verify：PASS=221 FAIL=0） |
 
 CLI 用法：
 
@@ -94,6 +94,8 @@ pandanexus migrate --config /opt/pandanexus/config.yaml --action runs [--limit 3
 ```
 
 尚未落地（属实际迁移时动作，不在本次范围）：真实宿主切换与 frp 切流、Emby 配置目录整体搬、代理配置/订阅导出（缺技术信息 4）、V-3 真机实测、演练环境执行。
+
+真机烟测（2026-12-31，xibei16g，commit `2eb9a7d`）：`migrate --action snapshot` 落快照 id 6（sha `4b130027…`）；`emby-digest --dir /opt/pandanexus/data` 得 tree_digest `def1982d…`（13 文件 / 23,968,959 字节）；`emby-progress` 采到 182 条观看/收藏指纹（digest `ebcbf4ce…`），同文件 `progress-diff` 保留率 100%（182/182，BR-A10 ok）；`path-check` 扫描 182 条 .strm，mismatch=0（BR-A11 ok；首次烟测曾因 Emby 容器库路径 `/media/*` 与宿主媒体根 `/opt/pandanexus/media` 口径不一致报 182 条 `emby_library_path`，已补 `translateEmbyPaths` 修复并复验）；`rules-export` 导出 10 条分类规则；`rollback-plan --baseline 5` 生成含差异清单的 6 步只读回滚预案；`runs` 回读各 phase 运行记录与 `migration_check` 明细。
 
 ## 关键决策记录
 
