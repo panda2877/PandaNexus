@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定 + 已落地（容量快照采集覆盖 115/夸克/宿主盘/索引体积、配额查询 TTL 缓存（以快照表为准、失败也计窗口）、宿主盘与配额同口径阈值告警；展示层 `/capacity` 页面 + `GET /api/v1/capacity` + `/health` 容量卡片人类可读/来源/采集时间/无信号源；115/夸克真实配额适配器已实现并由 `capacity.quota_probe` 按供应商开关（默认均 false），**夸克 2026-12-30 真机实测命中、生产已开启 30m 采集，115 待 M-11 核对**） |
+| 状态 | 🟩 已定 + 已落地（容量快照采集覆盖 115/夸克/宿主盘/索引体积、配额查询 TTL 缓存（以快照表为准、失败也计窗口）、宿主盘与配额同口径阈值告警；展示层 `/capacity` 页面 + `GET /api/v1/capacity` + `/health` 容量卡片人类可读/来源/采集时间/无信号源；115/夸克真实配额适配器已实现并由 `capacity.quota_probe` 按供应商开关（默认均 false），**夸克与 115 均已于 2026-12-30 真机实测命中、生产两家均开启 30m 采集**） |
 | 业务需求 | [BR-9 容量与配额](../requirements/v2.md#br-9-容量与配额) |
 | 相关议题 | T-5.1 资源预算、T-5.2 巡检频率、T-3.1/T-3.2 网盘接口 |
 | 前置验证 | 无 |
@@ -63,14 +63,17 @@
 - **宿主盘告警**：`checkDiskThreshold` 走 `health.Manager.Raise/Resolve`，去重键 `capacity:host_disk`；同一告警 open 时级别变化（warning↔critical）会先关闭再按新级别重报，回落到阈值下自动 resolve。
 - **配额适配器**（`internal/capacity/quota_115.go` / `quota_quark.go` + `internal/netdisk/p115_space.go` / `quark_quota.go` / `quota_parse.go`）：
   - 真实适配器已实现，但由 **`capacity.quota_probe` 按供应商开关**控制（默认两家均 `false`）：写法 `quota_probe: {p115: false, quark: true}`（也接受旧的单布尔 `quota_probe: true|false`，同开/同关两家）；某家 `false` 时 `serve.go` 给该家注入 `capacity.DisabledQuota(...)`（恒无信号源桩，不发任何 HTTP 请求），对应目标恒记 `no_signal`；`true` 才组装 `capacity.P115Quota` / `capacity.QuarkQuota`。理由：配额端点与字段均为推断，按 BR-R1 风控优先不在生产发未验证请求。
-  - **真机实测（2026-12-30，xibei16g）**：夸克 `GET /member` 宽容解析**已命中真实字段**（`total=6,597,069,766,656` / `used=1,243,159,128,744` / `free=5,353,910,637,912`，约 6 TiB 总 / 1.13 TiB 已用），故生产配置只开夸克（`quota_probe.p115: false, quota_probe.quark: true`）；115 `GET /user/space` 未解析成功（仍 `no_signal`），等 M-11 连内网核对后再开 `p115`（只需改 `internal/netdisk/p115_space.go` / 候选键）。
+  - **真机实测（2026-12-30，xibei16g）**：夸克 `GET /member` 与 115 `GET /user/space` 宽容解析**均已命中真实字段**：
+    - 夸克：`total=6,597,069,766,656` / `used=1,243,159,128,744` / `free=5,353,910,637,912`（≈6 TiB 总 / 1.13 TiB 已用）；
+    - 115：`total=73,010,231,902,208` / `used=3,024,969,253,519` / `free=69,985,262,648,689`（≈66.4 TiB 总 / 2.75 TiB 已用）；115 凭据在加密凭据库（`credential.name='p115'`，状态 `ok`），非 config 明文。
+    - 生产配置已两家全开：`quota_probe: {p115: true, quark: true}`，`capacity_snapshot` 最新一轮 `p115`/`quark` 均 `signal=ok`。
   - 115 适配器经 `server.P115QuotaThrottle()` 注入的共享节流/冷却/风控回调（`p115InCooldown` → `pacer.Wait` → `p115OnRateLimit`）；**夸克对称**：`server.QuarkQuotaThrottle()` 注入 `quarkInCooldown` / 共享 `quarkPacer`（`Wait`）/ `quarkOnRateLimit`（`internal/server/quark_throttle.go`）：
     - 冷却复用同一张 `account_cooldown` 表（账号名 `"quark"`，与 transfer 跨盘任务同一份 60s/5m/15m/30m 档位），不新建表；
     - 节流 `quarkPacer` 与 BR-7 夸克健康探测共用同一实例（读间隔取 `transfer.min_read_gap_ms`，缺省 1s），两个入口的 `/member` 请求不重叠；
     - 风控判定复用 `transfer.ClassifyError`（429/405/418、code 590075/770004、风控/频繁/操作过快 等，与转存链路同口径）→ 升级冷却档位 + 标凭据 `rate_limited` + 落 `netdisk:quark_rate_limited` warning 告警（与 `transfer.rateLimitAlertKey("quark")` 同键，避免两套键互不去重）；凭据失效（code 31001/14001）不算风控。
     - BR-7 夸克健康探测（`quarkProbe`）同样先查 `quarkInCooldown`（冷却中返回 `no_signal`、不发请求），经共享 `quarkPacer` 后再发请求。
   - 解析不到 `total` + `used`（或 `total` + `free`）一律返回 error → 服务记 `no_signal`，绝不伪造 0。
-  - M-11 真机实测后：核对端点与字段 → 改 `internal/netdisk/p115_space.go` / `quark_quota.go` / `quota_parse.go` 候选键 → 用户确认后再把 `capacity.quota_probe` 置 `true`。
+  - **M-11 已关闭**：两家端点/字段均已真机确认；新增 `pandanexus probe p115 --space`（`cmd/pandanexus/probe_p115.go`）作为只读配额实测工具，复查时可直接跑（不走 serve、不受 TTL 影响，单次请求）。
 - **测试**：`internal/capacity/capacity_test.go` 覆盖 TTL 命中不重复调、TTL 到期再调、重启后按快照表 `captured_at` 继续缓存、provider 报错 → `no_signal`、磁盘 80/90 阈值 warning/critical/恢复、`indexSnapshot` 统计 strm 数、并发 `Snapshot` 不重复调（`go test -race`）；`internal/config/config_test.go` 覆盖 `capacity.*` 默认值与 YAML 覆盖。
 
 ### 2. 展示层与 API
@@ -88,9 +91,8 @@
 ### 4. 仍未决
 
 - [ ] M-10 盒子磁盘容量与可用空间（⏸ 挂起，待迁盒子实测）
-- [ ] M-11 配额查询接口实际能力与字段（⏸ 挂起：**夸克已真机实测命中并开启；115 待连内网核对端点/字段，且生产 config 尚未绑定 115 凭据**）
+- [x] M-11 配额查询接口实际能力与字段（2026-12-30 关闭：夸克 `GET /member`、115 `GET /user/space` 均已真机实测命中并在生产开启）
 - [ ] I-6 磁盘阈值 80% / 90% 是否调整（待实测后调参）
-- [ ] `capacity.quota_probe.p115` 何时开启（夸克已于 2026-12-30 真机实测命中并开启；115 需先补凭据 + 完成 M-11 核对后由用户确认）
 
 
 ## 关键决策记录
@@ -104,7 +106,7 @@
 ## 未决问题
 
 - [ ] M-10 盒子磁盘容量与可用空间（缺技术信息 6，装机前实测；⏸ 挂起）
-- [ ] M-11 配额查询接口的实际能力与字段（待连内网实测；⏸ 挂起。夸克已命中并开启；115 待核对，且生产 config 未绑定 115 凭据）
+- [x] M-11 配额查询接口的实际能力与字段（2026-12-30 关闭：两家均命中并开启）
 - [ ] I-6 阈值 80% / 90% 是否要调整（待实测后调参）
 
 ## 真机验收（2026-12-30，xibei16g，commit `c9b960c`）
@@ -112,6 +114,7 @@
 1. `quark` 首采经 `serve` 接线真实探测成功（`signal=ok`，值见上表）；`p115` 为 `no_signal`，detail 标明「115 配额探测未启用（capacity.quota_probe.p115=false，端点与字段待 M-11 真机实测）」；`host_disk` 59.9%、`library_index` 2.9 MiB（410 文件 / 183 strm）均 `ok`。
 2. 生产配置 `/opt/pandanexus/config.yaml` 追加 `capacity` 段：`quota_probe: {p115: false, quark: true}`（备份 `config.yaml.bak-br9`）；启动日志「配额探测 p115=false quark=true」。
 3. 本机 `go build ./...`、`go test ./...` 全绿、`verify` **PASS=182 FAIL=0**（BR-9 断言全部跑独立临时库/临时媒体根，不污染生产库）；`/healthz` ok、`/capacity` 匿名 303→`/login`、`/api/v1/capacity` 匿名 401。
+4. **M-11 / 115 配额（2026-12-30 23:17 CST，commit `a0cadea`）**：`probe p115 --space` 实测 `total=73,010,231,902,208` / `used=3,024,969,253,519` / `free=69,985,262,648,689`；生产 config 改 `quota_probe.p115: true`（备份 `config.yaml.bak-br9-p115`）并重启；23:27 CST 周期采集写入 `capacity_snapshot` `p115 signal=ok`（值同上），`quark` 同步 `ok`，`host_disk` 59.9%、`library_index` 2.9 MiB。
 
 ## 风险
 
@@ -134,7 +137,7 @@ capacity:
   disk_warn_percent: 80          # 宿主盘 / 配额 warning 阈值（%）
   disk_critical_percent: 90      # 宿主盘 / 配额 critical 阈值（%）
   quota_probe:                   # 按供应商开启真实配额查询（默认均 false）
-    p115: false                  # 115：端点与字段为推断，待 M-11 核对后再开
+    p115: true                   # 115：GET /user/space 字段已真机实测命中（2026-12-30）
     quark: true                  # 夸克：GET /member 字段已真机实测命中，可开（受 quota_ttl 30m 限频）
 ```
 
@@ -164,7 +167,7 @@ capacity:
 
 | 目标 | 调用 | 凭据 | 节流 | 端点 / 字段 |
 |---|---|---|---|---|
-| `p115` | `netdisk.P115.Space(ctx, cookie)` → `GET {WebBase}/user/space?t=<unix秒>`，复用 `setWebHeaders` 与统一 UA | `NetdiskCookie("p115")` | **受共享节流保护**：`server.P115QuotaThrottle()` 注入既有 `p115InCooldown` / 共享 `pacer`（读间隔 1s 默认）/ `p115OnRateLimit`（命中风控升级 `account_cooldown` 档位）；冷却中直接跳过不请求 | **端点与字段为推断，待 M-11 真机验证**（候选：`/user/space`、`/files/space`、`/user/info`；字段见 `internal/netdisk/quota_parse.go` 候选键表） |
+| `p115` | `netdisk.P115.Space(ctx, cookie)` → `GET {WebBase}/user/space?t=<unix秒>`，复用 `setWebHeaders` 与统一 UA | `NetdiskCookie("p115")` | **受共享节流保护**：`server.P115QuotaThrottle()` 注入既有 `p115InCooldown` / 共享 `pacer`（读间隔 1s 默认）/ `p115OnRateLimit`（命中风控升级 `account_cooldown` 档位）；冷却中直接跳过不请求 | **✅ 2026-12-30 真机实测命中**：`GET {WebBase}/user/space?t=<unix秒>` + 宽容解析候选键命中（`total=73,010,231,902,208` / `used=3,024,969,253,519` / `free=69,985,262,648,689`，≈66.4 TiB 总）；凭据来自加密凭据库 `credential.name='p115'` |
 | `quark` | `netdisk.Quark.Quota(ctx, cookie)` → 复用 `do(..., "/member", ...)`（与既有 5 分钟探活同一端点） | `NetdiskCookie("quark")` | **受共享节流/冷却保护（与 115 对称，` server.QuarkQuotaThrottle()`）**：`quarkInCooldown`（读 `account_cooldown("quark")`，与 transfer 同表）→ 共享 `quarkPacer` 读间隔（与 BR-7 夸克探测同实例）→ `quarkOnRateLimit`（升级档位 + 标凭据 `rate_limited` + `netdisk:quark_rate_limited` 告警；风控判定复用 `transfer.ClassifyError`）；冷却中直接跳过不请求 | **✅ 2026-12-30 真机实测命中**：`total=6,597,069,766,656` / `used=1,243,159,128,744` / `free=5,353,910,637,912`（≈6 TiB）；宽容解析候选键（`total_capacity` / `total` / `capacity`、`use_capacity` / `used_capacity` / `used` 等，含一层嵌套）已命中 |
 
 - 解析：数字 / 数字字符串 / `{size:...}` 对象宽容解析（`flexInt64`）；必须解析到 total 与 used（或 total 与 free 推导），

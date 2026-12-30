@@ -192,7 +192,7 @@ capacity:                     # BR-9 容量与配额采集（宿主盘 / 媒体�
   disk_warn_percent: 80       # 占用率达到即 warning 告警（宿主盘与网盘配额同口径，回落自动恢复）
   disk_critical_percent: 90   # 占用率达到即 critical 告警
   quota_probe:                # 按供应商开启真实配额查询（默认均 false：不发网盘请求，配额记「无信号源」）
-    p115: false               # 115 配额端点与字段为推断，待 M-11 真机核对后再开（BR-R1 风控优先）
+    p115: false               # 115 GET /user/space 字段 2026-12-30 真机实测命中；example 默认 false（BR-R1 风控优先，生产按需开启）
     quark: true               # 夸克：GET /member 字段 2026-12-30 真机实测命中，可开（只读且受 quota_ttl 30m 限频）
 
 report:                       # BR-11 报告留存与上限（raw 探测原文 / derived 摘要，按天分档）

@@ -23,9 +23,9 @@
 | ⏸ U-9 | 代理订阅续费 / 换订阅 | BR-4/7/8 | 当前订阅（哆啦ā梦）**2027-02-02 到期、剩 36.58GB**（2026-12-30 读数）。**用户决定：自己换，不在本服务器上处理——迁回盒子（硬盘）时一并换**。中枢已具备「订阅更新 + 节点健康 + 自动换节点」能力，换订阅只改 mihomo 的 provider URL；迁移时把订阅地址写进 `deploy/mihomo/config.example.yaml` 的 provider 即可 |
 | U-10 ✅ | ~~xibei16g 上 SSH 22 公网可达（BR-10.6）需拍板~~ **已澄清（2026-12-31 用户指出）**：xibei16g 对外 SSH **不是 22 而是 `48871`**（`~/.ssh/config` Host xibei16g Port 48871；公网 `103.39.66.167:48871` 与 22 主机指纹不同，22 是别的设备；本机 sshd 仍监听 22，公网 48871 映射进来）。已加 `exposure.ssh_addr` / `exposure.ssh_public` 配置，xibei16g 配为 `103.39.66.167:48871` + `ssh_public: true`，暴露面清单与探活按真实地址显示；公网服务器阶段 SSH 公网可达为预期，BR-10.6「仅局域网/不经 frp」在迁回盒子时收窄 | BR-10 |
 
-## 二、需要连内网实测才能拍板（⏸ M-10/M-11 已挂起：连内网/迁盒子时再做）
+## 二、需要连内网实测才能拍板（⏸ M-10 已挂起：连内网/迁盒子时再做；M-11 已于 2026-12-30 关闭）
 
-> **⏸ 本表仅 M-10、M-11 及相关迁移项自 2026-12-31 起挂起**：当前阶段只在 xibei16g 公网服务器部署、不迁盒子（BR-5 已收尾，无阻塞项）；M-12 入口端口已随公网部署定案上线（✅），M-13 已关闭（✅，`/setup` 自设账号与口令，无需初始凭据交付）。
+> **⏸ 本表仅 M-10 及相关迁移项挂起（M-11 已关闭 ✅）**：当前阶段只在 xibei16g 公网服务器部署、不迁盒子（BR-5 已收尾，无阻塞项）；M-12 入口端口已随公网部署定案上线（✅），M-13 已关闭（✅，`/setup` 自设账号与口令，无需初始凭据交付）。
 
 | # | 待办 | 相关 |
 |---|---|---|
@@ -40,7 +40,7 @@
 | M-8 ✅ | Emby API 实测：API Key 生成、会话播放状态字段、库选项刮削开关字段、UserPolicy/系统转码字段、库刷新接口、ServerId、神医助手配置键 | BR-5 / BR-8；**已实测（2026-12-30）**：见 `docs/tech/br-08-emby-api-probe.md`——Key 已有可用/4 种传法 200、ServerId `27eb353a39c645a7931e577727156acd`、LibraryOptions/UserPolicy/会话字段真实样例、`POST /Library/Refresh` 已知未调用、神医助手未安装 |
 | M-9 ✅ | 系统转码设置的读取入口（是否可从 API 读到） | BR-8；**结论（2026-12-30）**：`/System/Configuration` 无转码段，入口为 `GET /System/Configuration/encoding`；无系统级禁转码总开关 → INV-2 判定用 UserPolicy 六个布尔字段（探测时实测 panda 全为 true；2026-12-30 授权后已由 `guard init --apply --with-transcode` 关闭，现全 false、INV-2 ok） |
 | ⏸ M-10 | 盒子磁盘容量与可用空间（缺技术信息 6） | BR-9 / BR-11 |
-| ⏸ M-11 | 配额查询接口实际能力与字段 | BR-9 |
+| M-11 ✅ | 配额查询接口实际能力与字段 | BR-9；**已关闭（2026-12-30）**：两家端点/字段均真机实测命中——115 `GET {webBase}/user/space?t=<unix秒>`（`total=73,010,231,902,208` / `used=3,024,969,253,519` / `free=69,985,262,648,689`，≈66.4 TiB 总；凭据在加密凭据库 `credential.name='p115'`，非 config 明文），夸克 `GET /member`（`total=6,597,069,766,656` / `used=1,243,159,128,744` / `free=5,353,910,637,912`，≈6 TiB 总）；工具 `pandanexus probe p115 --space`；生产 `capacity.quota_probe: {p115: true, quark: true}`，`capacity_snapshot` 最新一轮两家均 `signal=ok` |
 | M-12 ✅ | 中枢入口端口号（避开 80/443） **已定并上线（2026-12-31）**：公网 `http://103.39.66.167:60725`（frp 60725）→ 网关 `0.0.0.0:8080` → 中枢 `127.0.0.1:8081` → Emby `127.0.0.1:8096`；内网 `http://172.16.0.13:8080` | BR-10 |
 | M-13 ✅ | 中枢账号创建方式与初始凭据交付 | BR-10；**已关闭（2026-12-31）**：账号创建方式已落地为 `/login` 无账号时 `/setup` 首次建号（用户名必填、口令 ≥8）；初始凭据由运营者自行设置，不预置/不代发、无需交付或迁移 |
 | M-15 ✅ | ~~已刮削 38 条同名误配回滚/重匹配~~ **已解决（2026-12-30）**：按 U-6 口径回滚（`pandanexus probe rollback`：脏目录「电影/华语、电影/未分类、剧集/华语、未识别」181 条移回待整理）→ 重跑 → 全部 181 条落到 `电视剧/综艺/坑王驾到 (2016) {tmdbid=74747}/Season 0N` done + 已刮削；期间修复集号/集名 bug：`S02E0101` 4 位集号（parse.go episodeRe `\d{1,4}`）、副标题前缀集名匹配（episode.go `episodeNameCandidates` 加分隔符前前缀候选，commit `a3ae1e9`）、分类规则对照夹具跟随 U-6（`9c69481`） | BR-3 |
@@ -170,7 +170,7 @@
 | ⏸ U-3 提供代理订阅地址与规则集来源 | 迁移时做 |
 | ⏸ U-4 迁移窗口具体时间 / ⏸ U-5 非生产演练环境 | 迁移时做 |
 | ⏸ U-9 代理订阅续费 / 换订阅（2027-02-02 到期） | 你自己换，迁盒子时一并处理 |
-| ⏸ M-10 盒子磁盘容量 / ⏸ M-11 配额接口能力（M-12/M-13 已关闭 ✅） | 缺盒子实测 / 挂起 |
+| ⏸ M-10 盒子磁盘容量（M-11 已关闭 ✅，M-12/M-13 已关闭 ✅） | 缺盒子实测 / 挂起 |
 | ⏸ V-3 观看记录与收藏跨实例迁移 | 迁移时实测 |
 | ⏸ BR-4 台账外的遗留目录（`剧集/华语/坑王驾到 (2016)`、`人间正道 (2014)`、`封神第一部：朝歌风云 (2023)`、`全家福 (1984)`、`因果报应 (2024)`） | 有 nfo 与 tmdbid 但无 `media_item` 行、无 `.strm`，要可见须走「重新整理 + 入库」，随迁盒子一并做 |
 
@@ -245,3 +245,5 @@
 - **部署记录（2026-12-30 22:50 CST，commit `c9b960c`，xibei16g）**：**BR-9 `capacity.quota_probe` 改为按供应商开关，生产开启夸克 30 分钟采集、115 保持关闭**。本地 `go build ./...`、`go test ./...` 全绿、`verify` **PASS=182 FAIL=0**。真机：config 追加 `capacity` 段（`quota_probe: {p115: false, quark: true}`，备份 `config.yaml.bak-br9`）；启动日志「配额探测 p115=false quark=true」；首采（2026-12-30 14:49:59Z）`quark` 经 serve 接线真实探测成功 `total=6,597,069,766,656 / used=1,243,159,128,744 / free=5,353,910,637,912`（signal=ok），`p115` no_signal 且 detail 标明「115 配额探测未启用（capacity.quota_probe.p115=false…）」，`host_disk` 59.9% / `library_index` 2.9 MiB（410 文件 / 183 strm）均 ok；`/healthz` ok、`/capacity` 匿名 303→`/login`、`/api/v1/capacity` 匿名 401。注：核对时发现生产 config 里**未绑定 115 凭据**（旧探测 detail「未绑定 115 凭据」），M-11 核对 115 配额端点前需先确认 115 cookie 配置。
 
 - **部署记录（2026-12-30 23:07 CST，commit `c56540f`，xibei16g）**：**BR-9 收尾：夸克共享节流/冷却/风控（`server.QuarkQuotaThrottle` + `quark_throttle.go`）**，补齐原「夸克无共享节流/冷却器」缺口。改动：`capacity.QuarkQuota` 增加 `InCooldown` / `Wait` / `OnRateLimit`（与 `P115Quota` 对称），风控判定复用 `transfer.ClassifyError`（命中才调回调，凭据失效 31001/14001 不算风控）；`server` 新增 `quarkInCooldown`/`quarkOnRateLimit`/`quarkPacer`（复用 `account_cooldown("quark")` 与共享 60s/5m/15m/30m 档位，告警键 `netdisk:quark_rate_limited` 与 transfer 同键；`p115_throttle.go` 抽 `accountInCooldown`/`bumpAccountCooldown`/`transferPacer` 通用实现，115 行为不变）；BR-7 `quarkProbe` 冷却中返回 `no_signal` 不发请求，并经同一 `quarkPacer` 节流；`serve.go` 注入。测试：新增 `internal/capacity/quota_quark_test.go`（冷却跳过不发请求、命中 429/590075/风控关键字上报、凭据失效不上报）与 `internal/server/quark_throttle_test.go`（升档封顶、告警 open、健康探测冷却跳过、Pacer 共享）；`go test ./...` 全绿、`verify` **PASS=191 FAIL=0**；已部署 xibei16g（`systemctl is-active` 双 active、`/healthz` ok、启动日志「配额探测 p115=false quark=true」、`/api/v1/capacity` 匿名 401、`/capacity` 匿名 303→`/login`）。
+
+- **部署记录（2026-12-30 23:17 CST，commit `a0cadea`，xibei16g）**：**BR-9 M-11 关闭：115 配额真机实测命中，`capacity.quota_probe.p115` 生产开启（两家全开）**。改动：`cmd/pandanexus/probe_p115.go` 新增 `--space`（只读配额实测，M-11 工具）；生产 config 改 `capacity.quota_probe.p115: true`（备份 `config.yaml.bak-br9-p115`）。真机：`probe p115 --space` → `total=73,010,231,902,208` / `used=3,024,969,253,519` / `free=69,985,262,648,689`（≈66.4 TiB / 2.75 TiB，端点 `GET {webBase}/user/space?t=` 与字段确认；115 凭据在加密凭据库 `credential.name='p115'`，状态 ok —— 此前「生产未绑定 115 凭据」的说法有误）；重启后启动日志「配额探测 p115=true quark=true」，23:27 CST 周期采集写入 `capacity_snapshot`：`p115 signal=ok`（值与 probe 一致）、`quark signal=ok`、`host_disk` 59.9%（余量 41.4 GiB）、`library_index` 2.9 MiB（409 文件/182 strm）；`/healthz` 200、`/api/v1/capacity` 匿名 401、`/capacity` 匿名 303→`/login`。
