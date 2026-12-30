@@ -473,3 +473,104 @@ func truncateText(s string, n int) string {
 	}
 	return s[:n] + "…"
 }
+
+// Detail 实现 organize.Detailer：按 TMDB ID 取详情（父栏目绑定补全语种/类型/年份）。
+func (s *TMDBSearcher) Detail(ctx context.Context, tmdbID int64, kind string) (Candidate, error) {
+	if s.apiKey == "" {
+		return Candidate{}, errTMDBNoAPIKey
+	}
+	if tmdbID <= 0 {
+		return Candidate{}, fmt.Errorf("tmdb: 非法 TMDB ID %d", tmdbID)
+	}
+	if kind == "" {
+		kind = KindSeries
+	}
+	endpoint := fmt.Sprintf("/movie/%d", tmdbID)
+	if kind == KindSeries {
+		endpoint = fmt.Sprintf("/tv/%d", tmdbID)
+	}
+	var d tmdbDetail
+	if err := s.fetchDetail(ctx, endpoint, s.lang, &d); err != nil {
+		return Candidate{}, err
+	}
+	if d.title(kind) == "" && s.fallbackLang != "" && s.fallbackLang != s.lang {
+		var fb tmdbDetail
+		if err := s.fetchDetail(ctx, endpoint, s.fallbackLang, &fb); err == nil {
+			mergeDetailFallback(&d, &fb, kind)
+		}
+	}
+	c := Candidate{TMDBID: tmdbID, Kind: kind}
+	applyDetail(&c, &d)
+	return c, nil
+}
+
+// ListEpisodes 实现 organize.EpisodeLister：按季取 TMDB 分集列表（集号/集名/air_date）。
+func (s *TMDBSearcher) ListEpisodes(ctx context.Context, tmdbID int64, season int) ([]Episode, error) {
+	if s.apiKey == "" {
+		return nil, errTMDBNoAPIKey
+	}
+	if tmdbID <= 0 || season < 1 {
+		return nil, fmt.Errorf("tmdb: 非法剧集/季参数 tmdbID=%d season=%d", tmdbID, season)
+	}
+	type tmdbEpisode struct {
+		EpisodeNumber int    `json:"episode_number"`
+		Name          string `json:"name"`
+		AirDate       string `json:"air_date"`
+	}
+	type seasonResp struct {
+		Episodes []tmdbEpisode `json:"episodes"`
+	}
+	fetch := func(lang string) ([]Episode, error) {
+		q := url.Values{}
+		if lang != "" {
+			q.Set("language", lang)
+		}
+		var resp seasonResp
+		endpoint := fmt.Sprintf("/tv/%d/season/%d", tmdbID, season)
+		if err := s.getJSON(ctx, endpoint, q, &resp); err != nil {
+			return nil, err
+		}
+		out := make([]Episode, 0, len(resp.Episodes))
+		for _, e := range resp.Episodes {
+			if e.EpisodeNumber <= 0 {
+				continue
+			}
+			out = append(out, Episode{Number: e.EpisodeNumber, Name: e.Name, AirDate: e.AirDate})
+		}
+		return out, nil
+	}
+	eps, err := fetch(s.lang)
+	if err != nil {
+		return nil, err
+	}
+	if s.fallbackLang != "" && s.fallbackLang != s.lang {
+		needFallback := false
+		for _, e := range eps {
+			if e.Name == "" {
+				needFallback = true
+				break
+			}
+		}
+		if needFallback {
+			if fb, err := fetch(s.fallbackLang); err == nil {
+				byNum := make(map[int]Episode, len(fb))
+				for _, e := range fb {
+					byNum[e.Number] = e
+				}
+				for i := range eps {
+					if eps[i].Name == "" {
+						if f, ok := byNum[eps[i].Number]; ok {
+							eps[i].Name = f.Name
+						}
+					}
+					if eps[i].AirDate == "" {
+						if f, ok := byNum[eps[i].Number]; ok {
+							eps[i].AirDate = f.AirDate
+						}
+					}
+				}
+			}
+		}
+	}
+	return eps, nil
+}

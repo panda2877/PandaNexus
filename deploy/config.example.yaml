@@ -89,12 +89,23 @@ organize:
   inbox_dir: "待整理"          # 115「待整理目录」（相对媒体库根或独立名）
   scan_interval_sec: 600      # 兜底扫描待整理目录的间隔（秒，默认 10 分钟）
   max_subdir_depth: 3         # 待整理目录递归扫描的最大子目录层级；0=仅顶层文件；默认 3（显式写 -1 也归一为仅顶层）
-  weights:                    # 候选项打分权重（留空用默认）
+  weights:                    # 候选项打分权重（留空用默认；外部 c.Score 封顶 0.3）
     exact: 1.0                # 标题完全匹配
-    contains: 0.7             # 标题包含
+    contains: 0.45            # 标题包含（低于 threshold 0.5，防单边包含误配）
     other: 0.2                # 都不命中
     year_match: 0.2           # 年份一致
-    year_mismatch: -0.3       # 年份冲突
+    year_mismatch: -0.6       # 年份冲突（仅 movie 生效；series 的日期是播出日，不扣分）
+  # 父栏目绑定：inbox 子目录/季目录 → TMDB 剧集（未绑定走原检索流程）
+  # path 相对 inbox_dir；最长路径前缀优先；命中的文件直接绑定该剧集并按季/集名/播出日定位集号
+  series_bindings: []
+  #  - path: "S02"            # 例：待整理/S02/**（可写 "S02/剧名" 更具体）
+  #    tmdb_id: 74747         # TMDB TV ID
+  #    title: "坑王驾到"       # 剧名（目录命名用）
+  #    year: 2016             # 首播年（可选）
+  #    season: 2              # 季号兜底（可选；路径有 Sxx 时优先用路径）
+  #    language: "zh"         # TMDB 原始语言码（可选，详情不可用时分类用）
+  #    country: "CN"          # 国家码（可选）
+  #    genres: ["脱口秀"]      # 类型（可选，详情不可用时分类用）
 
 gateway:
   addr: "0.0.0.0:8080"        # 入口层常驻网关监听（对外；NAT 指向这里）

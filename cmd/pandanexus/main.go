@@ -93,6 +93,7 @@ func runStrm(args []string) error {
 		quality := fs.String("quality", "", "质量标记如 1080p")
 		season := fs.Int("season", 0, "季")
 		episode := fs.Int("episode", 0, "集")
+		tmdbID := fs.Int("tmdb_id", 0, "TMDB ID（>0 时目录名带 {tmdbid=xxx} 后缀）")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -101,9 +102,9 @@ func runStrm(args []string) error {
 			err error
 		)
 		if *kind == "episode" {
-			p, err = strm.SeriesEpisodeRelPath(*category, *title, *year, *season, *episode, *quality)
+			p, err = strm.SeriesEpisodeRelPath(*category, *title, *year, *season, *episode, *tmdbID, *quality)
 		} else {
-			p, err = strm.MovieRelPath(*category, *title, *year, *quality)
+			p, err = strm.MovieRelPath(*category, *title, *year, *tmdbID, *quality)
 		}
 		if err != nil {
 			return err

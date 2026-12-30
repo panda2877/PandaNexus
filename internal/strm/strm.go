@@ -2,8 +2,8 @@
 //
 // 方案依据：docs/tech/br-05-library-playback.md
 //   - §2.1 内容格式：纯 URL 单行，LF 结尾，UTF-8 无 BOM，不写 #EXTINF / header / 凭据
-//   - §2.2 路径与命名：电影 电影/<分类>/片名 (年份)/片名 (年份) - 1080p.strm
-//     剧集 剧集/<分类>/剧名 (年份)/Season 01/剧名 - S01E01.strm
+//   - §2.2 路径与命名：电影 电影/<分类>/片名 (年份) {tmdbid=xxx}/片名 (年份) - 1080p.strm
+//     电视剧 电视剧/<分类>/剧名 (年份) {tmdbid=xxx}/Season 01/剧名 (年份) - S01E01.strm
 //   - §7.2 幂等：url_hash 相同不重写；临时文件 + fsync + 原子 rename
 package strm
 
@@ -28,7 +28,7 @@ const (
 
 const (
 	kindMovie  = "电影"
-	kindSeries = "剧集"
+	kindSeries = "电视剧"
 )
 
 var unsafeChars = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
@@ -54,30 +54,50 @@ func titleWithYear(title string, year int) (string, error) {
 	return t, nil
 }
 
-// MovieRelPath 返回电影条目相对媒体库根目录的 .strm 路径（BR-5 §2.2）。
-// quality 为空时不写质量段。
-func MovieRelPath(category, title string, year int, quality string) (string, error) {
-	dir, err := titleWithYear(title, year)
+// dirWithTMDB 生成目录名：片名 (年份) {tmdbid=xxx}；tmdbID<=0 时不加后缀。
+func dirWithTMDB(title string, year int, tmdbID int) (string, error) {
+	base, err := titleWithYear(title, year)
 	if err != nil {
 		return "", err
 	}
-	name := dir
+	if tmdbID > 0 {
+		base += fmt.Sprintf(" {tmdbid=%d}", tmdbID)
+	}
+	return base, nil
+}
+
+// MovieRelPath 返回电影条目相对媒体库根目录的 .strm 路径（BR-5 §2.2）。
+// 目录名带 {tmdbid=xxx} 后缀（tmdbID<=0 不加），文件名不带；quality 为空时不写质量段。
+func MovieRelPath(category, title string, year, tmdbID int, quality string) (string, error) {
+	dir, err := dirWithTMDB(title, year, tmdbID)
+	if err != nil {
+		return "", err
+	}
+	name, err := titleWithYear(title, year)
+	if err != nil {
+		return "", err
+	}
 	if q := sanitize(quality); q != "" {
 		name += " - " + q
 	}
 	return path.Join(kindMovie, sanitize(category), dir, name+".strm"), nil
 }
 
-// SeriesEpisodeRelPath 返回剧集分集条目相对媒体库根目录的 .strm 路径（BR-5 §2.2）。
-func SeriesEpisodeRelPath(category, title string, year, season, episode int, quality string) (string, error) {
-	dir, err := titleWithYear(title, year)
+// SeriesEpisodeRelPath 返回电视剧分集条目相对媒体库根目录的 .strm 路径（BR-5 §2.2）。
+// 剧集根目录带 {tmdbid=xxx} 后缀（tmdbID<=0 不加），分集文件名不带。
+func SeriesEpisodeRelPath(category, title string, year, season, episode, tmdbID int, quality string) (string, error) {
+	dir, err := dirWithTMDB(title, year, tmdbID)
+	if err != nil {
+		return "", err
+	}
+	base, err := titleWithYear(title, year)
 	if err != nil {
 		return "", err
 	}
 	if season < 1 || episode < 1 {
 		return "", fmt.Errorf("strm: 季/集号非法 season=%d episode=%d", season, episode)
 	}
-	name := fmt.Sprintf("%s - S%02dE%02d", dir, season, episode)
+	name := fmt.Sprintf("%s - S%02dE%02d", base, season, episode)
 	if q := sanitize(quality); q != "" {
 		name += " - " + q
 	}

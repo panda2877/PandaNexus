@@ -47,7 +47,7 @@ func newPatrolEnv(t *testing.T, expireAfter time.Duration) *patrolEnv {
 		URL:      "https://cdn.example.invalid/p115/v1?t=1",
 		ExpireAt: env.now.Add(expireAfter),
 	})
-	rel, err := strm.MovieRelPath("科幻", "巡检测试", 2025, "1080p")
+	rel, err := strm.MovieRelPath("科幻", "巡检测试", 2025, 0, "1080p")
 	if err != nil {
 		t.Fatal(err)
 	}

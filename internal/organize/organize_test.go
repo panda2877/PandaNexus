@@ -2,6 +2,7 @@ package organize
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,22 @@ func TestParseName(t *testing.T) {
 			name: "漫长的季节 (2023).mkv",
 			want: Parsed{Title: "漫长的季节", Year: 2023, Kind: KindMovie},
 		},
+		{
+			name: "坑王驾到第4季(20191005)人间正道（四）再遇有缘人.mp4",
+			want: Parsed{Title: "坑王驾到", Season: 4, AirDate: "2019-10-05", Segment: "人间正道（四）再遇有缘人", Kind: KindSeries},
+		},
+		{
+			name: "天残岭（七）.mp4",
+			want: Parsed{Title: "天残岭（七）", Kind: KindMovie},
+		},
+		{
+			name: "待整理/S02/水浒之宋江/水浒之宋江（十八）.mp4",
+			want: Parsed{Title: "水浒之宋江（十八）", Season: 2, Kind: KindSeries},
+		},
+		{
+			name: "待整理/S03/水浒之宋江/01.mp4",
+			want: Parsed{Title: "水浒之宋江", Season: 3, Kind: KindSeries},
+		},
 		{name: "某片.strm", wantErr: true},
 		{name: "某片.nfo", wantErr: true},
 		{name: "2014.mkv", wantErr: true},
@@ -55,7 +72,8 @@ func TestParseName(t *testing.T) {
 		}
 		if got.Title != c.want.Title || got.Year != c.want.Year ||
 			got.Season != c.want.Season || got.Episode != c.want.Episode ||
-			got.Quality != c.want.Quality || got.Kind != c.want.Kind {
+			got.Quality != c.want.Quality || got.Kind != c.want.Kind ||
+			got.AirDate != c.want.AirDate || got.Segment != c.want.Segment {
 			t.Errorf("ParseName(%q) = %+v, want %+v", c.name, got, c.want)
 		}
 	}
@@ -63,23 +81,36 @@ func TestParseName(t *testing.T) {
 
 func TestClassifyRules(t *testing.T) {
 	rs := DefaultRules()
-	if got, _ := rs.Classify(Meta{Language: "zh", Country: "CN"}); got != "华语" {
-		t.Errorf("华语命中 = %q", got)
+	if len(rs.Rules) != 10 {
+		t.Fatalf("DefaultRules 应有 10 条 U-6 规则，实际 %d", len(rs.Rules))
 	}
-	if got, _ := rs.Classify(Meta{Language: "zh", Country: "CN", Genres: []string{"动画"}}); got != "华语动画" {
-		t.Errorf("华语动画命中 = %q", got)
+	cases := []struct {
+		name string
+		meta Meta
+		want string
+	}{
+		{"综艺", Meta{Kind: "series", Language: "zh", Genres: []string{"脱口秀"}}, "综艺"},
+		{"动画电影", Meta{Kind: "movie", Language: "zh", Genres: []string{"动画"}}, "动画电影"},
+		{"国漫", Meta{Kind: "series", Language: "zh", Genres: []string{"动画"}}, "国漫"},
+		{"日番", Meta{Kind: "series", Language: "ja", Genres: []string{"Animation"}}, "日番"},
+		{"欧美漫", Meta{Kind: "series", Language: "en", Genres: []string{"动画"}}, "欧美漫"},
+		{"国产剧", Meta{Kind: "series", Language: "zh", Country: "CN"}, "国产剧"},
+		{"日韩剧", Meta{Kind: "series", Language: "ko"}, "日韩剧"},
+		{"欧美剧", Meta{Kind: "series", Language: "en", Country: "US"}, "欧美剧"},
+		{"华语电影", Meta{Kind: "movie", Language: "zh", Country: "CN"}, "华语电影"},
+		{"外语电影", Meta{Kind: "movie", Language: "en", Country: "US"}, "外语电影"},
+		{"无 kind 不误命中", Meta{Language: "zh", Country: "CN"}, DefaultCategory},
 	}
-	if got, _ := rs.Classify(Meta{Language: "en", Country: "US"}); got != "欧美" {
-		t.Errorf("欧美命中 = %q", got)
+	for _, c := range cases {
+		if got, _ := rs.Classify(c.meta); got != c.want {
+			t.Errorf("%s 命中 = %q, want %q", c.name, got, c.want)
+		}
 	}
-	if got, _ := rs.Classify(Meta{Language: "ja"}); got != "日韩" {
-		t.Errorf("日韩命中 = %q", got)
-	}
-	if got, _ := rs.Classify(Meta{Language: "th"}); got != DefaultCategory {
-		t.Errorf("默认 = %q", got)
+	if got, _ := rs.Classify(Meta{Kind: "movie", Language: "zh", Genres: []string{"动画", "剧情"}}); got != "动画电影" {
+		t.Errorf("动画电影优先于华语电影，得到 %q", got)
 	}
 
-	onlyDeclared, onlyActual := rs.CompareCategories([]string{"华语", "华语动画", "未分类"})
+	onlyDeclared, onlyActual := rs.CompareCategories([]string{"国产剧", "综艺", "未分类"})
 	if len(onlyActual) != 1 || onlyActual[0] != "未分类" {
 		t.Errorf("onlyActual = %v", onlyActual)
 	}
@@ -88,14 +119,67 @@ func TestClassifyRules(t *testing.T) {
 	}
 }
 
+func TestWeightsAndKindGate(t *testing.T) {
+	w := DefaultWeights()
+	if w.Contains != 0.45 || w.YearMismatch != -0.6 {
+		t.Fatalf("默认权重不符: %+v", w)
+	}
+	// movie 年份冲突：exact 1.0 - 0.6 = 0.4 < 0.5
+	sc := scoreCandidateW(Candidate{Kind: KindMovie, Title: "星际穿越", Year: 2015}, Parsed{Kind: KindMovie, Title: "星际穿越", Year: 2014}, w)
+	if math.Abs(sc-0.4) > 1e-9 {
+		t.Errorf("movie 年份冲突分 = %v, want 0.4", sc)
+	}
+	// series 不扣年份
+	sc = scoreCandidateW(Candidate{Kind: KindSeries, Title: "坑王驾到", Year: 2016}, Parsed{Kind: KindSeries, Title: "坑王驾到", Year: 2019}, w)
+	if math.Abs(sc-1.0) > 1e-9 {
+		t.Errorf("series 不扣年份，分 = %v, want 1.0", sc)
+	}
+	// contains 0.45 < 阈值 0.5
+	sc = scoreCandidateW(Candidate{Kind: KindSeries, Title: "宰相刘罗锅"}, Parsed{Kind: KindSeries, Title: "刘罗锅"}, w)
+	if math.Abs(sc-0.45) > 1e-9 {
+		t.Errorf("contains 分 = %v, want 0.45", sc)
+	}
+	// 外部 Score 封顶 0.3
+	sc = scoreCandidateW(Candidate{Kind: KindMovie, Title: "星际穿越", Year: 2014, Score: 10}, Parsed{Kind: KindMovie, Title: "星际穿越", Year: 2014}, w)
+	if math.Abs(sc-1.5) > 1e-9 {
+		t.Errorf("Score 封顶后分 = %v, want 1.5", sc)
+	}
+	// Kind 双查短名闸门：无年份/季/集的短标题不跨 kind
+	sc = scoreCandidateW(Candidate{Kind: KindMovie, Title: "封神"}, Parsed{Kind: KindSeries, Title: "封神"}, w)
+	if sc > -1e8 {
+		t.Errorf("短名跨 kind 应被闸门拦截，得到 %v", sc)
+	}
+	// 有年份时不触发短名闸门（允许正常按年份区分）
+	sc = scoreCandidateW(Candidate{Kind: KindMovie, Title: "封神", Year: 2023}, Parsed{Kind: KindSeries, Title: "封神", Year: 2023}, w)
+	if sc <= -1e8 {
+		t.Errorf("带年份不应被短名闸门拦截，得到 %v", sc)
+	}
+}
+
 type fakeSearcher struct {
-	cands map[string][]Candidate
-	calls []string
+	cands    map[string][]Candidate
+	calls    []string
+	details  map[int64]Candidate
+	episodes map[int64]map[int][]Episode
 }
 
 func (f *fakeSearcher) Search(_ context.Context, query string, year int, kind string) ([]Candidate, error) {
 	f.calls = append(f.calls, query)
 	return f.cands[query], nil
+}
+
+func (f *fakeSearcher) Detail(_ context.Context, tmdbID int64, kind string) (Candidate, error) {
+	if c, ok := f.details[tmdbID]; ok {
+		return c, nil
+	}
+	return Candidate{}, os.ErrNotExist
+}
+
+func (f *fakeSearcher) ListEpisodes(_ context.Context, tmdbID int64, season int) ([]Episode, error) {
+	if bySeason, ok := f.episodes[tmdbID]; ok {
+		return bySeason[season], nil
+	}
+	return nil, nil
 }
 
 func newEnv(t *testing.T) (*store.Store, string) {
@@ -119,6 +203,9 @@ func newEnv(t *testing.T) (*store.Store, string) {
 func writeFakeFile(t *testing.T, root, name string) string {
 	t.Helper()
 	p := filepath.Join(root, "待整理", name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(p, []byte("fake"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +235,7 @@ func TestOrganizeMovieSeriesAndUnmatched(t *testing.T) {
 	if movieRes.State != StateDone {
 		t.Fatalf("电影整理状态 = %q reason=%q", movieRes.State, movieRes.Reason)
 	}
-	wantMovieRel := "电影/欧美/星际穿越 (2014)/星际穿越 (2014) - 1080p.mkv"
+	wantMovieRel := "电影/外语电影/星际穿越 (2014) {tmdbid=157336}/星际穿越 (2014) - 1080p.mkv"
 	if movieRes.TargetRelPath != wantMovieRel {
 		t.Errorf("电影目标路径 = %q, want %q", movieRes.TargetRelPath, wantMovieRel)
 	}
@@ -156,7 +243,7 @@ func TestOrganizeMovieSeriesAndUnmatched(t *testing.T) {
 		t.Errorf("目标文件不存在: %v", err)
 	}
 	mi, _ := st.GetMediaItem(ctx, movieItemID)
-	if mi.State != "已整理" || mi.Title != "星际穿越" || mi.Year != 2014 || mi.Category != "欧美" || mi.TMDBID != 157336 {
+	if mi.State != "已整理" || mi.Title != "星际穿越" || mi.Year != 2014 || mi.Category != "外语电影" || mi.TMDBID != 157336 {
 		t.Errorf("media_item 未正确推进: %+v", mi)
 	}
 
@@ -179,7 +266,7 @@ func TestOrganizeMovieSeriesAndUnmatched(t *testing.T) {
 	if seriesRes.State != StateDone {
 		t.Fatalf("剧集整理状态 = %q reason=%q", seriesRes.State, seriesRes.Reason)
 	}
-	wantSeriesRel := "剧集/华语/三体 (2023)/Season 01/三体 (2023) - S01E03 - 1080p.mkv"
+	wantSeriesRel := "电视剧/国产剧/三体 (2023) {tmdbid=12345}/Season 01/三体 (2023) - S01E03 - 1080p.mkv"
 	if seriesRes.TargetRelPath != wantSeriesRel {
 		t.Errorf("剧集目标路径 = %q, want %q", seriesRes.TargetRelPath, wantSeriesRel)
 	}
@@ -204,6 +291,72 @@ func TestOrganizeMovieSeriesAndUnmatched(t *testing.T) {
 	ui, _ := st.GetMediaItem(ctx, unknownItemID)
 	if ui.State != "待识别" {
 		t.Errorf("未识别不应推进 media_item 状态: %q", ui.State)
+	}
+}
+
+func TestOrganizeBindingAndEpisodeMatching(t *testing.T) {
+	ctx := context.Background()
+	st, root := newEnv(t)
+	searcher := &fakeSearcher{
+		details: map[int64]Candidate{
+			74747: {TMDBID: 74747, Kind: KindSeries, Title: "坑王驾到", Year: 2016, Language: "zh", Country: "CN", Genres: []string{"脱口秀"}},
+		},
+		episodes: map[int64]map[int][]Episode{
+			74747: {
+				4: {
+					{Number: 3, Name: "人间正道（四）再遇有缘人", AirDate: "2019-10-12"},
+					{Number: 18, Name: "水浒之宋江（十八）", AirDate: "2020-01-01"},
+				},
+			},
+		},
+	}
+	svc := NewService(st, searcher, nil, Config{
+		Root: root,
+		SeriesBindings: []SeriesBinding{
+			{Path: "S04", TMDBID: 74747, Title: "坑王驾到"},
+		},
+	})
+
+	// 1) 播出日期命中 S04E03（同时验证 第N季 剥离与 (YYYYMMDD) 不作为 Year）
+	relA := filepath.Join("待整理", "S04", "坑王驾到第4季(20191012)人间正道（四）再遇有缘人.mp4")
+	writeFakeFile(t, root, filepath.Join("S04", "坑王驾到第4季(20191012)人间正道（四）再遇有缘人.mp4"))
+	resA, err := svc.Organize(ctx, 0, relA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resA.State != StateDone {
+		t.Fatalf("绑定整理 A 状态 = %q reason=%q", resA.State, resA.Reason)
+	}
+	wantA := "电视剧/综艺/坑王驾到 (2016) {tmdbid=74747}/Season 04/坑王驾到 (2016) - S04E03.mp4"
+	if resA.TargetRelPath != wantA {
+		t.Errorf("绑定目标 A = %q, want %q", resA.TargetRelPath, wantA)
+	}
+	if resA.Parsed.Year != 0 || resA.Parsed.AirDate != "2019-10-12" || resA.Parsed.Season != 4 {
+		t.Errorf("解析 A 不符: %+v", resA.Parsed)
+	}
+	if resA.Match == nil || resA.Match.TMDBID != 74747 {
+		t.Errorf("绑定匹配不符: %+v", resA.Match)
+	}
+
+	// 2) 集名匹配（去空格/全半角归一）命中 S04E18
+	relB := filepath.Join("待整理", "S04", "水浒之宋江", "水浒之宋江（十八）.mp4")
+	writeFakeFile(t, root, filepath.Join("S04", "水浒之宋江", "水浒之宋江（十八）.mp4"))
+	resB, err := svc.Organize(ctx, 0, relB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resB.State != StateDone {
+		t.Fatalf("绑定整理 B 状态 = %q reason=%q", resB.State, resB.Reason)
+	}
+	wantB := "电视剧/综艺/坑王驾到 (2016) {tmdbid=74747}/Season 04/坑王驾到 (2016) - S04E18.mp4"
+	if resB.TargetRelPath != wantB {
+		t.Errorf("绑定目标 B = %q, want %q", resB.TargetRelPath, wantB)
+	}
+	if resB.Parsed.Episode != 18 {
+		t.Errorf("集名匹配集号 = %d, want 18", resB.Parsed.Episode)
+	}
+	if len(searcher.calls) != 0 {
+		t.Errorf("父栏目绑定不应走检索，calls=%v", searcher.calls)
 	}
 }
 
@@ -251,7 +404,7 @@ func TestOrganizeSkippedWhenTargetExists(t *testing.T) {
 	svc := NewService(st, searcher, nil, Config{Root: root})
 	src := writeFakeFile(t, root, "星际穿越.2014.1080p.mkv")
 	// 预先放一个同名目标文件
-	dst := filepath.Join(root, "电影", "未分类", "星际穿越 (2014)", "星际穿越 (2014) - 1080p.mkv")
+	dst := filepath.Join(root, "电影", "外语电影", "星际穿越 (2014) {tmdbid=157336}", "星际穿越 (2014) - 1080p.mkv")
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		t.Fatal(err)
 	}

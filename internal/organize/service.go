@@ -27,9 +27,10 @@ type Weights struct {
 	YearMismatch float64 `json:"year_mismatch" yaml:"year_mismatch"`
 }
 
-// DefaultWeights 返回缺省打分权重（口径标定前的保守默认值，I-1）。
+// DefaultWeights 返回 U-6 定稿的缺省打分权重（BR-3 分类规则 §4）。
+// contains 0.45 < 默认阈值 0.5；year_mismatch 仅对 movie 生效；外部 Score 封顶 0.3。
 func DefaultWeights() Weights {
-	return Weights{Exact: 1.0, Contains: 0.7, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.3}
+	return Weights{Exact: 1.0, Contains: 0.45, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.6}
 }
 
 // 整理任务状态机（BR-3 §7）
@@ -63,6 +64,35 @@ type Candidate struct {
 // Searcher 是匹配检索接口：真实实现走 BR-4 的 TMDB 搜索，本地测试用假实现。
 type Searcher interface {
 	Search(ctx context.Context, query string, year int, kind string) ([]Candidate, error)
+}
+
+// Detailer 是可选详情接口：父栏目绑定已知 TMDB ID 时补全语种/类型等元数据。
+type Detailer interface {
+	Detail(ctx context.Context, tmdbID int64, kind string) (Candidate, error)
+}
+
+// Episode 是 TMDB 剧集分集信息（用于集名/air_date 定位集号）。
+type Episode struct {
+	Number  int    `json:"episode_number"`
+	Name    string `json:"name"`
+	AirDate string `json:"air_date"`
+}
+
+// EpisodeLister 是可选集列表接口：TMDB 剧集按季拉取分集，用于集名/日期匹配。
+type EpisodeLister interface {
+	ListEpisodes(ctx context.Context, tmdbID int64, season int) ([]Episode, error)
+}
+
+// SeriesBinding 是父栏目绑定：inbox 子目录/季目录 → 已知 TMDB 剧集（BR-3 分类规则 §2.4）。
+type SeriesBinding struct {
+	Path     string   `json:"path" yaml:"path"`         // 相对 inbox_dir 的目录，如 "S02" 或 "S02/天残岭"
+	TMDBID   int64    `json:"tmdb_id" yaml:"tmdb_id"`   // TMDB TV ID
+	Title    string   `json:"title" yaml:"title"`       // 剧名（目录命名用）
+	Year     int      `json:"year" yaml:"year"`         // 首播年（可选）
+	Season   int      `json:"season" yaml:"season"`     // 季号兜底（路径无 Sxx 时用，可选）
+	Language string   `json:"language" yaml:"language"` // TMDB 原始语言码（可选，详情不可用时分类用）
+	Country  string   `json:"country" yaml:"country"`   // 国家码（可选）
+	Genres   []string `json:"genres" yaml:"genres"`     // 类型（可选，详情不可用时分类用）
 }
 
 // Mover 是移动接口：真实实现走 115 同盘 move，本地测试用 LocalMover。
@@ -103,8 +133,10 @@ type Config struct {
 	Rules     RuleSet // 分类规则表（可配置，BR-3 §6；为空时从 DB 加载或播种 DefaultRules）
 	Threshold float64 // 匹配阈值（默认 0.5；口径待试）
 	Weights   Weights // 候选打分权重（零值用 DefaultWeights）
-	Now       func() time.Time
-	Blocked   func(ctx context.Context) bool // 115 账号风控冷却中 → Scan 短路返回 ErrOrganizeBlocked
+	// SeriesBindings 是父栏目绑定：inbox 子目录/季目录 → TMDB 剧集；未绑定走原流程。
+	SeriesBindings []SeriesBinding
+	Now            func() time.Time
+	Blocked        func(ctx context.Context) bool // 115 账号风控冷却中 → Scan 短路返回 ErrOrganizeBlocked
 
 	// moverAbsPathPrefix 是传给 mover 的源/目标路径要去掉的本地盘前缀（如 /opt/pandanexus/media）。
 	// 仅 115 适配器场景使用：115 内路径是云盘相对路径，不带本地前缀；空 = 不处理（本地桩/本地盘）。
@@ -259,7 +291,18 @@ func (s *Service) organize(ctx context.Context, mediaItemID int64, srcPath strin
 
 	// ---- matching ----
 	var best Candidate
-	if override != nil {
+	if binding, ok := s.matchSeriesBinding(srcPath); ok {
+		// 父栏目绑定：跳过检索与阈值，直接用绑定的 TMDB 剧集，并按季/集名/播出日定位集号。
+		task.State = StateMatching
+		_ = s.st.UpdateOrganizeTask(ctx, task)
+		parsed.Kind = KindSeries
+		if parsed.Season == 0 {
+			parsed.Season = binding.Season
+		}
+		best = s.candidateForBinding(ctx, binding)
+		res.CandidateCnt = 1
+		res.Score = 1.0
+	} else if override != nil {
 		task.State = StateMatching
 		_ = s.st.UpdateOrganizeTask(ctx, task)
 		best = *override
@@ -293,10 +336,26 @@ func (s *Service) organize(ctx context.Context, mediaItemID int64, srcPath strin
 	if best.Kind == "" {
 		best.Kind = parsed.Kind
 	}
+	// 剧集且文件名未带集号（如父栏目绑定的段子名文件）：按 TMDB 集名 / air_date 定位集号。
+	if best.Kind == KindSeries && parsed.Episode == 0 {
+		if parsed.Season <= 0 {
+			parsed.Season = 1
+		}
+		ep, reason, err := s.resolveEpisode(ctx, best, parsed, srcPath)
+		if err != nil {
+			finish(StateFailed, "episode_match: "+err.Error())
+			return res, nil
+		}
+		if ep == 0 {
+			return unmatched(reason, parsed)
+		}
+		parsed.Episode = ep
+		res.Parsed = parsed
+	}
 
 	// ---- 分类 ----
 	category, _ := s.currentRules(ctx).Classify(Meta{
-		Language: best.Language, Country: best.Country, Genres: best.Genres, Year: best.Year,
+		Kind: best.Kind, Language: best.Language, Country: best.Country, Genres: best.Genres, Year: best.Year,
 	})
 	// 片名优先用匹配到的标题；年份优先匹配年份；季集用解析结果
 	title := best.Title
@@ -410,9 +469,9 @@ func targetRelPath(parsed Parsed, cand Candidate, title string, year int, catego
 	var err error
 	switch cand.Kind {
 	case KindSeries:
-		strmRel, err = strm.SeriesEpisodeRelPath(category, title, year, parsed.Season, parsed.Episode, parsed.Quality)
+		strmRel, err = strm.SeriesEpisodeRelPath(category, title, year, parsed.Season, parsed.Episode, int(cand.TMDBID), parsed.Quality)
 	default:
-		strmRel, err = strm.MovieRelPath(category, title, year, parsed.Quality)
+		strmRel, err = strm.MovieRelPath(category, title, year, int(cand.TMDBID), parsed.Quality)
 	}
 	if err != nil {
 		return "", err
@@ -454,6 +513,9 @@ func normalizeTitle(s string) string {
 }
 
 func scoreCandidateW(c Candidate, p Parsed, w Weights) float64 {
+	if crossKindBlocked(c, p) {
+		return -1e9
+	}
 	score := 0.0
 	a, b := normalizeTitle(c.Title), normalizeTitle(p.Title)
 	switch {
@@ -464,15 +526,24 @@ func scoreCandidateW(c Candidate, p Parsed, w Weights) float64 {
 	default:
 		score += w.Other
 	}
+	kind := c.Kind
+	if kind == "" {
+		kind = p.Kind
+	}
 	if p.Year > 0 && c.Year > 0 {
 		if p.Year == c.Year {
 			score += w.YearMatch
-		} else {
+		} else if kind == KindMovie {
+			// year_mismatch 仅对 movie 生效：剧集文件里的日期是播出日，不能按首播年扣分。
 			score += w.YearMismatch
 		}
 	}
 	if c.Score > 0 {
-		score += c.Score
+		s := c.Score
+		if s > 0.3 {
+			s = 0.3
+		}
+		score += s
 	}
 	return score
 }
