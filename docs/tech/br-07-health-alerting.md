@@ -123,9 +123,10 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - **告警去重键**：默认 `probe:<target>`，交叉验证固定 `cross_validate:tmdb_metadata`，静默故障固定 `netdisk:115_rate_limited` / `transfer:crosspan_failed` / `organize:inbox_stuck`。
 - **应用单元视图（BR-7.1/7.2）**：`/health` 页「应用单元」卡片 + `GET /api/v1/health/units`，每单元给名称、存活、功能、深探测、端口、最近探测时间、最近异常原因、`first_failure_at`/`failure_duration`、无信号标记。
 - **已知边界**：115 探测依赖真实 Cookie（无凭据时只走 `no_signal` 分支）；跨盘失败计数与待整理首次出现时间目前是进程内存态，重启后重计（告警落库恢复语义不受影响）。
+- **已部署并真机验收（commit `ef5e64a`，2026-12-30，xibei16g）**：重启后日志出现「健康周期巡检已启用（alive=60s function=300s deep=600s backoff=30s..600s）」；`probe_record` 12 个目标全部落库且均 ok——`central`/`proxy`(127.0.0.1:7890)/`emby`(8096)/`mihomo`(9090) 每 60s 一条、`tmdb`(669ms)/`p115`/`quark`/`emby_api` 走 function 周期、`invalid_ratio`（失效 0.00%，已检测 182 条）/`transfer_failed`（0 条）/`organize_backlog`（无滞留）/`cross_validate_tmdb` 走 deep 周期；`alert_state` 仍只有三条已 resolved 的 INV-1/2/3，**无新增误报**；`/healthz`=ok、`/api/v1/health` db=ok、`/api/v1/health/units` 匿名 401、`/health` 匿名 303→`/login`，公网入口同路径均正常。
 
 - **代理可达性判定不读 Clash API**：直接用 TMDB 实际请求是否成功判断（更贴近业务真实，也不耦合代理面板 API）。
-- 失败指数退避；具体数值与预算待实测调（T-5.2，遵守 BR-R1 与宿主限流约束）。
+- 失败指数退避：**已落默认值（2026-12-31）**——`backoff_base_sec`=30 起 ×2、`backoff_max_sec`=600、`probe_timeout_sec`=8；仍待线上实测微调（待办 I-3 / V-5，遵守 BR-R1 与宿主限流约束）。
 - 覆盖静默故障（BR-7.5）：
   - 刮削出口不可达 → 接 BR-4 的 `suspended_network` 事件
   - 115 限流信号 → 接 BR-2 的 `rate_limited` 状态
@@ -133,7 +134,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
   - 跨盘复制失败 → 接 BR-2 失败任务统计
   - 资源卡在待整理 → BR-3 待整理条目停留时长超过阈值（如 1 小时）
 
-### 4. 告警分级与去重
+### 5. 告警分级与去重
 
 - critical：不变量破坏（BR-8）、播放链路中断（Emby 播不了 / 直链大面积失效）
 - warning：功能降级（刮削挂起、跨盘失败率超阈、待整理滞留）
@@ -142,19 +143,19 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - **恢复通知**：critical 与 warning 从故障恢复时也通知（BR-7.7）
 - **已落地实现**：`internal/health` 的 `Manager.Raise(level,key,detail)/Resolve(key)`，状态落 `alert_state`（含首次发现时间、resolved 时间），通知走 `notifier` 适配器（含重试与 `notify_log`）；服务层不依赖 `*server.Server`，统一经 `health.Alerter` 最小接口注入（`internal/server/silent_alerts.go` 的 `lazyAlerter` 兜 nil）
 
-### 5. 交叉验证（BR-7.4）
+### 6. 交叉验证（BR-7.4）
 
 - 内部任务状态与外部探测结果都记录；两者矛盾（内部成功但外部探测失败，或反之）→ 判定异常并告警，附带两边各自的取值与时间。
 - **已落地（2026-12-31）**：`internal/health` 的 `CrossValidate` + 深探测项 `cross_validate_tmdb`——取最近一次 TMDB 外部探测快照与 `metadata.Suspended()`（刮削挂起状态）比对，矛盾时 `Raise` 到固定去重键 `cross_validate:tmdb_metadata`，一致时 `Resolve`。其他内外矛盾组合（115/夸克）可按同一模式追加探测项。
 
-### 6. 历史值与无信号源
+### 7. 历史值与无信号源
 
 - 每条探测记录 `(时间, 目标, 结果, 耗时, 详情)`，据此给出**首次失败时间与持续时长**（BR-7.11）。
 - **已落地**：`probe_record` 每轮落库；`FirstFailureAndDuration` / `FormatFirstFailure` 供应用单元视图输出 `first_failure_at`、`failure_duration`。`internal/store/ext.go` 的 `FirstFailureSince` 只统计 `failed`/`timeout`，`no_signal` 不算失败（BR-7.12 口径）。
 - 采集不到的信号（如读不到某开关）显式标 `无信号源`，不当「正常」（BR-7.12）
 - **已落地**：探测结果枚举含 `no_signal`；该结果既不判 ok 也不判 failed，不告警、不清零退避计数，页面单独标注。
 
-### 7. 存储对象
+### 8. 存储对象
 
 | 对象 | 用途 |
 |---|---|
