@@ -85,7 +85,7 @@
 - [x] Emby 实际 API 与字段名（库选项、UserPolicy、ServerId）→ **已只读实测**，见 [br-08-emby-api-probe.md](br-08-emby-api-probe.md)（库选项 `LibraryOptions.TypeOptions[].MetadataFetchers/ImageFetchers` + `MetadataSavers`；UserPolicy 6 个转码开关；`/System/Info/Public` 的 `Id`）
 - [x] 系统转码设置的读取入口（是否可从 API 读到）→ **可读**：`GET /System/Configuration/encoding`（具名配置；`/System/Configuration` 本身无转码段），但**无系统级「禁止转码」总开关**，决定信号在 UserPolicy（详见 probe 文档 §3）
 - [ ] 运行期转码证据面（`GET /Sessions` 的 `TranscodingInfo`）实测样本 → 待一次真实播放
-- [x] INV-2 初始化写入 → **已执行**（2026-12-30，用户授权后由 `pandanexus guard init --apply --with-transcode` 执行 9 项开关，落 `emby_sync_audit` 9 行；校验复核 INV-1~4 全 ok）
+- [x] INV-2 初始化写入 → **已执行**（2026-12-30，用户授权后由 `pandanexus guard init --apply --with-transcode` 执行 10 项开关，落 `emby_sync_audit` 10 行；校验复核 INV-1~4 全 ok）
 
 ## 实现落地（2026-12-30）
 
@@ -128,8 +128,11 @@
 - 首次校验即抓到两处真实破坏：INV-1（`EnableRealtimeMonitor` / `EnablePhotos` /
   `EnableExternalContentInSuggestions` / `EnableSubtitleDownloading` 为 true）与
   INV-2（6 个转码开关全开）。
-- 经用户授权后执行 `pandanexus guard init --apply --with-transcode`：写入 9 个开关，
-  `emby_sync_audit` 落 9 行（操作者/开关/旧值/新值/原因）。
+- 经用户授权后执行 `pandanexus guard init --apply --with-transcode`：先后写入 10 个开关
+  （首轮 9 项 + 补齐第 6 个转码开关 `EnableTranscodingQuality`），
+  `emby_sync_audit` 落 10 行（操作者/开关/旧值/新值/原因）。
+- 禁转码后的播放链路自检：Emby 条目与 nfo 元数据仍在，中枢 302 换链端点照常 302 到 115 直链，
+  会话列表无转码会话。
 - 复核：INV-1~4 全部 `ok`，两条 critical 告警自动 `resolved`，`invariant_check` 留证持续增长。
 - 期间修掉两个真缺陷：① 告警恢复条件过严（要求上一轮恰好是 violated）导致状态被别处改写后告警永久挂着；
   ② INV-3 单次探测抖动就开 critical 告警（改为连续 2 次失败才判破坏）。
