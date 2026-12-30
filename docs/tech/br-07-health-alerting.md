@@ -118,9 +118,9 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 #### 已落地（2026-12-31）
 
 - **巡检器**：`internal/health/probe_loop.go` 的 `ProbeLoop`（独立于 `Manager`；构造时把 `ProbeSpec` 注册进共享 `health.Manager`，告警复用 `srv.Alerts()`）。每轮只跑到期项，失败按 kind 单独计算指数退避（`backoff_base_sec`=30 起 ×2，封顶 `backoff_max_sec`=600）；`no_signal` 不告警、也不清零退避计数。启动在 `cmd/pandanexus/serve.go`（`cfg.Health.Enabled` 时起 `srv.HealthLoop().Loop(ctx)`）。
-- **探测项（12 个，`internal/server/health_units.go`）**：alive — `central`（DB ping）、`emby`（TCP）、`proxy`（`cfg.Proxy.URL` host:port TCP）、`mihomo`（`cfg.Proxy.Controller` TCP）；function — `tmdb`（经 `httpclient.Routing` 出网，支持 env `TMDB_API_KEY`）、`p115`（Cookie + `p115.CheckCookie`）、`quark`（凭据存在才探测）、`emby_api`（有 API Key 走 `/System/Info` + `X-Emby-Token`，否则 `/System/Info/Public`）；deep — `invalid_ratio`（`SummarizeStrmLinkHealth` vs `invalid_ratio_threshold`）、`transfer_failed`（失败任务数 vs `failed_task_threshold`）、`organize_backlog`（待整理滞留 vs `organize_stuck_minutes`）、`cross_validate_tmdb`（TMDB 最新探测快照 vs `metadata.Suspended()`，用 `health.CrossValidate` 判矛盾）。
+- **探测项（14 个，`internal/server/health_units.go` + `internal/server/health_cross.go`）**：alive — `central`（DB ping）、`emby`（TCP）、`proxy`（`cfg.Proxy.URL` host:port TCP）、`mihomo`（`cfg.Proxy.Controller` TCP）；function — `tmdb`（经 `httpclient.Routing` 出网，支持 env `TMDB_API_KEY`）、`p115`（Cookie + `p115.CheckCookie`）、`quark`（凭据存在才探测）、`emby_api`（有 API Key 走 `/System/Info` + `X-Emby-Token`，否则 `/System/Info/Public`）；deep — `invalid_ratio`（`SummarizeStrmLinkHealth` vs `invalid_ratio_threshold`）、`transfer_failed`（失败任务数 vs `failed_task_threshold`）、`organize_backlog`（待整理滞留 vs `organize_stuck_minutes`）、`cross_validate_tmdb`（TMDB 最新探测快照 vs `metadata.Suspended()`，用 `health.CrossValidate` 判矛盾）、`cross_validate_netdisk_115`（`p115` 探测快照 vs 115 内部权威口径）、`cross_validate_quark`（`quark` 探测快照 vs 夸克内部权威口径）。
 - **周期与阈值全部可配**：`health.enabled` / `alive_interval_sec` / `function_interval_sec` / `deep_interval_sec` / `backoff_base_sec` / `backoff_max_sec` / `probe_timeout_sec` / `invalid_ratio_threshold` / `failed_task_threshold` / `organize_stuck_minutes`（默认 60 / 300 / 600 / 30 / 600 / 8 / 0.01 / 5 / 60）；另 `organize.stuck_threshold_sec`（默认 3600）与 `transfer.crosspan_fail_threshold`（默认 3）供 BR-7.5 静默故障用。示例见 `deploy/config.example.yaml:165-175`。
-- **告警去重键**：默认 `probe:<target>`，交叉验证固定 `cross_validate:tmdb_metadata`，静默故障固定 `netdisk:115_rate_limited` / `transfer:crosspan_failed` / `organize:inbox_stuck`。
+- **告警去重键**：默认 `probe:<target>`，交叉验证固定 `cross_validate:tmdb_metadata` / `cross_validate:netdisk_115` / `cross_validate:quark`，静默故障固定 `netdisk:115_rate_limited` / `transfer:crosspan_failed` / `organize:inbox_stuck`。
 - **应用单元视图（BR-7.1/7.2）**：`/health` 页「应用单元」卡片 + `GET /api/v1/health/units`，每单元给名称、存活、功能、深探测、端口、最近探测时间、最近异常原因、`first_failure_at`/`failure_duration`、无信号标记。
 - **BR-7.5 静默故障状态持久化（2026-12-31）**：`internal/store/ext_br7_state.go` 新增 SQLite 表 `br7_state(kind, key, value, updated_at)`（惰性幂等建表，旧库免迁移），落两类状态：① 跨盘复制连续失败计数（`kind=crosspan_fails`，`transfer.NewService` 启动时 `LoadCrossPanFailures` 读回延续，每次失败 `SaveCrossPanFailures`，成功一次 `ResetCrossPanFailures` 清零）；② 待整理条目首次被扫描看到的时间（`kind=inbox_first_seen`，`organize.NewService` 启动时 `ListInboxFirstSeen` 读回延续，新条目 `SetInboxFirstSeen`，条目消失或整理完成 `DeleteInboxFirstSeen` 清理）。重启后计数与首见时间延续不重计；告警语义不变（`health.Alerter` Raise/Resolve、去重键 `transfer:crosspan_failed` / `organize:inbox_stuck`、通道未启用仍落 `alert_state`、`no_signal` 不动）。
 - **已知边界**：115 探测依赖真实 Cookie（无凭据时只走 `no_signal` 分支）；BR-7.5 两类状态已持久化（见上条），但若启动加载 DB 失败会记日志并退化为按 0/本轮重新计时。
@@ -167,6 +167,12 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 
 - 内部任务状态与外部探测结果都记录；两者矛盾（内部成功但外部探测失败，或反之）→ 判定异常并告警，附带两边各自的取值与时间。
 - **已落地（2026-12-31）**：`internal/health` 的 `CrossValidate` + 深探测项 `cross_validate_tmdb`——取最近一次 TMDB 外部探测快照与 `metadata.Suspended()`（刮削挂起状态）比对，矛盾时 `Raise` 到固定去重键 `cross_validate:tmdb_metadata`，一致时 `Resolve`。其他内外矛盾组合（115/夸克）可按同一模式追加探测项。
+- **已落地（2026-12-31 追加 115 / 夸克链路）**：`internal/server/health_cross.go` 新增两个深探测项（`KindDeep`，随 `ProbeLoop` deep 周期跑）：
+  - `cross_validate_netdisk_115`（固定去重键 `cross_validate:netdisk_115`）：外部取 `p115`（Cookie 验活）最新探测快照；内部权威口径为 `credential.status`（`p115`：`rate_limited`/`auth_invalid` ⇒ 异常，`ok`/无记录 ⇒ 正常）、`account_cooldown`（`p115` 冷却未过期 ⇒ 异常）、静默故障告警 `netdisk:115_rate_limited` 是否 open（整理扫描成功会 Resolve 它，故也代表整理扫描能力）。
+  - `cross_validate_quark`（固定去重键 `cross_validate:quark`）：外部取 `quark`（夸克接口）最新探测快照；内部权威口径为 `credential.status`（`quark`）、`account_cooldown`（`quark`）、告警 `netdisk:quark_rate_limited` 是否 open。
+  - 判定：用 `health.CrossValidate(internalOK, externalOK, …)` 比对，矛盾（内部正常 × 外部失败，或反之）→ 探测结果 `failed`（`ProbeLoop` 按固定去重键 `Raise`）；一致 → `ok`（`Resolve`）；外部快照缺失或为 `no_signal`（缺凭据）、内部状态不可读 → `no_signal`（既不判矛盾也不告警）。
+  - 未纳入的候选：转存任务表里历史 `rate_limited`/`auth_invalid` 任务的状态属陈旧快照（账号恢复后不会自动回写），会制造误报，故只以凭据/冷却/告警状态为权威口径。
+  - 测试：`internal/server/health_cross_test.go`（矛盾/一致/无信号 + `ProbeLoop` Raise/Resolve）；离线断言：`cmd/pandanexus/verify_br7_cross.go`（`verifyBR7Cross`，隔离库驱动）。
 
 ### 7. 历史值与无信号源
 

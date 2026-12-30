@@ -327,6 +327,7 @@ func runVerify(args []string) error {
 	verifyBR10(ctx, st, v)
 	verifyBR11(ctx, st, v)
 	verifyBR12(ctx, st, v)
+	verifyBR7Cross(ctx, st, v)
 
 	fmt.Printf("\n== 汇总: PASS=%d FAIL=%d ==\n", v.pass, v.fail)
 	if v.fail > 0 {

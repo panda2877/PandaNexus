@@ -136,6 +136,8 @@ func (s *Server) prepareHealth() {
 		{Name: "transfer_failed", Kind: health.KindDeep, Prober: s.transferFailedProbe()},
 		{Name: "organize_backlog", Kind: health.KindDeep, Prober: s.organizeBacklogProbe()},
 		{Name: "cross_validate_tmdb", Kind: health.KindDeep, AlertKey: alertKeyCrossValidateTMDB, Prober: s.crossValidateTMDBProbe()},
+		{Name: "cross_validate_netdisk_115", Kind: health.KindDeep, AlertKey: alertKeyCrossValidateNetdisk115, Prober: s.crossValidateNetdisk115Probe()},
+		{Name: "cross_validate_quark", Kind: health.KindDeep, AlertKey: alertKeyCrossValidateQuark, Prober: s.crossValidateQuarkProbe()},
 	}
 
 	s.healthUnitSpecs = []healthUnitSpec{
@@ -149,6 +151,8 @@ func (s *Server) prepareHealth() {
 		{Name: "transfer_failed", Label: "失败转存任务", Deep: "transfer_failed"},
 		{Name: "organize_backlog", Label: "待整理滞留", Deep: "organize_backlog"},
 		{Name: "cross_validate_tmdb", Label: "交叉验证（TMDB/刮削）", Deep: "cross_validate_tmdb"},
+		{Name: "cross_validate_netdisk_115", Label: "交叉验证（115/整理）", Deep: "cross_validate_netdisk_115"},
+		{Name: "cross_validate_quark", Label: "交叉验证（夸克/中转）", Deep: "cross_validate_quark"},
 	}
 
 	loopCfg := health.LoopConfig{
