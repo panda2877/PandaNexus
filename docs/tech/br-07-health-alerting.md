@@ -94,7 +94,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - 覆盖静默故障（BR-7.5）：
   - 刮削出口不可达 → 接 BR-4 的 `suspended_network` 事件
   - 115 限流信号 → 接 BR-2 的 `rate_limited` 状态
-  - 直链失效比例 → 接 BR-5 的直链检测统计
+  - 直链失效比例 → 接 BR-5 的直链检测统计（**2026-12-30 已落地**：分母＝已检测链路数，阈值 `playback.invalid_alert_ratio`，超阈值落 critical，回落自动 resolve）
   - 跨盘复制失败 → 接 BR-2 失败任务统计
   - 资源卡在待整理 → BR-3 待整理条目停留时长超过阈值（如 1 小时）
 
