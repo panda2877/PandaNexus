@@ -40,7 +40,7 @@ type Parsed struct {
 }
 
 var (
-	episodeRe       = regexp.MustCompile(`(?i)(?:s(\d{1,2})[ ._-]?e(\d{1,3}))|(?:\b(\d{1,2})x(\d{1,2})\b)`)
+	episodeRe       = regexp.MustCompile(`(?i)(?:s(\d{1,2})[ ._-]?e(\d{1,4}))|(?:\b(\d{1,2})x(\d{1,2})\b)`)
 	yearRe          = regexp.MustCompile(`(?:19|20)\d{2}`)
 	qualityRe       = regexp.MustCompile(`(?i)(2160p|4k|1080p|1080i|720p|480p)`)
 	bracketRe       = regexp.MustCompile(`[\[【（(][^\]】）)]*[\]】）)]`)

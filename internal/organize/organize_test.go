@@ -30,6 +30,10 @@ func TestParseName(t *testing.T) {
 			want: Parsed{Title: "三体", Season: 1, Episode: 3, Quality: "1080p", Kind: KindSeries},
 		},
 		{
+			name: "坑王驾到 S02E0101 1080p.WEB-DL.H264.AAC.mp4",
+			want: Parsed{Title: "坑王驾到", Season: 2, Episode: 101, Quality: "1080p", Kind: KindSeries},
+		},
+		{
 			name: "[字幕组] 某剧 (2023) S02E11 720p.mp4",
 			want: Parsed{Title: "某剧", Year: 2023, Season: 2, Episode: 11, Quality: "720p", Kind: KindSeries},
 		},
