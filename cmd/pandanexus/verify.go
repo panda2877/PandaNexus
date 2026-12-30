@@ -1889,18 +1889,102 @@ func verifyBR9(ctx context.Context, st *store.Store, v *verifier, root string) {
 	_, _ = svc2.Snapshot(ctx)
 	_, _ = svc2.Snapshot(ctx)
 	v.check("BR-9", "配额查询按 TTL 缓存不重复调用", calls == 1, fmt.Sprintf("calls=%d", calls))
-	// 高水位告警
+	// 高水位告警：宿主磁盘阈值（≥80% warning，≥90% critical）
 	qp2 := &countingQuota{n: &calls, total: 100, used: 95}
 	mgr2 := health.NewManager(st, []health.Notifier{health.NewFakeNotifier("cap2")})
 	svc3 := capacity.NewService(st, qp2, nil, mgr2, root, capacity.Config{})
-	_, _ = svc3.Snapshot(ctx)
-	alerts, _ := st.ListAlertStates(ctx, "open")
-	v.check("BR-9", "配额超阈值触发告警", len(alerts) >= 1, fmt.Sprintf("openAlerts=%d", len(alerts)))
+	snaps3, _ := svc3.Snapshot(ctx)
+	var diskPct float64
+	for _, s := range snaps3 {
+		if s.Target == capacity.TargetDisk && s.Total > 0 {
+			diskPct = float64(s.Used) / float64(s.Total) * 100
+		}
+	}
+	allAlerts, _ := st.ListAlertStates(ctx, "")
+	var diskAlertOpen bool
+	var diskAlertDetail string
+	for _, a := range allAlerts {
+		if a.DedupeKey == "capacity:host_disk" && a.State == "open" {
+			diskAlertOpen = true
+			diskAlertDetail = a.Detail
+		}
+	}
+	wantDiskAlert := diskPct >= 80
+	v.check("BR-9", "宿主磁盘超阈值触发告警（≥80% warning / ≥90% critical）",
+		(wantDiskAlert && diskAlertOpen) || (!wantDiskAlert && !diskAlertOpen),
+		fmt.Sprintf("disk_used_pct=%.1f alert_open=%v detail=%s", diskPct, diskAlertOpen, diskAlertDetail))
+
+	// 写入一条 no_signal（夸克配额无信号源），供 API/页面断言。
+	_ = st.InsertCapacitySnapshot(ctx, store.CapacitySnapshot{
+		Target: capacity.TargetQuark, Signal: capacity.SignalNoSignal, Source: "quota_api", Detail: "适配器未配置（无信号源）",
+	})
+
+	// GET /api/v1/capacity 与 /capacity 页（匿名 401/303→/login；登录后四目标 + 无信号源）。
+	capCfg := config.Default()
+	capCfg.Search.Sources = nil
+	capSrv := server.New(capCfg, st, "verify")
+	_ = auth.NewService(st, auth.Config{SessionTTL: time.Hour, LockWindow: 15 * time.Minute, MaxFails: 3}).
+		CreateAccount(ctx, "verifyadmin", "Password123")
+	apiUnauth := httptest.NewRecorder()
+	capSrv.Handler().ServeHTTP(apiUnauth, httptest.NewRequest(http.MethodGet, "/api/v1/capacity", nil))
+	pageUnauth := httptest.NewRecorder()
+	capSrv.Handler().ServeHTTP(pageUnauth, httptest.NewRequest(http.MethodGet, "/capacity", nil))
+	loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=verifyadmin&password=Password123"))
+	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginRec := httptest.NewRecorder()
+	capSrv.Handler().ServeHTTP(loginRec, loginReq)
+	var capSess *http.Cookie
+	if cs := loginRec.Result().Cookies(); len(cs) > 0 {
+		capSess = cs[0]
+	}
+	apiCode, apiBody, pageCode, pageBody := 0, "", 0, ""
+	if capSess != nil {
+		aReq := httptest.NewRequest(http.MethodGet, "/api/v1/capacity", nil)
+		aReq.AddCookie(capSess)
+		aRec := httptest.NewRecorder()
+		capSrv.Handler().ServeHTTP(aRec, aReq)
+		apiCode, apiBody = aRec.Code, aRec.Body.String()
+
+		pReq := httptest.NewRequest(http.MethodGet, "/capacity", nil)
+		pReq.AddCookie(capSess)
+		pRec := httptest.NewRecorder()
+		capSrv.Handler().ServeHTTP(pRec, pReq)
+		pageCode, pageBody = pRec.Code, pRec.Body.String()
+	}
+	v.check("BR-9", "/api/v1/capacity 匿名 401", apiUnauth.Code == http.StatusUnauthorized, fmt.Sprintf("code=%d", apiUnauth.Code))
+	v.check("BR-9", "/capacity 匿名 303 → /login",
+		pageUnauth.Code == http.StatusSeeOther && pageUnauth.Header().Get("Location") == "/login",
+		fmt.Sprintf("code=%d loc=%s", pageUnauth.Code, pageUnauth.Header().Get("Location")))
+	var capPayload struct {
+		Items []server.CapacityJSON `json:"items"`
+	}
+	_ = json.Unmarshal([]byte(apiBody), &capPayload)
+	capTargets := map[string]bool{}
+	for _, it := range capPayload.Items {
+		capTargets[it.Target] = it.UsedHuman != "" || it.NoSignal
+	}
+	v.check("BR-9", "/api/v1/capacity 登录后返回四目标及人类可读字段",
+		apiCode == http.StatusOK && len(capPayload.Items) == 4 &&
+			capTargets[capacity.Target115] && capTargets[capacity.TargetQuark] && capTargets[capacity.TargetDisk] && capTargets[capacity.TargetIndex],
+		fmt.Sprintf("code=%d items=%d body=%s", apiCode, len(capPayload.Items), capBodyPreview(apiBody)))
+	v.check("BR-9", "/capacity 页登录后 200 且渲染四目标与「无信号源」",
+		pageCode == http.StatusOK && strings.Contains(pageBody, "115 配额") && strings.Contains(pageBody, "夸克配额") &&
+			strings.Contains(pageBody, "宿主磁盘") && strings.Contains(pageBody, "媒体库索引") &&
+			strings.Contains(pageBody, "无信号源") && strings.Contains(pageBody, "适配器未配置"),
+		fmt.Sprintf("code=%d", pageCode))
 }
 
 type countingQuota struct {
 	n           *int
 	total, used int64
+}
+
+func capBodyPreview(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 160 {
+		return s[:160] + "…"
+	}
+	return s
 }
 
 func (q *countingQuota) Quota(_ context.Context) (int64, int64, error) {

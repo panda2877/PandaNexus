@@ -150,6 +150,9 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("POST /transfers/retry", s.withAuth(s.handleTransferRetry))
 	s.mux.HandleFunc("GET /health", s.withAuth(s.handleHealthPage))
 	s.mux.HandleFunc("GET /api/v1/health/units", s.withAuth(s.handleAPIHealthUnits))
+	// BR-9 容量与配额：独立页面 + REST API。
+	s.mux.HandleFunc("GET /capacity", s.withAuth(s.handleCapacityPage))
+	s.mux.HandleFunc("GET /api/v1/capacity", s.withAuth(s.handleAPICapacity))
 	s.mux.HandleFunc("GET /onboard", s.withAuth(s.handleOnboardPage))
 	s.mux.HandleFunc("GET /reports", s.withAuth(s.handleReportsPage))
 	s.mux.HandleFunc("GET /reports/export", s.withAuth(s.handleReportExport))
