@@ -1802,6 +1802,31 @@ func verifyBR7(ctx context.Context, st *store.Store, v *verifier) {
 	} else {
 		v.check("BR-7", "115 探测异常分支离线断言（临时库初始化）", false, fmt.Sprintf("store open: %v", p115StErr))
 	}
+
+	// BR-7 V-5b：probe_record 保留期清理（health.record_retention_days 默认 30 天）——旧记录删除、新记录保留。
+	retNow := time.Now().UTC()
+	retStamp := retNow.UnixNano()
+	retOld := fmt.Sprintf("verify_retention_old_%d", retStamp)
+	retNew := fmt.Sprintf("verify_retention_new_%d", retStamp)
+	retInsOld := st.InsertProbeRecordAt(ctx, store.ProbeRecord{RoundID: "verify", Target: retOld, Kind: health.KindAlive, Result: "ok"}, retNow.AddDate(0, 0, -40))
+	retInsNew := st.InsertProbeRecordAt(ctx, store.ProbeRecord{RoundID: "verify", Target: retNew, Kind: health.KindAlive, Result: "ok"}, retNow.AddDate(0, 0, -1))
+	retDelN, retDelErr := st.DeleteProbeRecordsBefore(ctx, retNow.AddDate(0, 0, -30))
+	retLeft, retLeftErr := st.LatestProbeRecords(ctx, 500)
+	retOldGone, retNewKept := true, false
+	for _, r := range retLeft {
+		if r.Target == retOld {
+			retOldGone = false
+		}
+		if r.Target == retNew {
+			retNewKept = true
+		}
+	}
+	v.check("BR-7", "probe_record 保留期清理删除超期记录（30 天 cutoff）",
+		retInsOld == nil && retInsNew == nil && retDelErr == nil && retDelN >= 1 && retLeftErr == nil && retOldGone,
+		fmt.Sprintf("ins_old=%v ins_new=%v deleted=%d err=%v left_err=%v old_gone=%v", retInsOld, retInsNew, retDelN, retDelErr, retLeftErr, retOldGone))
+	v.check("BR-7", "probe_record 保留期清理保留期内新记录",
+		retInsOld == nil && retInsNew == nil && retLeftErr == nil && retNewKept,
+		fmt.Sprintf("kept=%v left_err=%v", retNewKept, retLeftErr))
 }
 
 func lenRounds(ctx context.Context, st *store.Store) int {

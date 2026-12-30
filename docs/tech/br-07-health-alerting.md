@@ -119,7 +119,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 
 - **巡检器**：`internal/health/probe_loop.go` 的 `ProbeLoop`（独立于 `Manager`；构造时把 `ProbeSpec` 注册进共享 `health.Manager`，告警复用 `srv.Alerts()`）。每轮只跑到期项，失败按 kind 单独计算指数退避（`backoff_base_sec`=30 起 ×2，封顶 `backoff_max_sec`=600）；`no_signal` 不告警、也不清零退避计数。启动在 `cmd/pandanexus/serve.go`（`cfg.Health.Enabled` 时起 `srv.HealthLoop().Loop(ctx)`）。
 - **探测项（14 个，`internal/server/health_units.go` + `internal/server/health_cross.go`）**：alive — `central`（DB ping）、`emby`（TCP）、`proxy`（`cfg.Proxy.URL` host:port TCP）、`mihomo`（`cfg.Proxy.Controller` TCP）；function — `tmdb`（经 `httpclient.Routing` 出网，支持 env `TMDB_API_KEY`）、`p115`（Cookie + `p115.CheckCookie`）、`quark`（凭据存在才探测）、`emby_api`（有 API Key 走 `/System/Info` + `X-Emby-Token`，否则 `/System/Info/Public`）；deep — `invalid_ratio`（`SummarizeStrmLinkHealth` vs `invalid_ratio_threshold`）、`transfer_failed`（失败任务数 vs `failed_task_threshold`）、`organize_backlog`（待整理滞留 vs `organize_stuck_minutes`）、`cross_validate_tmdb`（TMDB 最新探测快照 vs `metadata.Suspended()`，用 `health.CrossValidate` 判矛盾）、`cross_validate_netdisk_115`（`p115` 探测快照 vs 115 内部权威口径）、`cross_validate_quark`（`quark` 探测快照 vs 夸克内部权威口径）。
-- **周期与阈值全部可配**：`health.enabled` / `alive_interval_sec` / `function_interval_sec` / `deep_interval_sec` / `backoff_base_sec` / `backoff_max_sec` / `probe_timeout_sec` / `invalid_ratio_threshold` / `failed_task_threshold` / `organize_stuck_minutes`（默认 60 / 300 / 600 / 30 / 600 / 8 / 0.01 / 5 / 60）；另 `organize.stuck_threshold_sec`（默认 3600）与 `transfer.crosspan_fail_threshold`（默认 3）供 BR-7.5 静默故障用。示例见 `deploy/config.example.yaml:165-175`。
+- **周期与阈值全部可配**：`health.enabled` / `alive_interval_sec` / `function_interval_sec` / `deep_interval_sec` / `backoff_base_sec` / `backoff_max_sec` / `probe_timeout_sec` / `record_retention_days` / `invalid_ratio_threshold` / `failed_task_threshold` / `organize_stuck_minutes`（默认 60 / 300 / 600 / 30 / 600 / 3 / 30 / 0.01 / 5 / 60；`record_retention_days <= 0` 表示不清理 `probe_record`）；另 `organize.stuck_threshold_sec`（默认 3600）与 `transfer.crosspan_fail_threshold`（默认 3）供 BR-7.5 静默故障用。示例见 `deploy/config.example.yaml:165-176`。
 - **告警去重键**：默认 `probe:<target>`，交叉验证固定 `cross_validate:tmdb_metadata` / `cross_validate:netdisk_115` / `cross_validate:quark`，静默故障固定 `netdisk:115_rate_limited` / `transfer:crosspan_failed` / `organize:inbox_stuck`。
 - **应用单元视图（BR-7.1/7.2）**：`/health` 页「应用单元」卡片 + `GET /api/v1/health/units`，每单元给名称、存活、功能、深探测、端口、最近探测时间、最近异常原因、`first_failure_at`/`failure_duration`、无信号标记。
 - **BR-7.5 静默故障状态持久化（2026-12-31）**：`internal/store/ext_br7_state.go` 新增 SQLite 表 `br7_state(kind, key, value, updated_at)`（惰性幂等建表，旧库免迁移），落两类状态：① 跨盘复制连续失败计数（`kind=crosspan_fails`，`transfer.NewService` 启动时 `LoadCrossPanFailures` 读回延续，每次失败 `SaveCrossPanFailures`，成功一次 `ResetCrossPanFailures` 清零）；② 待整理条目首次被扫描看到的时间（`kind=inbox_first_seen`，`organize.NewService` 启动时 `ListInboxFirstSeen` 读回延续，新条目 `SetInboxFirstSeen`，条目消失或整理完成 `DeleteInboxFirstSeen` 清理）。重启后计数与首见时间延续不重计；告警语义不变（`health.Alerter` Raise/Resolve、去重键 `transfer:crosspan_failed` / `organize:inbox_stuck`、通道未启用仍落 `alert_state`、`no_signal` 不动）。
@@ -146,7 +146,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - **已部署并真机验收（commit `ef5e64a`，2026-12-30，xibei16g）**：重启后日志出现「健康周期巡检已启用（alive=60s function=300s deep=600s backoff=30s..600s）」；`probe_record` 12 个目标全部落库且均 ok——`central`/`proxy`(127.0.0.1:7890)/`emby`(8096)/`mihomo`(9090) 每 60s 一条、`tmdb`(669ms)/`p115`/`quark`/`emby_api` 走 function 周期、`invalid_ratio`（失效 0.00%，已检测 182 条）/`transfer_failed`（0 条）/`organize_backlog`（无滞留）/`cross_validate_tmdb` 走 deep 周期；`alert_state` 仍只有三条已 resolved 的 INV-1/2/3，**无新增误报**；`/healthz`=ok、`/api/v1/health` db=ok、`/api/v1/health/units` 匿名 401、`/health` 匿名 303→`/login`，公网入口同路径均正常。
 
 - **代理可达性判定不读 Clash API**：直接用 TMDB 实际请求是否成功判断（更贴近业务真实，也不耦合代理面板 API）。
-- 失败指数退避：**已落默认值（2026-12-31）**——`backoff_base_sec`=30 起 ×2、`backoff_max_sec`=600、`probe_timeout_sec`=8；仍待线上实测微调（待办 I-3 / V-5，遵守 BR-R1 与宿主限流约束）。
+- 失败指数退避：**已落默认值（2026-12-31）**——`backoff_base_sec`=30 起 ×2、`backoff_max_sec`=600、`probe_timeout_sec`=3（V-5c 由 8→3）；仍待线上实测微调（待办 I-3 / V-5，遵守 BR-R1 与宿主限流约束）。
 - 覆盖静默故障（BR-7.5）：
   - 刮削出口不可达 → 接 BR-4 的 `suspended_network` 事件
   - 115 限流信号 → 接 BR-2 的 `rate_limited` 状态
@@ -203,7 +203,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 ## 未决问题
 
 - [ ] 短期先接飞书还是微信服务号（实现时按配置选）→ **已定：先用同服务器的 AstrBot 通道**（见 §1「已落地」）；飞书/服务号作为后续并列通道。**2026-12-30 用户决定：先搁置、回头再说**——`notifier.astrbot.enabled` 保持 false、通道不发消息，代码与配置原样保留待续
-- [ ] 巡检周期与请求预算数值（实测后定，T-5.2）→ **已落默认值（2026-12-31）**：60s / 5min / 10min，退避 30s 起、封顶 600s，单次探测超时 8s；仍待线上实测微调（对应待办 I-3 / V-5）
+- [ ] 巡检周期与请求预算数值（实测后定，T-5.2）→ **已落默认值（2026-12-31）**：60s / 5min / 10min，退避 30s 起、封顶 600s，单次探测超时 3s（V-5c）；仍待线上实测微调（对应待办 I-3 / V-5）
 - [ ] agent 转发的具体形态（远期，仅接口留位）→ **已出接口留位设计（2026-12-30）：[br-07-agent-relay.md](br-07-agent-relay.md)**——复用现有 `Notifier` 接口（`Name()` / `Send(ctx, Message)`），预留 `Message.Event/FirstSeenAt/OccurredAt/Retryable` 与 `notifier.agent.*`（`enabled`/`endpoint`/`api_key`/`timeout_sec`/`min_level`/`route_hint`，默认关闭 + 缺配置跳过不报错），投递契约 `POST {endpoint}` + `Idempotency-Key: <dedupe_key>:<event>:<first_seen_at|resolved_at>` + `version:1` JSON，重试剖 3 次、失败落 `notify_log`。**未判的 10 条（选哪家 agent / 授权与凭据 / 多通道扇出与主兜底 / `min_level` 默认 / 回写与值班升级 / 携带上下文与模板 / 是否用 `notifier` 表 / agent 自身故障暴露 / 协议演进与 4xx 策略 / 双向能力）已列在该文档「未决问题」，待用户拍板；本期不做实现**
 
 ## 风险
@@ -231,8 +231,8 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 **实测挖出的新问题（4 条，均为既有问题、非巡检周期造成）**：
 
 1. **V-5a tmdb 功能探测走直连 → 10% 超时**。服务器 `config.yaml` 把 `tmdb.base_url` 覆盖为 `https://api.tmdb.org/3`（大陆直连不通原域名），但 `proxy.routes` 只含 `themoviedb.org`，`httpclient.MatchHost` 不匹配 → 探测不走代理；`alert_state` 的 `probe:tmdb` 曾 11:09:19Z 开、13:36:10Z 才关（2.5h）。修法：`proxy.routes` 加 `tmdb.org`（代码默认 + example + 服务器 config）。
-2. **V-5b `probe_record` 无保留期**：全仓无 prune/retention SQL，~7.5k 行/天 → 约 2.7M 行/年。建议加 30 天清理（参照 `search_history` Cleanup）。
-3. **V-5c 单次探测超时 8s 偏长**：探测本身只需 1–2s，建议 `health.probe_timeout_sec` 8→3（也可不调，靠退避兼容）。
+2. **V-5b `probe_record` 无保留期 ✅ 已落地**：全仓此前无 prune/retention SQL，~7.5k 行/天 → 约 2.7M 行/年。现已按 30 天清理：新增 `health.record_retention_days`（默认 30，`<= 0` 不清理），`store.DeleteProbeRecordsBefore(ctx, cutoff)`（`internal/store/ext_br7_probe_retention.go`），`serve` 启动清一次 + 每 24h 定时清理，失败只记日志不影响主流程。
+3. **V-5c 单次探测超时 8s 偏长 ✅ 已落地**：`health.probe_timeout_sec` 默认 8→3（`proxy.probe_timeout_sec` 仍为 8，不混淆）。
 4. **V-5d 快速连续重启的启动瞬间**：`PRAGMA journal_mode=WAL` 报 `database is locked (5)`（16:34、18:05 各 1 次），属重启节奏问题，建议部署脚本 restart 后短 sleep 或加重试。
 
 **待补 24h 观察**（现有数据仅覆盖 12-30 10:24Z 起 ~3.3h；服务当日重启 12 次、journal 仅保留 56M）：跨夜间窗口（02:00–08:00 转存+刮削全速）宿主负载与巡检耗时、周期漂移/漏轮、DB/WAL 增长曲线、告警抖动频率。

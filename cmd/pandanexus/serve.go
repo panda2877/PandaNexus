@@ -80,6 +80,32 @@ func runServe(args []string) error {
 		}()
 		log.Printf("serve: 检索历史保留期 %d 天（启动与每日各清理一次，search.history_days）", days)
 	}
+	// BR-7 V-5b probe_record 保留期：默认 30 天（health.record_retention_days，<=0 不清理），启动清一次 + 每日定时。
+	if days := cfg.Health.RecordRetentionDays; days > 0 {
+		cleanup := func() {
+			cutoff := time.Now().UTC().AddDate(0, 0, -days)
+			n, err := st.DeleteProbeRecordsBefore(ctx, cutoff)
+			if err != nil {
+				log.Printf("serve: 清理 probe_record 失败: %v", err)
+			} else if n > 0 {
+				log.Printf("serve: 已清理 %d 条超过保留期（%d 天）的 probe_record", n, days)
+			}
+		}
+		cleanup()
+		go func() {
+			ticker := time.NewTicker(24 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					cleanup()
+				}
+			}
+		}()
+		log.Printf("serve: probe_record 保留期 %d 天（启动与每日各清理一次，health.record_retention_days）", days)
+	}
 	// BR-5 步骤 5（B-5.1）：低频巡检（到期续期 + 样本抽检 + 探针落库/报告页），BR-R1 节流。
 	if cfg.Patrol.Enabled {
 		if lib := srv.Library(); lib != nil {

@@ -44,7 +44,8 @@ type Health struct {
 	DeepIntervalSec       int     `yaml:"deep_interval_sec" json:"deep_interval_sec"`             // 深探测周期（秒），默认 600
 	BackoffBaseSec        int     `yaml:"backoff_base_sec" json:"backoff_base_sec"`               // 失败指数退避起始（秒），默认 30
 	BackoffMaxSec         int     `yaml:"backoff_max_sec" json:"backoff_max_sec"`                 // 失败指数退避封顶（秒），默认 600
-	ProbeTimeoutSec       int     `yaml:"probe_timeout_sec" json:"probe_timeout_sec"`             // 单次探测超时（秒），默认 8
+	ProbeTimeoutSec       int     `yaml:"probe_timeout_sec" json:"probe_timeout_sec"`             // 单次探测超时（秒），默认 3
+	RecordRetentionDays   int     `yaml:"record_retention_days" json:"record_retention_days"`     // probe_record 保留天数，默认 30；<= 0 表示不清理
 	InvalidRatioThreshold float64 `yaml:"invalid_ratio_threshold" json:"invalid_ratio_threshold"` // 直链失效比例告警阈值，默认 0.01
 	FailedTaskThreshold   int     `yaml:"failed_task_threshold" json:"failed_task_threshold"`     // 失败转存任务数告警阈值，默认 5
 	OrganizeStuckMinutes  int     `yaml:"organize_stuck_minutes" json:"organize_stuck_minutes"`   // 待整理滞留时长阈值（分钟），默认 60
@@ -431,7 +432,8 @@ func Default() Config {
 			DeepIntervalSec:       600,
 			BackoffBaseSec:        30,
 			BackoffMaxSec:         600,
-			ProbeTimeoutSec:       8,
+			ProbeTimeoutSec:       3,
+			RecordRetentionDays:   30,
 			InvalidRatioThreshold: 0.01,
 			FailedTaskThreshold:   5,
 			OrganizeStuckMinutes:  60,
@@ -611,6 +613,8 @@ func (c *Config) ApplyDefaults() {
 	if c.Health.ProbeTimeoutSec <= 0 {
 		c.Health.ProbeTimeoutSec = d.Health.ProbeTimeoutSec
 	}
+	// health.record_retention_days 不在这里回填：Default() 已给 30，Load 未配置时自然保持 30；
+	// 显式配 0/负数表示「不清理」，回填会破坏该语义（与 search.history_days 同口径）。
 	if c.Health.InvalidRatioThreshold <= 0 {
 		c.Health.InvalidRatioThreshold = d.Health.InvalidRatioThreshold
 	}
