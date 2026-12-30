@@ -59,6 +59,10 @@ func (s *Server) prepareMetadata() {
 	})
 	svc := metadata.NewService(s.st, scraper, metadata.Config{Root: s.cfg.Media.Root})
 	svc.SetProber(scraper)
+	// 刮削落盘后触发 Emby 库刷新（BR-4.2；INV-1 已关实时监视器，Emby 不会自己发现新 nfo/图片）。
+	if s.cfg.Emby.LibraryRefresh {
+		svc.SetRefreshEmby(s.embyRefreshHook())
+	}
 	// 出网不可达时先自愈（换代理节点）再重试，而不是直接挂起队列（BR-4 §5）。
 	if s.proxyMgr != nil {
 		svc.SetRecover(s.proxyRecoverHook)

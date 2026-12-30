@@ -211,6 +211,9 @@ type Metadata struct {
 	MaxImageMB        int     `yaml:"max_image_mb" json:"max_image_mb"`               // 单张图片下载上限（MB），默认 10
 	ResumeIntervalSec int     `yaml:"resume_interval_sec" json:"resume_interval_sec"` // 挂起后的恢复探测间隔（秒），默认 300
 	BatchLimit        int     `yaml:"batch_limit" json:"batch_limit"`                 // 「全部重刮」单批条目上限，默认 200
+	// EmbyRefreshMinGapSec 是刮削落盘后触发 Emby 库刷新的最小间隔（秒），默认 300。
+	// INV-1 已关闭 Emby 实时监视器，新写的 nfo/图片需显式刷新才被 Emby 读到（BR-4.2）。
+	EmbyRefreshMinGapSec int `yaml:"emby_refresh_min_gap_sec" json:"emby_refresh_min_gap_sec"`
 }
 
 type Netdisk struct {
@@ -324,6 +327,7 @@ func Default() Config {
 			Enabled: true, ScrapeOnOrganize: true,
 			MinGapMS: 800, Jitter: 0.5, BackoffBaseMS: 20000, BackoffMaxMS: 600000,
 			FailThreshold: 3, MaxImageMB: 10, ResumeIntervalSec: 300, BatchLimit: 200,
+			EmbyRefreshMinGapSec: 300,
 		},
 		Guard: Guard{Enabled: true, IntervalSec: 300},
 		Notifier: Notifier{AstrBot: AstrBot{
@@ -464,6 +468,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Metadata.BatchLimit <= 0 {
 		c.Metadata.BatchLimit = d.Metadata.BatchLimit
+	}
+	if c.Metadata.EmbyRefreshMinGapSec <= 0 {
+		c.Metadata.EmbyRefreshMinGapSec = d.Metadata.EmbyRefreshMinGapSec
 	}
 	if c.Guard.IntervalSec <= 0 {
 		c.Guard.IntervalSec = d.Guard.IntervalSec

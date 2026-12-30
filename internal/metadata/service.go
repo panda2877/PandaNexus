@@ -23,6 +23,10 @@ const (
 type Config struct {
 	Root string
 	Now  func() time.Time
+	// RefreshEmby 在成功落盘后触发 Emby 库刷新（BR-4.2：元数据要能被 Emby 读到）。
+	// INV-1 已关闭 Emby 实时监视器，Emby 不会自己发现新写的 nfo/图片，故需显式触发。
+	// 为 nil 时不触发。
+	RefreshEmby func(ctx context.Context) error
 }
 
 // Request 是一次刮削请求。
@@ -107,6 +111,13 @@ func (s *Service) SetProber(p Prober) {
 func (s *Service) SetRecover(fn func(ctx context.Context) bool) {
 	s.mu.Lock()
 	s.recover = fn
+	s.mu.Unlock()
+}
+
+// SetRefreshEmby 设置「落盘后通知 Emby 刷新库」的钩子（BR-4.2）。
+func (s *Service) SetRefreshEmby(fn func(ctx context.Context) error) {
+	s.mu.Lock()
+	s.cfg.RefreshEmby = fn
 	s.mu.Unlock()
 }
 
@@ -358,6 +369,12 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 	res.Written = wres.Written
 	res.Skipped = wres.Skipped
 	_ = s.st.InsertScrapeStat(ctx, req.MediaItemID, endpoint, lang, true, s.cfg.Now().Sub(start).Milliseconds())
+	// 落盘成功 → 通知 Emby 刷新库（否则新 nfo/图片要等手动扫描才可见）。
+	if s.cfg.RefreshEmby != nil {
+		if rerr := s.cfg.RefreshEmby(ctx); rerr != nil {
+			log.Printf("metadata: 刮削成功但触发 Emby 库刷新失败（不影响已落盘的文件）: %v", rerr)
+		}
+	}
 	// 刮削成功 → 该条目的「缺失元数据」记录作废（BR-4.4：缺失标记只反映当前事实）。
 	_ = s.st.ClearMetadataMissing(ctx, req.MediaItemID)
 	s.advanceScraped(ctx, req.MediaItemID)
