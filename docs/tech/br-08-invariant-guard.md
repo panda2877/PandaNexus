@@ -150,6 +150,28 @@
 - 期间修掉两个真缺陷：① 告警恢复条件过严（要求上一轮恰好是 violated）导致状态被别处改写后告警永久挂着；
   ② INV-3 单次探测抖动就开 critical 告警（改为连续 2 次失败才判破坏）。
 
+### 验收演练（xibei16g，2026-12-30）
+
+- **目标**：验证「单开关翻转 → 60s 内发现并落 critical 告警 → 原样恢复后自动 resolved」的全链路，且不破坏线上策略。
+- **环境**：部署 commit `4c340b4`（`git archive HEAD` 干净树交叉编译，`systemctl restart pandanexus-gateway pandanexus`），服务器 `config.yaml` 无 `guard:` 段（走默认 `guard.interval_sec: 60`，启动日志「不变量守护已启动（间隔 60s）」）。
+- **演练开关**：仅把 Emby 用户 `panda` 的 `EnableVideoPlaybackTranscoding` 置 `true`（其余 5 个转码开关保持 `false`），演练后原样回写。
+- **端点与写法**（服务器本机直连 `127.0.0.1:8096`，不走公网/代理）：
+  1. `GET /Users` 取 `panda` 的 Id 与完整 `Policy`，备份到服务器 `/tmp/pn_br8_drill_policy_orig.json`（600）；构造平铺 Policy JSON 时**剔除 `AuthenticationProviderId`**（保留会 500），仅置 `EnableVideoPlaybackTranscoding=true`。
+  2. `POST /Users/<id>/Policy`（头 `X-Emby-Token: <emby.api_key>`，取自服务器 `config.yaml`，不落盘不进仓库）→ `GET /Users` 回读确认为 `true`，记 T0。
+  3. 只读轮询 DB（`python3` sqlite3 `mode=ro`，不用 `/api/v1/invariants`，不手工跑 `guard check` 以免干扰时延测量）。
+  4. 恢复：把原 Policy 原样 `POST /Users/<id>/Policy` 回写，`GET /Users` 回读确认 6 个转码开关全 `false`，记 T1。
+- **实测时延**：
+  - T0 = `2026-12-30T13:58:47.575Z`（21:58:47 CST）；检测轮 `read_at=2026-12-30T13:59:00Z` → **检测时延 12.4s**（≤60s 达标）。
+  - T1 = `2026-12-30T13:59:02.643Z`（21:59:02 CST）；恢复轮 `read_at=2026-12-30T14:00:00Z`、`resolved_at=2026-12-30T14:00:00Z` → **恢复时延 57.4s**。
+- **观测证据（通知通道关闭，只能从 DB/日志看）**：
+  - `invariant_check`：`id=4597`，`invariant=INV-2`，`api=http://127.0.0.1:8096/Users`，`field_path=Policy[panda].EnableVideoPlaybackTranscoding`，`value=true`，`verdict=violated`，`read_at=2026-12-30T13:59:00Z`（含当前取值 + 读取时间）；检测轮同轮另有 `Sessions=none` 的运行期证据行。
+  - `alert_state`：`dedupe_key=invariant:INV-2`、`level=critical`、`state` 由 `open` → `resolved`，`resolved_at=2026-12-30T14:00:00Z`（`first_seen_at` 保持首次 `2026-12-30T02:31:37Z`，upsert 不重写首次时间）。
+  - `invariant_state`：`INV-2` 观测到 `violated` 后回到 `ok`，`first_seen_at=2026-12-30T13:59:00Z`。
+  - 60s 周期：轮次 `13:56:00Z / 13:57:00Z / 13:58:00Z / 13:59:00Z / 14:00:00Z` 相邻间隔 60s（旧 300s）。
+  - 演练后：最新轮次 33 行全 `ok`，`alert_state` 无残留 `open` 的不变量告警，`panda` 6 个转码开关全 `false`。
+- **通知通道口径**：`notifier.astrbot.enabled=false`（用户 2026-12-30 决定告警通道先搁置），告警**不外发**，只落 `alert_state` / `invariant_check` / 日志并由健康页可见；因此本演练的告警证据取自数据库，`notify_log` 无外发记录属预期。
+- **演练期观察**：部署重启瞬间（`13:56:00Z`）gateway 启动报 `database is locked (5)`（SQLITE_BUSY），systemd 于 `13:56:02Z` 自动拉起，该轮 INV-4 记 `no_signal`（不判破坏），下一轮 `13:57:00Z` 恢复 `ok`；与部署记录提到的 V-5d 属同一类竞态，后续可考虑 restart 后短 sleep 或 DB 打开重试。
+
 ### 接口
 
 | 方法 | 路径 | 说明 |
