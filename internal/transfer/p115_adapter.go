@@ -299,6 +299,18 @@ func (a *P115Adapter) VerifyUpload(ctx context.Context, targetPath string, size 
 	return false, nil
 }
 
+// Mkdir 建 115 目录（含父目录，幂等）；目录型跨盘的空目录用（BR-2 §4，写在 doWrite 限速内）。
+func (a *P115Adapter) Mkdir(ctx context.Context, dir string) error {
+	cookie, err := a.cookie(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := a.cli.EnsureDir(ctx, cookie, dir); err != nil {
+		return p115Err(err)
+	}
+	return nil
+}
+
 // Delete 把 115 里的路径（文件或目录）移入回收站（M-2 写操作）；不存在视为成功（幂等）。
 func (a *P115Adapter) Delete(ctx context.Context, p string) error {
 	cookie, err := a.cookie(ctx)

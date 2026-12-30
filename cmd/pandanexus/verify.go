@@ -2,17 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
-	"encoding/json"
 	"fmt"
-	"strconv"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -89,6 +89,7 @@ type vP115 struct {
 	quotaUsed  int64
 	listFiles  []transfer.ShareFile
 	shareFiles []transfer.ShareFile
+	dirs       map[string]bool
 }
 
 func (p *vP115) List(_ context.Context, _ string) ([]transfer.ShareFile, error) {
@@ -149,6 +150,15 @@ func (p *vP115) VerifyUpload(_ context.Context, targetPath string, size int64) (
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return int64(len(p.files[targetPath])) == size, nil
+}
+func (p *vP115) Mkdir(_ context.Context, dir string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.dirs == nil {
+		p.dirs = map[string]bool{}
+	}
+	p.dirs[dir] = true
+	return nil
 }
 func (p *vP115) Delete(_ context.Context, _ string) error { return nil }
 func (p *vP115) PlayURL(_ context.Context, _ string) (string, time.Time, error) {
@@ -777,7 +787,7 @@ func verifyBR4(ctx context.Context, st *store.Store, v *verifier, root string) {
 	r6, r6err := deadSvc.Scrape(ctx, metadata.Request{MediaItemID: item6, TMDBID: 157336, Kind: "movie", DirRel: "电影/断网真实"})
 	v.check("BR-4", "真实客户端出网不可达判为 ErrNetwork 并挂起",
 		r6err == nil && r6.State == metadata.StateSuspendedNetwork && deadSvc.Suspended() &&
-		!fileExists(filepath.Join(root, "电影", "断网真实", "movie.nfo")),
+			!fileExists(filepath.Join(root, "电影", "断网真实", "movie.nfo")),
 		fmt.Sprintf("state=%s err=%v", r6.State, r6err))
 }
 

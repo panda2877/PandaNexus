@@ -25,6 +25,7 @@ type fakeP115 struct {
 	uploads   int
 	files     map[string][]byte
 	del       []string
+	dirs      []string
 }
 
 func (p *fakeP115) List(_ context.Context, dir string) ([]ShareFile, error) {
@@ -85,6 +86,11 @@ func (p *fakeP115) VerifyUpload(_ context.Context, targetPath string, size int64
 }
 func (p *fakeP115) Delete(_ context.Context, path string) error {
 	p.del = append(p.del, path)
+	return nil
+}
+
+func (p *fakeP115) Mkdir(_ context.Context, dir string) error {
+	p.dirs = append(p.dirs, dir)
 	return nil
 }
 
@@ -487,6 +493,46 @@ func TestCrossPanUsesPerTaskTempSubdir(t *testing.T) {
 		if d == "/pandanexus-transfer" {
 			t.Fatalf("不应删中转根目录: %v", q.deleted)
 		}
+	}
+}
+
+// TestCrossPanEmptyDirSubtask 确认空目录走独立目录子任务：建目录后 done，
+// 不走下载/上传（BR-2 §4 目录型跨盘，否则转存后空目录会丢）。
+func TestCrossPanEmptyDirSubtask(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	cred := newTestCred(t, st)
+	p := &fakeP115{}
+	q := &fakeQuark{files: []ShareFile{
+		{Path: "特典/花絮", IsDir: true}, // 空目录
+		{Path: "电影/片.mkv", Size: 10},
+	}}
+	svc := newTestService(st, cred, p, q, sliceDownloader([]byte("0123456789")), nil)
+	if _, _, err := svc.Submit(ctx, "https://pan.quark.cn/s/q2", "/待整理", "crosspan"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.dirs) != 1 || p.dirs[0] != "/待整理/特典/花絮" {
+		t.Fatalf("应给空目录建目录: %v", p.dirs)
+	}
+	subs, err := st.ListTransferSubtasks(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirSub *store.TransferSubtask
+	for i := range subs {
+		if strings.HasSuffix(subs[i].FilePath, "/") {
+			dirSub = &subs[i]
+		}
+	}
+	if dirSub == nil || dirSub.State != "done" || dirSub.Reason != "空目录" {
+		t.Fatalf("空目录子任务应为 done/空目录: %+v", dirSub)
+	}
+	// 目录不参与下载取链与查重。
+	if len(q.dlPaths) != 1 || strings.Contains(q.dlPaths[0], "花絮") {
+		t.Fatalf("目录不应取链: %v", q.dlPaths)
 	}
 }
 

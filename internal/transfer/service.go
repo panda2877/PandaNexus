@@ -607,7 +607,8 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 	var files []ShareFile
 	if len(prev) > 0 {
 		for _, sub := range prev {
-			files = append(files, ShareFile{Path: sub.FilePath, Size: sub.Size})
+			// 目录子任务的 FilePath 带尾斜杠（无独立字段，恢复 IsDir 用）。
+			files = append(files, ShareFile{Path: sub.FilePath, Size: sub.Size, IsDir: strings.HasSuffix(sub.FilePath, "/")})
 		}
 	} else if err := s.doWrite(ctx, func() error {
 		var e error
@@ -635,7 +636,11 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 	}
 	var subs []store.TransferSubtask
 	for _, f := range files {
-		if sub, ok := byPath[f.Path]; ok {
+		p := f.Path
+		if f.IsDir {
+			p = strings.TrimLeft(p, "/") + "/"
+		}
+		if sub, ok := byPath[p]; ok {
 			sub.Size = f.Size
 			subs = append(subs, sub)
 			continue
@@ -644,7 +649,7 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 		if f.Size > 0 {
 			totalParts = int((f.Size + int64(s.cfg.PartSize) - 1) / int64(s.cfg.PartSize))
 		}
-		sub := store.TransferSubtask{TaskID: t.ID, FilePath: f.Path, Size: f.Size, TotalParts: totalParts, State: "pending"}
+		sub := store.TransferSubtask{TaskID: t.ID, FilePath: p, Size: f.Size, TotalParts: totalParts, State: "pending"}
 		id, err := s.st.UpsertTransferSubtask(ctx, sub)
 		if err != nil {
 			return err
@@ -653,12 +658,33 @@ func (s *Service) runCrossPan(ctx context.Context, t *store.TransferTask) error 
 		subs = append(subs, sub)
 	}
 
-	// 每个文件独立处理：失败只标该文件，不影响其余文件（BR-2.8）。
+	// 每个文件独立处理：失败只标该文件，不影响其余文件（BR-2.8）；
+	// 目录子任务（空目录）单独建目录（BR-2 §4 目录型跨盘）。
 	var firstErr error
 	failed := 0
 	for i := range subs {
 		sub := &subs[i]
 		if sub.State == "done" || sub.State == "skipped" {
+			continue
+		}
+		// 目录子任务：EnsureDir（幂等）即完成；空目录无内容可查重。
+		if strings.HasSuffix(sub.FilePath, "/") {
+			dir := strings.TrimSuffix(sub.FilePath, "/")
+			if err := s.doWrite(ctx, func() error { return s.p115.Mkdir(ctx, joinTarget(t.TargetDir, dir)) }); err != nil {
+				sub.State = "failed"
+				sub.Reason = err.Error()
+				failed++
+				log.Printf("transfer: 任务 %d 目录失败 %s: %v", t.ID, dir, err)
+				if firstErr == nil {
+					firstErr = err
+				}
+			} else {
+				sub.State = "done"
+				sub.Reason = "空目录"
+			}
+			if _, err := s.st.UpsertTransferSubtask(ctx, *sub); err != nil {
+				return err
+			}
 			continue
 		}
 		// 跨盘查重：115 目标路径 + 大小已存在则跳过（BR-2 §5）。

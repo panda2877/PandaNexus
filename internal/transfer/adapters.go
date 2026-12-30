@@ -208,6 +208,8 @@ type P115 interface {
 	// UploadFileMultipart 用 115 正式上传协议（4.0 秒传预检 + OSS 分片）上传本地暂存文件（>5GiB 大文件用）。
 	UploadFileMultipart(ctx context.Context, targetPath, localPath string, size int64) error
 	VerifyUpload(ctx context.Context, targetPath string, size int64) (bool, error)
+	// Mkdir 建目录（含父目录，幂等）；目录型跨盘的空目录用（BR-2 §4）。
+	Mkdir(ctx context.Context, dir string) error
 	Delete(ctx context.Context, path string) error
 }
 
