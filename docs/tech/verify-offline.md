@@ -6,7 +6,7 @@
 | 命令 | `pandanexus verify [--db FILE] [--root DIR] [--force]` |
 | 代码 | `cmd/pandanexus/verify.go` |
 | 运行环境 | xibei16g（Debian 13，`/opt/pandanexus/bin/pandanexus`，`0.0.1-dev`） |
-| 结果 | **182 项断言全部通过（PASS=182 FAIL=0，2026-12-31：BR-9 采集接线 + 展示层/API 合并后共 12 条断言（全部跑在独立临时库/临时媒体根，不向生产库写假快照；补齐 TTL 缓存、宿主盘 warning/resolve/critical 三分支、no_signal 不显示 0、未新增生产库快照兜底），并修正 1 条断言口径——`/api/v1/capacity` 匿名 401 + 登录后四目标与人类可读字段、`/capacity` 匿名 303 → `/login` + 登录后四目标与「无信号源」、`配额超阈值触发告警` 正名为「宿主磁盘超阈值触发告警」；此前 174 项含 BR-7 V-5b 2 条、172 项含 BR-8 3 条、169 项含 BR-7 增补 11 条、158 项含 BR-4 语言回退附加图片、157 项含 BR-07 巡检器/退避/no_signal/应用单元 API 与 /health 页面、146 项含 BR-6 与 BR-5 W-13）**，本地执行通过 |
+| 结果 | **191 项断言全部通过（PASS=191 FAIL=0，2026-12-31：BR-10 代码收尾新增 9 条断言 → BR-10 共 19 条（gateway 入口地址取 `gateway.addr`、Emby/SSH 可见性、gateway 为空回退、指数退避锁定与到期放行、不可信/可信 XFF、暴露面自动探活成功/失败/无信号、暴露面 GET 与人工 POST）；此前 182 项含 BR-9 采集接线 + 展示层/API 合并（12 条断言）与 BR-9 配额适配器/quota_probe 门控；174 项含 BR-7 V-5b 2 条、172 项含 BR-8 3 条、169 项含 BR-7 增补 11 条、158 项含 BR-4 语言回退附加图片、157 项含 BR-07 巡检器/退避/no_signal/应用单元 API 与 /health 页面、146 项含 BR-6 与 BR-5 W-13）**，本地执行通过 |
 
 ## 1. 这个命令做什么
 
@@ -39,7 +39,7 @@ pandanexus verify --db /tmp/v.db --root /tmp/v-media
 | BR-7 健康巡检 | 探测执行并落 probe_record；同故障 open 期间去重不重复推；告警推送通知通道；恢复推送恢复通知；通知首次失败重试成功；内外网探测结果冲突可识别；巡检器 `ProbeLoop` 按 kind 调度并执行全部探测项；探测失败落告警且 `no_signal` 不告警；`FirstFailureSince` 跳过 `no_signal` 记录；`GET /api/v1/health/units` 返回存活/功能/深探测三类应用单元；`/health` 页展示应用单元（端口/最近探测/异常原因/无信号标记）；BR-7.5 跨盘失败计数与待整理首见时间 SQLite 持久化（重开库读回、清零/清理）；115 探测异常分支离线断言（缺凭据标 `no_signal` 且不告警；凭据失效标 `failed` 并落 warning 告警；恢复有效标 `ok` 并解除告警）；115 / 夸克链路内外矛盾交叉验证（内部凭据/冷却/限流告警 × 外部探测快照判定，矛盾告警、一致解除、无信号不告警）；probe_record 保留期清理（`health.record_retention_days` 默认 30 天 cutoff 下超期旧记录删除、保留期内新记录保留） |
 | BR-8 不变量守护 | 四项不变量执行、正常配置全 ok、取值来源留证写入 invariant_check；真实 Inspector 读取 Emby 字段并判破坏、入口一致性 ok、留证带接口与字段路径；运行期会话 `TranscodingInfo` 判 INV-2 violated 并留证字段取值（IP 不落库）；静态开关关闭但运行期转码仍判 violated；会话空闲判 ok 且 `Sessions` 读数留证 `none`；刮削开关被打开判 violated 并触发 critical 告警；读不到取值判 no_signal 不判 ok；一次性初始化写入留审计 |
 | BR-9 容量 | 全部断言跑在独立临时库/临时媒体根（不写生产库）；快照采集成功；覆盖 115 / 夸克 / 宿主盘 / 索引体积四目标；配额查询按 TTL 缓存不重复调用（first=1 afterSecond=1）；宿主盘超阈值触发 warning / 恢复 resolve / 超 critical 阈值触发 critical 告警（阈值可配，80/90 默认由 `internal/capacity` 单测覆盖）；`/api/v1/capacity` 匿名 401；`/capacity` 匿名 303 → `/login`；`/api/v1/capacity` 登录后返回四目标与人类可读字段（`used_percent`/`*_human`/`source`/`captured_at`）；`/capacity` 登录后 200 且渲染四目标与「无信号源」（no_signal 不显示 0） |
-| BR-10 统一入口与认证 | 创建单账号并检出；正确口令登录签发会话、会话校验通过；错误口令拒绝；连续失败触发临时锁定；登出后会话失效；暴露面清单落库且含入口与 Emby 协议路径；登录成败均留日志（以 `verify` 输出为准） |
+| BR-10 统一入口与认证 | 创建单账号并检出；正确口令登录签发会话、会话校验通过；错误口令拒绝；连续失败触发临时锁定并指数退避（锁定档位随失败数升级、到期放行）；登出后会话失效；暴露面清单落库且含入口与 Emby 协议路径；入口地址优先取 `gateway.addr` 且为空时回退 `server.addr`；Emby 原生不可见、SSH 固定不公网可见；不可信直连伪造 XFF 被忽略、可信代理 XFF 被采信；暴露面自动探活（成功/失败/无信号）入 BR-7 探针；`/api/v1/exposures` GET（清单+最近探活）与 POST（按 service 幂等 upsert，需登录）；登录成败均留日志；共 19 条断言 |
 | BR-11 报告留存 | raw gzip 按日分档写盘 + derived 摘要；按日回看原始记录含原始值；按服务过滤回看；导出 json 与 markdown 健康摘要；报告主记录落库；配置快照脱敏凭据；快照 SHA 落库；快照差异可对比 |
 | BR-12 迁移与回滚 | 迁移前配置快照可保存并回档读取（SHA 一致）；同快照自比无差异（回滚校验）；迁移快照不含凭据明文 |
 

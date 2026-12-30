@@ -28,7 +28,8 @@ ssh xibei16g 'mkdir -p /opt/pandanexus/{bin,data,media} && chown -R pandanexus:p
 scp bin/pandanexus-linux-amd64 xibei16g:/opt/pandanexus/bin/pandanexus
 scp deploy/config.example.yaml xibei16g:/opt/pandanexus/config.yaml
 scp deploy/pandanexus.service xibei16g:/etc/systemd/system/pandanexus.service
-ssh xibei16g 'chmod +x /opt/pandanexus/bin/pandanexus && systemctl daemon-reload && systemctl enable --now pandanexus'
+scp deploy/pandanexus-gateway.service xibei16g:/etc/systemd/system/pandanexus-gateway.service
+ssh xibei16g 'chmod +x /opt/pandanexus/bin/pandanexus && systemctl daemon-reload && systemctl enable --now pandanexus pandanexus-gateway'
 ```
 
 ## 验证
@@ -49,7 +50,7 @@ ssh xibei16g 'curl -sS http://127.0.0.1:8080/ | head -5'       # SSR 首页
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o bin/pandanexus-linux-amd64 ./cmd/pandanexus
 # 运行中的二进制不能被直接覆盖（ETXTBSY）：先上传成 .new 再原子替换
 scp bin/pandanexus-linux-amd64 xibei16g:/opt/pandanexus/bin/pandanexus.new
-ssh xibei16g 'chmod +x /opt/pandanexus/bin/pandanexus.new && mv -f /opt/pandanexus/bin/pandanexus.new /opt/pandanexus/bin/pandanexus && systemctl restart pandanexus'
+ssh xibei16g 'chmod +x /opt/pandanexus/bin/pandanexus.new && mv -f /opt/pandanexus/bin/pandanexus.new /opt/pandanexus/bin/pandanexus && systemctl restart pandanexus pandanexus-gateway'
 ```
 
 重启节奏（V-5d）：短时间内连续多次 `systemctl restart` 时，旧进程可能还握着 SQLite 写锁，新进程启动瞬间可能报 `serve: 打开数据库: store: pragma "PRAGMA journal_mode=WAL;": database is locked (5)`。代码侧已加锁冲突短重试（约 5s 窗口），运维侧仍建议：重启后 `sleep 2` 并 `systemctl is-active pandanexus` / 探一下 `/healthz` 再确认（要连着重启，先等上一次的进程真退干净）。

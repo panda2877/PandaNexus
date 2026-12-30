@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定 + 已落地并部署验证（xibei16g；内置 `pandanexus gateway` 入口、单账号 + `/setup` 首次建号、会话 cookie、连续失败临时锁定、暴露面清单启动 seed、登录成败留日志；公网入口端口 60725 已上线；初始凭据交付方式 M-13 仍待定/挂起） |
+| 状态 | 🟩 已定 + 已落地并部署验证（xibei16g；内置 `pandanexus gateway` 入口、单账号 + `/setup` 首次建号、会话 cookie、连续失败指数退避锁定、暴露面清单启动 seed + 自动探活并入 BR-7 + `GET/POST /api/v1/exposures` 人工维护、可信代理感知的登录 IP 解析、登录成败留日志；公网入口端口 60725 已上线；初始凭据交付方式 M-13 仍待定/挂起） |
 | 业务需求 | [BR-10 统一入口与认证](../requirements/v2.md#br-10-统一入口与认证) |
 | 相关议题 | T-2.7 统一入口实现、T-1.4 服务地址规划、T-5.3 凭据保管 |
 | 前置验证 | 依赖 V-1/V-2 对 Emby 协议路径的结论 |
@@ -110,8 +110,9 @@
 
 | 内容 | 位置 |
 |---|---|
-| 口令哈希（pbkdf2-HMAC-SHA256 120000 次、32 字节）、登录/会话/失败锁定/暴露面默认清单 | `internal/auth/auth.go` |
-| Web 入口路由与认证包装（公开路径、`withAuth`、`/login` `/setup` `/logout`、`/health` 暴露面卡片、`SeedExposures`） | `internal/server/web.go`、`internal/server/server.go` |
+| 口令哈希（pbkdf2-HMAC-SHA256 120000 次、32 字节）、登录/会话/失败指数退避锁定/暴露面默认清单 | `internal/auth/auth.go`、`internal/auth/auth_test.go` |
+| Web 入口路由与认证包装（公开路径、`withAuth`、`/login` `/setup` `/logout`、`/health` 暴露面卡片、`SeedExposures`、可信代理 IP 解析） | `internal/server/web.go`、`internal/server/server.go` |
+| 暴露面自动探活（深探测单元 `exposure`、告警键 `probe:exposure`）与人工维护 API `GET/POST /api/v1/exposures` | `internal/server/exposure.go`、`internal/server/health_units.go`、`internal/server/exposure_test.go` |
 | 入口网关（`/emby` 反代、`/play` 换链、其余反代中枢、转发头重建） | `internal/server/gateway.go`、`cmd/pandanexus/gateway.go` |
 | 配置项 `gateway.addr` / `gateway.hub`、`playback.trusted_proxies` | `internal/config/config.go`、`deploy/config.example.yaml` |
 | 表结构 `exposure_item`、`login_log`、`session` | `internal/store/schema.sql` |
@@ -123,18 +124,21 @@
 - **需要会话**：其余页面与 `/api/*` 一律经 `withAuth`——未登录页面 303 跳 `/login`，`/api/*` 返回 401 `{"error":"未登录"}`。
 - **账号与建号**：单账号；首次访问 `/login` 且库中无账号时页面显示首次设置表单，`POST /setup` 建号（**用户名必填、口令 ≥ 8 位**）；成功后 303 → `/login`。
 - **会话**：cookie 名 `pn_session`，`HttpOnly` + `SameSite=Lax`，`MaxAge` 7 天（`SessionTTL` 默认 7×24h）；登出删除会话并清 cookie。
-- **防爆破**：同账号/同 IP 在 **15 分钟窗口内失败 ≥ 5 次**即锁定（返回 `ErrTooManyAttempts`，窗口内即使口令正确也拒绝）；每次登录尝试（成功/失败）写 `login_log`（用户名、来源 IP、结果、UA、时间）。
+- **防爆破**：同账号或同 IP 在 **15 分钟窗口内失败 ≥ 5 次**后进入锁定（返回 `ErrTooManyAttempts`，锁定期间即使口令正确也拒绝）；锁定档位按 `LockWindow × 2^(fails-MaxFails)` 指数退避、封顶 `LockMax`（默认 24h），起点为最近一次失败时间（`LatestLoginFailureAt`）；每次登录尝试（成功/失败，含锁定期间）都写 `login_log`（用户名、来源 IP、结果、UA、时间）。
+- **来源 IP**：登录限速的 IP 走可信代理白名单算法（`forwardedClientIP`，按 `playback.trusted_proxies`；仅直连对端命中白名单才采信 `X-Forwarded-For` 最右侧可信链，否则取 `RemoteAddr`），与 BR-5 网关/302 派生同口径。
 - **口令存储**：PBKDF2-HMAC-SHA256，120000 次迭代，32 字节派生密钥 + 随机盐。
 
 ### 暴露面清单（BR-10.5）
 
-- 中枢启动时 `SeedExposures`（幂等）向 `exposure_item` 写入默认 4 条：
-  1. `pandanexus entry`：`0.0.0.0:<入口端口>`，公网可见=true，认证 `central-session`，风险 medium
+- 中枢启动时 `SeedExposures`（幂等）向 `exposure_item` 写入默认 4 条（入口地址优先取 `gateway.addr`，空则回退 `server.addr` → `127.0.0.1:8080`；非回环或通配地址判公网可见）：
+  1. `pandanexus entry`：`0.0.0.0:<入口端口>`（线上 `0.0.0.0:8080`），公网可见=true，认证 `central-session`，风险 medium
   2. `emby (via entry /emby)`：`entry/emby`，公网可见=true，认证 `emby-native`，风险 medium
   3. `emby native`：`127.0.0.1:8096`，公网可见=false，认证 `emby-native`，风险 low
-  4. `ssh`：`0.0.0.0:22`，公网可见=false，认证 `key/password`，风险 medium
-- `/health` 页面展示暴露面清单表格（服务 / 地址 / 是否公网可见 / 认证状态 / 风险等级）。
-- **现状口径**：10.5 目前为「人工维护 + 启动 seed + `/health` 展示」；自动探测（端口/HTTP 探活、与 BR-7 被管服务/告警联动）**尚未接线**，不夸大。
+  4. `ssh`：`0.0.0.0:22`，公网可见=false，认证 `key/password`，风险 medium（BR-10.6 口径固定不公网可见）
+- **人工维护**：`GET /api/v1/exposures`（清单 + 最近探活结果）、`POST /api/v1/exposures`（按 service 幂等 upsert），均需会话。
+- **自动探测**：`internal/server/exposure.go` 的 `exposureProbe`（BR-7 深探测单元 `exposure`，告警键 `probe:exposure`）——`pandanexus entry` 走 `HTTP GET /healthz` 判 200，其余真实端口条目走 TCP 连接（`0.0.0.0`/`::` 折算本机回环；`entry/emby` 虚拟条目不探），结果写入 BR-7 `probe_record` 并进告警体系。
+- `/health` 页面展示暴露面清单表格（服务 / 地址 / 是否公网可见 / 认证状态 / 风险等级）及最近一次自动探活结果。
+- **注意**：默认 SSH 条目会探活本机 `:22`；若线上 sshd 未监听 22 会产生 `probe:exposure` 深探测失败，需按实际监听端口通过 `POST /api/v1/exposures` 维护。xibei16g 上 sshd 监听 `0.0.0.0:22`/`[::]:22`（已禁密码登录），耗时避免误报；但「SSH 不经 frp 公网暴露」（BR-10.6）仍需在部署侧（服务器防火墙/nft 与 frp 配置）确认。
 
 ### 网关转发头与可信代理
 
@@ -145,7 +149,7 @@
 
 ### 离线断言与部署记录
 
-- 离线断言见 `cmd/pandanexus/verify.go` 的 `verifyBR10`（创建单账号并检出、正确口令签发会话并校验、错误口令拒绝、连续失败临时锁定、登出失效、暴露面清单落库且含入口/Emby 协议路径、登录成败均留日志），对应 `docs/tech/verify-offline.md` 的 BR-10 行（断言条数以实际 verify 输出为准）。
+- 离线断言见 `cmd/pandanexus/verify.go` 的 `verifyBR10`（现共 19 条：建号/检出、会话签发与校验、拒错、连续失败锁定、指数退避锁定与到期放行、登出失效、暴露面清单落库与入口/Emby 路径、gateway 入口地址与回退、Emby/SSH 可见性、不可信 XFF 被忽略、可信代理 XFF 采信、暴露面 GET/POST API、登录成败留日志），对应 `docs/tech/verify-offline.md` 的 BR-10 行；全量 `pandanexus verify` 现 PASS=191 FAIL=0。
 - 部署记录：2026-12-31 xibei16g 公网入口实测（承 BR-6 / BR-7 / BR-8 部署记录）：`http://103.39.66.167:60725/healthz` 200、`/api/v1/health` 200、`/emby/System/Info/Public` 200（ServerId 一致）、`/emby/Users/Public` `[]`、`/onboard` 匿名 303→`/login`；中枢匿名访问 `/`、`/health`、`/capacity` 等 303→`/login`，`/api/v1/*`（除公开项）401；网关与中枢双 systemd 服务独立运行，中枢停机降级演练通过（BR-5/BR-A9）。
 
 ## 未决问题
@@ -158,5 +162,6 @@
 
 - **明文 HTTP 暴露到公网**：密码与会话 cookie 可被中间人截获（用户已知并接受；现状缓解项：15min/5 次锁定 + 登录日志 + `pn_session` HttpOnly/SameSite=Lax；后续可加 HTTPS）
 - 入口层成为新单点（BR-R7；BR-5 的直链方案已保证入口不可用时已入库内容仍可播）；现状入口网关为独立进程 `pandanexus-gateway`，中枢停机时 `/emby` 反代与 `/play` 换链照常，已实测降级演练通过
-- 公网暴露面与弱口令叠加；暴露面清单自动探测尚未接线，现状依赖人工维护 + 启动 seed
+- 公网暴露面与弱口令叠加；暴露面清单已接自动探活 + 人工维护 API，但 BR-10.6「SSH 仅局域网」仍依赖部署侧防火墙/frp 配置，代码侧只保证清单语义
+- **锁定档位抬高**：锁定期间的重试也会记入 `login_log` 并推高退避档位（符合「所有尝试留痕 + 指数退避」；若担心正常用户锁定期间重试推高档位，可另定「锁定拒绝不计新失败」细则）
 - 反代若错误改写 302 或缓冲播放流，会破坏「流量走 115」（现状 gateway 原样透传 Emby 302，不代理播放载荷，实测通过）
