@@ -43,6 +43,8 @@ func run(args []string) error {
 		return runProbe(args[1:])
 	case "library":
 		return runLibrary(args[1:])
+	case "guard":
+		return runGuard(args[1:])
 	case "patrol":
 		return runPatrol(args[1:])
 	case "serve":

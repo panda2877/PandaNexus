@@ -54,9 +54,10 @@ func NewEmbyInspector(baseURL, apiKey string, timeout time.Duration) *EmbyInspec
 
 // fieldRule 是一条字段规则：命中即违反不变量时返回 true。
 type fieldRule struct {
-	Name string
-	Bad  func(v any) bool
-	Why  string // 破坏原因（留证，写进 invariant_check.detail）
+	Name   string
+	Bad    func(v any) bool
+	Why    string // 破坏原因（留证，写进 invariant_check.detail）
+	FixVal any    // 违规时应改成的值（一次性初始化写入用）
 }
 
 // boolOn：布尔开关为 true 即破坏。
@@ -93,35 +94,35 @@ func listNonEmpty(v any) bool {
 
 // INV-1：库选项里的刮削/写入类开关（开启即破坏）。
 var inv1LibraryRules = []fieldRule{
-	{"EnableRealtimeMonitor", boolOn, "实时监视器：媒体目录文件一变就触发 Emby 自动刮削"},
-	{"SaveLocalMetadata", boolOn, "Emby 把元数据写回媒体目录（会覆盖中枢写的 nfo）"},
-	{"AutomaticRefreshIntervalDays", numPositive, "定期自动刷新元数据"},
-	{"PlaceholderMetadataRefreshIntervalDays", numPositive, "定期刷新占位符元数据"},
-	{"EnablePhotos", boolOn, "抓取照片元数据"},
-	{"EnableChapterImageExtraction", boolOn, "抽帧生成章节图（会读取媒体文件）"},
-	{"ExtractChapterImagesDuringLibraryScan", boolOn, "扫描媒体库时抽帧生成章节图"},
-	{"DownloadImagesInAdvance", boolOn, "预下载图片（额外外网请求）"},
-	{"MetadataSavers", listNonEmpty, "启用了元数据保存器"},
+	{"EnableRealtimeMonitor", boolOn, "实时监视器：媒体目录文件一变就触发 Emby 自动刮削", false},
+	{"SaveLocalMetadata", boolOn, "Emby 把元数据写回媒体目录（会覆盖中枢写的 nfo）", false},
+	{"AutomaticRefreshIntervalDays", numPositive, "定期自动刷新元数据", 0},
+	{"PlaceholderMetadataRefreshIntervalDays", numPositive, "定期刷新占位符元数据", 0},
+	{"EnablePhotos", boolOn, "抓取照片元数据", false},
+	{"EnableChapterImageExtraction", boolOn, "抽帧生成章节图（会读取媒体文件）", false},
+	{"ExtractChapterImagesDuringLibraryScan", boolOn, "扫描媒体库时抽帧生成章节图", false},
+	{"DownloadImagesInAdvance", boolOn, "预下载图片（额外外网请求）", false},
+	{"MetadataSavers", listNonEmpty, "启用了元数据保存器", []any{}},
 }
 
 // INV-1：服务器级刮削开关。
 var inv1ServerRules = []fieldRule{
-	{"EnableExternalContentInSuggestions", boolOn, "从外部内容源拉取元数据"},
-	{"EnableSavedMetadataForPeople", boolOn, "保存人物元数据到媒体目录"},
+	{"EnableExternalContentInSuggestions", boolOn, "从外部内容源拉取元数据", false},
+	{"EnableSavedMetadataForPeople", boolOn, "保存人物元数据到媒体目录", false},
 }
 
 // INV-1：用户策略里的抓取类开关。
 var inv1UserRules = []fieldRule{
-	{"EnableSubtitleDownloading", boolOn, "Emby 自行下载字幕（外网请求 + 写盘）"},
+	{"EnableSubtitleDownloading", boolOn, "Emby 自行下载字幕（外网请求 + 写盘）", false},
 }
 
 // INV-2：用户策略里的转码类开关（开启即破坏）。
 var inv2UserRules = []fieldRule{
-	{"EnableVideoPlaybackTranscoding", boolOn, "允许视频转码（302 直链流与转码流不兼容，且吃满 CPU/带宽）"},
-	{"EnableAudioPlaybackTranscoding", boolOn, "允许音频转码"},
-	{"EnablePlaybackRemuxing", boolOn, "允许转封装"},
-	{"EnableSyncTranscoding", boolOn, "允许同步转码"},
-	{"EnableMediaConversion", boolOn, "允许服务端媒体转换（CPU 消耗）"},
+	{"EnableVideoPlaybackTranscoding", boolOn, "允许视频转码（302 直链流与转码流不兼容，且吃满 CPU/带宽）", false},
+	{"EnableAudioPlaybackTranscoding", boolOn, "允许音频转码", false},
+	{"EnablePlaybackRemuxing", boolOn, "允许转封装", false},
+	{"EnableSyncTranscoding", boolOn, "允许同步转码", false},
+	{"EnableMediaConversion", boolOn, "允许服务端媒体转换（CPU 消耗）", false},
 }
 
 type embyVirtualFolder struct {
@@ -320,11 +321,16 @@ func (i *EmbyInspector) ProxyReachable(ctx context.Context) (Signal, error) {
 		return sg, err
 	}
 	if i.ProxyProbeKey != "" {
-		sep := "?"
-		if strings.Contains(target, "?") {
-			sep = "&"
+		if strings.HasPrefix(i.ProxyProbeKey, "eyJ") {
+			// v4 Read Token：走 Authorization 头（api_key 参数只认 v3 密钥）
+			req.Header.Set("Authorization", "Bearer "+i.ProxyProbeKey)
+		} else {
+			sep := "?"
+			if strings.Contains(target, "?") {
+				sep = "&"
+			}
+			req.URL.RawQuery += sep + "api_key=" + i.ProxyProbeKey
 		}
-		req.URL.RawQuery += sep + "api_key=" + i.ProxyProbeKey
 	}
 	resp, err := i.ProxyClient.Do(req)
 	if err != nil {
