@@ -184,3 +184,28 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - 高频巡检触发宿主限流（低频 + 指数退避）
 - 告警通道自身失效则 BR-G2 不成立（推送失败留痕 + 健康页可见 + 外部探活独立推送）
 - 中枢与现有栈同机部署，继承同一电源/网络故障域
+
+## 实测数据：巡检对宿主负载（V-5，2026-12-30，xibei16g 只读采集）
+
+**结论：默认 60s / 300s / 600s 保持不动。** 调 alive 60→120 不省什么，只是把停机发现延迟翻倍。
+
+| 项 | 实测 |
+|---|---|
+| 宿主 | 16 vCPU / 15.6GB（available 13.5G，swap 0）/`/` 28%；loadavg 0.05 / 0.08 / 0.10 |
+| `pandanexus serve` | %CPU 0.2、RSS 38.3MB（cgroup peak 22.8M）、638s 累计 1.203s CPU ≈ 0.19% 单核（含巡检 + 转存 + 刮削 + 不变量守护） |
+| `/healthz` | 1.3ms |
+| DB 写入 | ~5.2 条/分钟（alive 4/60s + function 4/300s + deep 4/600s）≈ 7.5k 行/天；`SetMaxOpenConns(1)` + WAL + synchronous=NORMAL，无竞争 |
+| 出网 | tmdb + p115 + quark 3 次/5min = 0.6 次/分钟；低频巡检另 ~2 次/10min |
+| 周期实测 | alive 中位 60.0s、function 300.2–301.4s、deep 600.0s；alive 延迟 p50 0.3–0.5ms |
+| function 延迟 | emby_api 4ms / p115 217ms / quark 292ms / **tmdb 1187ms p50、3215ms p95、7338ms max（39 次中 4 次 8s 超时）** |
+| 内存趋势 | 当日 12 次重启间 cgroup peak 19.1M–27.0M，无泄漏趋势 |
+| watchdog | `pandanexus-watchdog.timer` 每 60s 探 `/healthz`，近 7 次均成功，无告警 |
+
+**实测挖出的新问题（4 条，均为既有问题、非巡检周期造成）**：
+
+1. **V-5a tmdb 功能探测走直连 → 10% 超时**。服务器 `config.yaml` 把 `tmdb.base_url` 覆盖为 `https://api.tmdb.org/3`（大陆直连不通原域名），但 `proxy.routes` 只含 `themoviedb.org`，`httpclient.MatchHost` 不匹配 → 探测不走代理；`alert_state` 的 `probe:tmdb` 曾 11:09:19Z 开、13:36:10Z 才关（2.5h）。修法：`proxy.routes` 加 `tmdb.org`（代码默认 + example + 服务器 config）。
+2. **V-5b `probe_record` 无保留期**：全仓无 prune/retention SQL，~7.5k 行/天 → 约 2.7M 行/年。建议加 30 天清理（参照 `search_history` Cleanup）。
+3. **V-5c 单次探测超时 8s 偏长**：探测本身只需 1–2s，建议 `health.probe_timeout_sec` 8→3（也可不调，靠退避兼容）。
+4. **V-5d 快速连续重启的启动瞬间**：`PRAGMA journal_mode=WAL` 报 `database is locked (5)`（16:34、18:05 各 1 次），属重启节奏问题，建议部署脚本 restart 后短 sleep 或加重试。
+
+**待补 24h 观察**（现有数据仅覆盖 12-30 10:24Z 起 ~3.3h；服务当日重启 12 次、journal 仅保留 56M）：跨夜间窗口（02:00–08:00 转存+刮削全速）宿主负载与巡检耗时、周期漂移/漏轮、DB/WAL 增长曲线、告警抖动频率。
