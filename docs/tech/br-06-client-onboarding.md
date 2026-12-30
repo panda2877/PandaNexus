@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定 + 已落地（本地/主干；部署验证由后续提交记录） |
+| 状态 | 🟩 已定 + 已落地 + 已部署验证（xibei16g，commit `14dd8b1`，2026-12-30） |
 | 业务需求 | [BR-6 客户端接入](../requirements/v2.md#br-6-客户端接入) |
 | 相关议题 | T-2.6 前端形态、T-1.4 服务地址规划、T-2.7 统一入口 |
 | 前置验证 | 依赖 BR-5 播放地址方案（V-1） |
@@ -58,7 +58,7 @@
 - BR-10.3：Emby 协议路径的认证由 Emby 自己负责，入口层不覆盖 → 客户端带 Emby 凭据（username/password 或 token）。
 - 中枢自有页面（BR-7/9/11 等）走中枢自己的统一认证。
 
-## 实现落地（2026-12-31，本地/主干；部署验证由后续提交记录）
+## 实现落地（2026-12-31 本地落地；2026-12-30 已部署 xibei16g 验证，commit `14dd8b1`）
 
 ### 代码位置
 
@@ -68,7 +68,7 @@
 | 单测（地址拼接与区分、二维码=推荐地址、步骤/硬要求覆盖、矩阵含家外行、认证说明、自测清单、配置片段） | `internal/onboard/onboard_test.go` |
 | 配置项 `server.lan_base_url` / `server.wan_base_url` 与 `Server.EntryBaseURL()` / `LanBase()` / `WanBase()`（空回退 `server.base_url`） | `internal/config/config.go`（`internal/config/config_test.go:TestServerAccessURLs`） |
 | `/onboard` SSR 页面与接线（`handleOnboardPage` 渲染、`prepareWeb` 调 `onboard.Build`） | `internal/server/web.go`（`internal/server/web_test.go:TestOnboardPageContent`） |
-| 离线断言（推荐地址=入口+`/emby`、二维码数据=推荐地址、片段含 `/emby` 与 `Emby`、矩阵覆盖 ≥3 类、`ValidatePath`） | `cmd/pandanexus/verify.go`（`verifyBR6`） |
+| 离线断言（BR-6 共 22 条：推荐地址=入口+`/emby`、二维码数据=推荐地址、片段含推荐/LAN/WAN 三地址与 `Emby`/`/emby`/认证/自动发现提示、矩阵覆盖 ≥3 类、`ValidatePath`、认证/差异/硬要求说明、3 类设备步骤、自测清单、`config.Server` 回退与去尾斜杠、真实 `/onboard` 页面 httptest 渲染 200） | `cmd/pandanexus/verify.go`（`verifyBR6(st, v)`） |
 | 配置示例 | `deploy/config.example.yaml`（`lan_base_url` / `wan_base_url` 注释示例：公网 `http://103.39.66.167:60725`、内网 `http://172.16.0.13:8080`） |
 
 ### 配置项
@@ -96,7 +96,14 @@
 - 公网入口 `http://103.39.66.167:60725`（frp `60725` → gateway `0.0.0.0:8080` → 中枢 `127.0.0.1:8081` → Emby `127.0.0.1:8096`）；地址必须带且只带一层 `/emby`；漏 `/emby` → 303 到中枢 `/login`。
 - 公网匿名 `/emby/Users/Public` 返回 `[]`，必须手输用户名 `panda` + 密码；SSDP 自动发现失效；鉴权由 Emby 自己负责。
 - ServerId `27eb353a39c645a7931e577727156acd`、Emby `4.10.3.0`；xibei16g 网卡 IP `172.16.0.13`。
-- 验证状态：`go build`/`vet`/`test` 全过；`verify` 中 BR-6 断言已扩充，见 [verify-offline.md](verify-offline.md)。**尚未部署**：部署 xibei16g 与线上实测由后续提交记录。
+- 验证状态：`go build`/`vet`/`test` 全过；`verify` **PASS=146 FAIL=0**（含 BR-6 22 条），见 [verify-offline.md](verify-offline.md)。
+
+### 部署验证（xibei16g，2026-12-30，commit `14dd8b1`）
+
+- 构建与部署：`git archive HEAD` 干净主干交叉编译 linux/amd64（`CGO_ENABLED=0`）→ scp `.new` 原子替换 → `pandanexus` + `pandanexus-gateway` 重启，均 `active`。
+- 服务器配置 `/opt/pandanexus/config.yaml`（先备份）`server` 段补 `lan_base_url: "http://172.16.0.13:8080"`、`wan_base_url: "http://103.39.66.167:60725"`，`base_url` 保持 `http://103.39.66.167:60725`。
+- 线上实测：`/healthz`=`ok`；`/api/v1/health` `status=ok db=ok`；公网 `http://103.39.66.167:60725/emby/System/Info/Public` → 200（`Id=27eb353a39c645a7931e577727156acd`、`Version=4.10.3.0`）；公网 `/emby/Users/Public` → `[]`（必须手输账号）；`/onboard` 匿名 → 303 `/login`（已登录页面渲染由 verify 的 httptest 覆盖）。
+- 验收口径（用户 2026-12-30 确认）：**以 xibei16g 公网入口验证为准，不要求盒子/内网实测**；当前部署保持 xibei16g，盒子等全部能力验证无误后再考虑。
 
 ## 关键决策记录
 
