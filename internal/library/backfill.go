@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"pandanexus/internal/ratelimit"
+	"pandanexus/internal/store"
 )
 
 // PickcodeEntry 是 115 列目录返回的一条（最小字段集，避免 library 依赖 netdisk）。
@@ -76,7 +77,7 @@ func (s *Service) BackfillPickcodes(ctx context.Context, lister PickcodeLister, 
 			return res, err
 		}
 		res.Scanned++
-		dir, name := splitTargetPath(cand.TargetPath)
+		dir, _ := splitTargetPath(cand.TargetPath)
 		entries, err := r.dirEntries(ctx, rootCID, dir)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -88,7 +89,7 @@ func (s *Service) BackfillPickcodes(ctx context.Context, lister PickcodeLister, 
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		hit := findEntryByName(entries, name)
+		hit := findEntryByNames(entries, candidateNames(cand))
 		if hit == nil || hit.PickCode == "" {
 			res.Failed++
 			continue
@@ -168,6 +169,44 @@ func (r *pickcodeResolver) listDir(ctx context.Context, cid string) ([]PickcodeE
 	}
 	r.dirs[cid] = out
 	return out, nil
+}
+
+// candidateNames 给出该条目在 115 侧可能用到的文件名（按优先级）：
+//
+//  1. target_path 的规范名（中枢侧命名，mover 确实改了名时用得上）；
+//  2. src_path 的原始名（BR-3 只规范目录与中枢侧命名，**115 侧文件保留原名** → 常态是这个）。
+//
+// 目录一律取 target_path 的目录部分（文件已被移动到分类后的目录里）。
+func candidateNames(cand store.BackfillCandidate) []string {
+	_, targetName := splitTargetPath(cand.TargetPath)
+	_, srcName := splitTargetPath(cand.SrcPath)
+	names := make([]string, 0, 2)
+	for _, n := range []string{targetName, srcName} {
+		if n == "" {
+			continue
+		}
+		dup := false
+		for _, seen := range names {
+			if seen == n {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+// findEntryByNames 在目录条目里按候选文件名依次精确匹配（非目录项）。
+func findEntryByNames(entries []PickcodeEntry, names []string) *PickcodeEntry {
+	for _, n := range names {
+		if hit := findEntryByName(entries, n); hit != nil {
+			return hit
+		}
+	}
+	return nil
 }
 
 // findEntryByName 在目录条目里按文件名精确匹配（非目录项）。

@@ -240,6 +240,46 @@ func TestBackfillPickcodesMissAndSkip(t *testing.T) {
 	}
 }
 
+// TestBackfillPickcodesMatchesOriginalFileName 覆盖真机形态：
+// BR-3 只规范「目录 + 中枢侧命名」，115 侧文件**保留原名**，所以 target_path 的
+// 规范名在 115 上对不上，必须用 src_path 的原始名命中。
+func TestBackfillPickcodesMatchesOriginalFileName(t *testing.T) {
+	env := newBackfillEnv(t)
+	env.lister.dirs["100"] = []PickcodeEntry{{ID: "200", Name: "剧集", IsDir: true}}
+	env.lister.dirs["200"] = []PickcodeEntry{
+		{ID: "f-1", Name: "坑王驾到第4季(20191005)人间正道（四）再遇有缘人.mp4", PickCode: "pc-orig"},
+	}
+	ctx := context.Background()
+	id, err := env.st.InsertMediaItem(ctx, store.MediaItem{Kind: "episode", Title: "坑王驾到", State: StateScraped})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.InsertOrganizeTask(ctx, store.OrganizeTask{
+		MediaItemID: id,
+		SrcPath:     "待整理/S04/坑王驾到第4季(20191005)人间正道（四）再遇有缘人.mp4",
+		State:       "done",
+		TargetPath:  "剧集/坑王驾到 (2016) {tmdbid=74747}/坑王驾到 (2016) - S04E30.mp4",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 目录按 target_path 的目录部分走（文件已被移动到分类后的目录）。
+	env.lister.dirs["200"] = append(env.lister.dirs["200"], PickcodeEntry{ID: "201", Name: "坑王驾到 (2016) {tmdbid=74747}", IsDir: true})
+	env.lister.dirs["201"] = []PickcodeEntry{
+		{ID: "f-1", Name: "坑王驾到第4季(20191005)人间正道（四）再遇有缘人.mp4", PickCode: "pc-orig"},
+	}
+	res, err := env.svc.BackfillPickcodes(ctx, env.lister, "cookie", "100", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Matched != 1 || res.Updated != 1 || res.Failed != 0 {
+		t.Fatalf("回填统计不对: %+v", res)
+	}
+	m, _ := env.st.GetMediaItem(ctx, id)
+	if m.P115Pickcode != "pc-orig" || m.P115FileID != "f-1" {
+		t.Fatalf("按原始名命中后回填不对: %+v", m)
+	}
+}
+
 // TestBackfillPickcodesSkipWhenAlreadyFilled 覆盖：回填过程中条目被别处填上 → 计入跳过而非覆盖。
 func TestBackfillPickcodesSkipWhenAlreadyFilled(t *testing.T) {
 	env := newBackfillEnv(t)

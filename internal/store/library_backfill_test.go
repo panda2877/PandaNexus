@@ -66,6 +66,10 @@ func TestListMediaItemsMissingPickcode(t *testing.T) {
 	if got[0].TargetPath != wantPath {
 		t.Fatalf("target_path 不对: %q", got[0].TargetPath)
 	}
+	// src_path 也要带出：115 侧文件保留原名，回填时要用它做文件名候选。
+	if got[0].SrcPath == "" {
+		t.Fatalf("src_path 未带出: %+v", got[0])
+	}
 
 	// limit 生效。
 	if _, err := st.InsertMediaItem(ctx, MediaItem{Kind: "episode", Title: "第二个", State: "已刮削"}); err != nil {

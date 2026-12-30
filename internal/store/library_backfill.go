@@ -4,12 +4,18 @@ import (
 	"context"
 )
 
-// BackfillCandidate 是待回填 pickcode 的条目：条目 id + 115 侧精确相对路径。
-// TargetPath 取自该条目最新一条 done 状态的整理任务（organize_task.target_path）。
+// BackfillCandidate 是待回填 pickcode 的条目：条目 id + 115 侧路径信息。
+//
+// TargetPath 取自该条目最新一条 done 状态的整理任务（organize_task.target_path）——
+// 它是**中枢侧规范路径**（目录已按分类规则落地，但文件名是中枢的规范名）。
+// SrcPath 是同一任务的源路径（organize_task.src_path）——它的文件名才是
+// **115 上的真实文件名**（BR-3 只规范目录与中枢侧命名，115 侧文件保留原名）。
+// 两者都要：目录取 TargetPath，文件名优先 TargetPath 的规范名，回退 SrcPath 的原始名。
 type BackfillCandidate struct {
 	MediaItemID int64
 	Title       string
 	TargetPath  string
+	SrcPath     string
 }
 
 // ListMediaItemsMissingPickcode 返回缺 pickcode、且已有整理目标路径的条目（按条目 id 升序）。
@@ -19,7 +25,7 @@ type BackfillCandidate struct {
 // limit<=0 表示不限条数。
 func (s *Store) ListMediaItemsMissingPickcode(ctx context.Context, limit int) ([]BackfillCandidate, error) {
 	q := `
-SELECT m.id, m.title, COALESCE(ot.target_path, '')
+SELECT m.id, m.title, COALESCE(ot.target_path, ''), COALESCE(ot.src_path, '')
 FROM media_item m
 LEFT JOIN organize_task ot ON ot.id = (
     SELECT o2.id FROM organize_task o2
@@ -41,7 +47,7 @@ ORDER BY m.id`
 	var out []BackfillCandidate
 	for rows.Next() {
 		var c BackfillCandidate
-		if err := rows.Scan(&c.MediaItemID, &c.Title, &c.TargetPath); err != nil {
+		if err := rows.Scan(&c.MediaItemID, &c.Title, &c.TargetPath, &c.SrcPath); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
