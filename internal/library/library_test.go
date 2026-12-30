@@ -503,3 +503,131 @@ func TestNewServiceValidation(t *testing.T) {
 		t.Fatal("条目不存在应报错")
 	}
 }
+
+// TestCanRecover：只有 降级(link_invalid) → 已入库 允许恢复（BR-5 W-6）。
+func TestCanRecover(t *testing.T) {
+	cases := []struct {
+		from, to, kind string
+		ok             bool
+	}{
+		{StateDegraded, StateIndexed, strm.FailureLinkInvalid, true},
+		{StateDegraded, StateIndexed, strm.FailureResourceDeleted, false},
+		{StateDegraded, StateIndexed, strm.FailureUnknown, false},
+		{StateDegraded, StateIndexed, "", false},
+		{StateInvalid, StateIndexed, strm.FailureLinkInvalid, false},
+		{StateIndexed, StateIndexed, strm.FailureLinkInvalid, false},
+		{StateDegraded, StateScraped, strm.FailureLinkInvalid, false},
+		{StateDegraded, StateDegraded, strm.FailureLinkInvalid, false},
+	}
+	for _, tc := range cases {
+		err := CanRecover(tc.from, tc.to, tc.kind)
+		if tc.ok && err != nil {
+			t.Errorf("应允许恢复 %s → %s（%s）, got %v", tc.from, tc.to, tc.kind, err)
+		}
+		if !tc.ok && err == nil {
+			t.Errorf("应拒绝恢复 %s → %s（%s）", tc.from, tc.to, tc.kind)
+		}
+	}
+}
+
+// TestRefreshRecoversDegradedItem：降级(link_invalid)条目续签成功 → 自动回到 已入库。
+func TestRefreshRecoversDegradedItem(t *testing.T) {
+	env := newEnv(t, RenewOnInvalid, StatePendingIdentify)
+	ctx := context.Background()
+	env.index(t, 1)
+
+	// 先制造降级：取链 403（link_invalid）
+	env.fake.SetFile(testFileID, linkprovider.FakeScript{Status: 403})
+	res, err := env.svc.Refresh(ctx, env.item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State != StateDegraded || res.FailureKind != strm.FailureLinkInvalid {
+		t.Fatalf("应降级并记 link_invalid: %+v", res)
+	}
+	m, _ := env.st.GetMediaItem(ctx, env.item)
+	if m.State != StateDegraded || m.FailureKind != strm.FailureLinkInvalid {
+		t.Fatalf("落库状态应为降级并记 link_invalid: %+v", m)
+	}
+
+	// 续签成功 → 自动恢复到 已入库
+	env.fake.SetFile(testFileID, linkprovider.FakeScript{URL: urlV2, ExpireAt: env.now.Add(15 * time.Minute)})
+	res2, err := env.svc.Refresh(ctx, env.item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.State != StateIndexed {
+		t.Fatalf("续签成功后应恢复已入库: %+v", res2)
+	}
+	m2, _ := env.st.GetMediaItem(ctx, env.item)
+	if m2.State != StateIndexed {
+		t.Fatalf("落库状态应回到已入库, got %q", m2.State)
+	}
+	if m2.FailureKind != "" {
+		t.Fatalf("恢复后 failure_kind 应清空, got %q", m2.FailureKind)
+	}
+	l, _ := env.st.GetStrmLink(ctx, env.item)
+	if l.CheckResult != "ok" || l.FailureKind != "" {
+		t.Fatalf("strm_link 应记 ok 且清空失败种类: %+v", l)
+	}
+	if env.readStrm(t) != urlV2+"\n" {
+		t.Fatalf(".strm 应被改写: %q", env.readStrm(t))
+	}
+}
+
+// TestRenewRecoversDegradedItem：定时续期分支续签成功同样恢复降级条目。
+func TestRenewRecoversDegradedItem(t *testing.T) {
+	env := newEnv(t, RenewExpire, StatePendingIdentify)
+	ctx := context.Background()
+	env.index(t, 1)
+	if err := env.svc.Degrade(ctx, env.item, strm.FailureLinkInvalid); err != nil {
+		t.Fatal(err)
+	}
+	env.now = env.now.Add(6 * time.Minute) // 进入续期窗口
+	env.fake.SetFile(testFileID, linkprovider.FakeScript{URL: urlV2, ExpireAt: env.now.Add(15 * time.Minute)})
+	res, err := env.svc.Renew(ctx, env.item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Action != ActionRewritten {
+		t.Fatalf("应续签改写: %+v", res)
+	}
+	if res.State != StateIndexed {
+		t.Fatalf("续期成功后应恢复已入库: %+v", res)
+	}
+	m, _ := env.st.GetMediaItem(ctx, env.item)
+	if m.State != StateIndexed || m.FailureKind != "" {
+		t.Fatalf("恢复后应已入库且无失败种类: %+v", m)
+	}
+}
+
+// TestInvalidItemNotRevived：失效(resource_deleted)是终态，续签成功也不复活。
+func TestInvalidItemNotRevived(t *testing.T) {
+	env := newEnv(t, RenewOnInvalid, StatePendingIdentify)
+	ctx := context.Background()
+	env.index(t, 1)
+
+	// 404 → 失效
+	env.fake.SetFile(testFileID, linkprovider.FakeScript{Status: 404})
+	res, err := env.svc.Refresh(ctx, env.item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State != StateInvalid {
+		t.Fatalf("404 应转失效: %+v", res)
+	}
+
+	// 续签成功也不得复活
+	env.fake.SetFile(testFileID, linkprovider.FakeScript{URL: urlV2, ExpireAt: env.now.Add(15 * time.Minute)})
+	res2, err := env.svc.Refresh(ctx, env.item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.State != StateInvalid {
+		t.Fatalf("失效条目不得复活: %+v", res2)
+	}
+	m, _ := env.st.GetMediaItem(ctx, env.item)
+	if m.State != StateInvalid || m.FailureKind != strm.FailureResourceDeleted {
+		t.Fatalf("失效条目状态与失败种类应不变: %+v", m)
+	}
+}
