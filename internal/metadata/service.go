@@ -247,12 +247,25 @@ func (s *Service) Scrape(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 	if s.Suspended() {
-		s.push(req)
-		res := Result{TaskID: taskID, State: StateSuspendedNetwork, Reason: "已挂起：等待出网恢复", Lang: LangZhCN}
-		res.ElapsedMS = s.cfg.Now().Sub(start).Milliseconds()
-		return res, s.st.UpdateMetadataTask(ctx, store.MetadataTask{
-			ID: taskID, Lang: LangZhCN, State: StateSuspendedNetwork, Reason: res.Reason, ElapsedMS: res.ElapsedMS,
-		})
+		// 队列挂起中：先当场试一次恢复（探活/换节点），能恢复就立刻续跑，
+		// 而不是让用户干等下一轮周期（BR-4 §5「恢复后自动续跑」）。
+		s.mu.Lock()
+		recover := s.recover
+		s.mu.Unlock()
+		if recover != nil && recover(ctx) {
+			s.mu.Lock()
+			s.suspended = false
+			s.alerted = false
+			s.mu.Unlock()
+			log.Printf("metadata: 出网已恢复，刮削队列当场续跑")
+		} else {
+			s.push(req)
+			res := Result{TaskID: taskID, State: StateSuspendedNetwork, Reason: "已挂起：等待出网恢复", Lang: LangZhCN}
+			res.ElapsedMS = s.cfg.Now().Sub(start).Milliseconds()
+			return res, s.st.UpdateMetadataTask(ctx, store.MetadataTask{
+				ID: taskID, Lang: LangZhCN, State: StateSuspendedNetwork, Reason: res.Reason, ElapsedMS: res.ElapsedMS,
+			})
+		}
 	}
 	return s.run(ctx, req, taskID, start)
 }
