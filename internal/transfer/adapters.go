@@ -190,6 +190,10 @@ func NotImplemented(what string) *Failure {
 type ShareFile struct {
 	Path string // 相对路径（目录列表里是名称）
 	Size int64
+	// IsDir 标记目录项（BR-2 §4 目录型跨盘）：跨盘链路里只有空目录需要独立子任务
+	// （非空目录由文件路径隐含，上传时 EnsureDir 自动建）。转存链路不需要（115/夸克
+	// 转存接口整体转存根层项即保留结构）。
+	IsDir bool
 }
 
 // P115 是 115 客户端适配器契约（BR-2 §2 / §3 / §4）。

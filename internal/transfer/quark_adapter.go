@@ -135,11 +135,17 @@ func (a *QuarkAdapter) timeout() time.Duration {
 	return a.Timeout
 }
 
-// walkShare 递归列分享目录，产出相对路径清单。
+// walkShare 递归列分享目录，产出相对路径清单。非空目录由文件路径隐含（上传时
+// EnsureDir 自动建）；空目录发独立 IsDir 项，否则转存后会丢（BR-2 §4 目录型跨盘）。
 func walkShare(ctx context.Context, q *netdisk.Quark, cookie, pwdID, stoken, pdirFID, prefix string, out *[]ShareFile) error {
 	items, err := q.ShareDetail(ctx, cookie, pwdID, stoken, pdirFID)
 	if err != nil {
 		return err
+	}
+	if len(items) == 0 && prefix != "" {
+		// 本身是个空目录：记一笔，让 115 侧也建出这个目录。
+		*out = append(*out, ShareFile{Path: prefix, IsDir: true})
+		return nil
 	}
 	for _, it := range items {
 		name := strings.TrimSpace(it.Name)
