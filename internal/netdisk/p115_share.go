@@ -97,10 +97,10 @@ type ShareEntry struct {
 
 // 115 业务错误码（M-2 实测/社区确认）。
 const (
-	P115ErrnoDeleteWarn    = 800007 // 删除警告：补 ignore_warn=1 重试一次
-	P115ErrnoReceiveBusy   = 990007 // 文件夹中有正在执行的接收或上传任务：等待后重试（2026-12-29 转存实测：转存是异步任务，刚转存完立刻删会撞上）
-	P115ErrnoPrevTaskBusy  = 990009 // 上一个任务未完成：等待后重试
-	P115ErrnoNoSpace       = 300001 // 空间不足
+	P115ErrnoDeleteWarn   = 800007 // 删除警告：补 ignore_warn=1 重试一次
+	P115ErrnoReceiveBusy  = 990007 // 文件夹中有正在执行的接收或上传任务：等待后重试（2026-12-29 转存实测：转存是异步任务，刚转存完立刻删会撞上）
+	P115ErrnoPrevTaskBusy = 990009 // 上一个任务未完成：等待后重试
+	P115ErrnoNoSpace      = 300001 // 空间不足
 )
 
 // shareListLimit 是分享列表每页条数（分页用，110 左右以减少翻页次数，降低风控暴露）。
@@ -117,6 +117,30 @@ type shareEnvelope struct {
 		List  []json.RawMessage `json:"list"`
 		Count json.RawMessage   `json:"count"`
 	} `json:"data"`
+}
+
+// flexString 解析 JSON 字符串或数字为字符串。
+// 115 的 share/snap 条目里 fid/cid/pid 的数字/字符串形态不统一：
+// 实测（2026-12-30）分享根下的文件项为 "cid":0（数字）、目录项为 "cid":"3595..."（字符串）；
+// 用 string 直接解析会让整个条目 Unmarshal 失败并被静默跳过。
+type flexString string
+
+func (f *flexString) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		*f = ""
+		return nil
+	}
+	if strings.HasPrefix(s, `"`) {
+		var v string
+		if err := json.Unmarshal(b, &v); err != nil {
+			return err
+		}
+		*f = flexString(v)
+		return nil
+	}
+	*f = flexString(s)
+	return nil
 }
 
 // rawErrno 把 errno/code 字段（可能是 ""、数字、字符串）解析成 int。
@@ -208,12 +232,12 @@ func (p *P115) ShareSnap(ctx context.Context, cookie string, link ShareLink, cid
 	out := make([]ShareEntry, 0, len(env.Data.List))
 	for _, item := range env.Data.List {
 		var d struct {
-			FID   string          `json:"fid"`
-			CID   string          `json:"cid"`
-			PID   string          `json:"pid"`
+			FID   flexString      `json:"fid"`
+			CID   flexString      `json:"cid"`
+			PID   flexString      `json:"pid"`
 			Name  string          `json:"n"`
 			Size  json.Number     `json:"s"`
-			Pick  string          `json:"pc"`
+			Pick  flexString      `json:"pc"`
 			FC    json.RawMessage `json:"fc"`
 			IsDir json.RawMessage `json:"is_dir"`
 		}
@@ -224,23 +248,25 @@ func (p *P115) ShareSnap(ctx context.Context, cookie string, link ShareLink, cid
 		if raw := strings.Trim(string(d.IsDir), `"`); raw == "true" || raw == "1" {
 			dir = true
 		}
-		if !dir && rawErrno(d.FC) == 0 {
+		// 仅在 fc 字段确实存在且为 0 时按目录判定（空/缺省不能默认成目录）。
+		if fc := strings.Trim(strings.TrimSpace(string(d.FC)), `"`); fc != "" && fc != "null" && rawErrno(d.FC) == 0 {
 			dir = true
 		}
-		if !dir && (d.FID == "" || d.FID == "0") && d.CID != "" {
+		fid, dcid, pid := string(d.FID), string(d.CID), string(d.PID)
+		if !dir && (fid == "" || fid == "0") && dcid != "" {
 			dir = true
 		}
-		id := d.FID
-		if dir && d.CID != "" {
-			id = d.CID
+		id := fid
+		if dir && dcid != "" {
+			id = dcid
 		}
-		parent := d.PID
+		parent := pid
 		if parent == "" {
 			// 文件项的 cid 是父目录；目录项用请求 cid 兜底。
 			if dir {
 				parent = cid
 			} else {
-				parent = d.CID
+				parent = dcid
 			}
 		}
 		e := ShareEntry{ID: id, Name: d.Name, IsDir: dir, ParentCID: parent}

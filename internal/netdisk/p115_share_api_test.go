@@ -245,3 +245,27 @@ func asAPIErr(err error, target **ErrP115API) bool {
 	}
 	return false
 }
+
+// 实测（2026-12-30）：115 share/snap 根层文件项的 "cid" 是数字 0（不是字符串），
+// 目录项 cid 是字符串；若按 string 解析会让整条被静默跳过。
+func TestShareSnapNumericFields(t *testing.T) {
+	p := newShareServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"state":true,"errno":0,"error":"","data":{"count":2,"list":[
+			{"cid":"3595176278333851012","fc":0,"n":"sub","pid":"0","s":1024},
+			{"cid":0,"fc":1,"fid":"3595176285548053914","n":"probe-a.bin","s":2048}
+		]}}`))
+	})
+	entries, err := p.ShareSnap(context.Background(), "UID=1", ShareLink{ShareCode: "swli", ReceiveCode: "bdb7"}, "0", 0, 0)
+	if err != nil {
+		t.Fatalf("ShareSnap 失败: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("应解析出 2 项（文件项 cid 为数字 0 不能丢），得到 %d: %+v", len(entries), entries)
+	}
+	if !entries[0].IsDir || entries[0].ID != "3595176278333851012" || entries[0].Name != "sub" || entries[0].ParentCID != "0" {
+		t.Fatalf("目录项解析不对: %+v", entries[0])
+	}
+	if entries[1].IsDir || entries[1].ID != "3595176285548053914" || entries[1].Name != "probe-a.bin" || entries[1].Size != 2048 || entries[1].ParentCID != "0" {
+		t.Fatalf("文件项解析不对: %+v", entries[1])
+	}
+}

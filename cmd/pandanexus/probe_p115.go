@@ -36,12 +36,15 @@ func runProbeP115(args []string) error {
 	writeUpload := fs.Int64("write-upload", 0, "写接口实测：上传指定字节数的随机测试文件（如 4194304），随后校验并清理")
 	rmPath := fs.String("rm", "", "删除 115 指定绝对路径（文件或目录，进回收站）")
 	upload4 := fs.Int64("upload4", 0, "4.0 分片/秒传路径实测：上传指定字节数的随机测试文件（如 10485760），随后校验并清理")
+	shareLive := fs.Bool("share-live", false, "分享侧实测（M-2）：建探针目录/上传测试文件 → share/send 创建分享并打印链接（不自动清理）")
+	shareSnap := fs.String("share-snap", "", "分享侧只读实测（M-2）：打印该分享的 share/snap 原始响应与解析结果（-cid 指定目录）")
+	shareCancel := fs.String("share-cancel", "", "取消指定 share_code 的自建测试分享（share/updateshare action=cancel）")
 	rate := fs.Bool("rate", false, "限速/风控实测（M-4/V-4/V-6）：只读 1/2/4 req/s + 写入建目录/删除，触发风控即中止")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if !*doList && *pick == "" && *writeShare == "" && *writeUpload <= 0 && *upload4 <= 0 && *rmPath == "" && !*rate {
-		return errors.New("probe p115: 至少给 --ls / --pickcode / --write-share / --write-upload / --rate 之一")
+	if !*doList && *pick == "" && *writeShare == "" && *writeUpload <= 0 && *upload4 <= 0 && *rmPath == "" && !*rate && !*shareLive && *shareSnap == "" && *shareCancel == "" {
+		return errors.New("probe p115: 至少给 --ls / --pickcode / --write-share / --write-upload / --share-live / --share-snap / --rate 之一")
 	}
 
 	cfg, err := config.Load(*cfgPath)
@@ -64,8 +67,8 @@ func runProbeP115(args []string) error {
 	if err != nil {
 		return fmt.Errorf("读取 115 Cookie 失败: %w", err)
 	}
-	if upload4Flag := fs.Lookup("upload4"); (upload4Flag != nil && upload4Flag.Value.String() != "0") || *rate || *writeShare != "" {
-		// 大文件分片上传、限速实测与分享转存（接收任务服务端排队 1–2 分钟）耗时超过 60s，不复用全局超时上下文。
+	if upload4Flag := fs.Lookup("upload4"); (upload4Flag != nil && upload4Flag.Value.String() != "0") || *rate || *writeShare != "" || *shareLive || *shareCancel != "" {
+		// 大文件分片上传、限速实测与分享侧写操作耗时可能超过 60s，不复用全局超时上下文。
 		ctx, cancel = context.WithCancel(context.Background())
 		defer cancel()
 	}
@@ -142,6 +145,21 @@ func runProbeP115(args []string) error {
 	}
 	if *writeShare != "" || *writeUpload > 0 {
 		if err := runProbeP115Write(ctx, p, cookie, *writeShare, *writeUpload); err != nil {
+			return err
+		}
+	}
+	if *shareLive {
+		if err := runProbeP115ShareLive(ctx, p, cookie); err != nil {
+			return err
+		}
+	}
+	if *shareSnap != "" {
+		if err := runProbeP115ShareSnap(ctx, p, cookie, *shareSnap, *cid); err != nil {
+			return err
+		}
+	}
+	if *shareCancel != "" {
+		if err := runProbeP115ShareCancel(ctx, p, cookie, *shareCancel); err != nil {
 			return err
 		}
 	}
