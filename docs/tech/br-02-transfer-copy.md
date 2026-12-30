@@ -6,7 +6,7 @@
 | 业务需求 | [BR-2 转存与跨盘复制](../requirements/v2.md#br-2-网盘资源转存与跨盘复制) |
 | 相关议题 | T-3.1 115 客户端、T-3.2 夸克客户端、T-3.3 跨盘复制路径、T-2.4 幂等键、T-2.5 网盘限速、T-3.7 搜盘联动 |
 | 前置验证 | V-4 跨盘复制可行且稳定、V-6 鉴权态可维持 |
-| 阻塞于 | —（限速与接口细节待实测） |
+| 阻塞于 | —（无；M-2/M-3/M-4/V-4/V-6 已真机实测，见下方章节） |
 
 ## 业务约束（不可违反）
 
@@ -86,7 +86,7 @@
 - **风控响应 → 立即停该账号所有任务**（任务落 `rate_limited`，凭据标 `rate_limited`），并在 `account_cooldown` 表持久化冷却：
   阶梯 **60s → 5min → 15min → 30min** 升级，冷却未到期该账号所有任务跳过（不消耗 attempts），到期自动恢复 `ok`；
   下一次成功任务清除升级档位；人工 `UnblockAccount`/重新绑定也清除。进程重启不清零。
-- 可选夜间窗口；具体数值待 V-4 / V-6 实测确定（写入验证项，不写死）。
+- 可选夜间窗口（未做）；数值已由 V-4 / V-6 实测回填（见「M-4 / V-4 / V-6 限速实测」）——默认值保守保留余量。
 
 ### 7. 任务状态机
 
@@ -128,8 +128,8 @@ pending → resolving → transferring → verifying → done
 
 - [x] 115 Cookie 接口清单实测（转存接口、上传端点、目录列表返回结构）—— 2026-12-28 完成，结论见下方「M-2 实测结论」
 - [x] 夸克 Cookie 接口清单实测（转存、下载直链有效期）—— 2026-12-28 完成，结论见下方「M-3 实测结论」
-- [ ] 限速数值（全局间隔、并发、退避上限）→ V-4 / V-6 实测后填
-- [ ] 分片大小实测（建议 4–8 MB 起步）
+- [x] 限速数值（全局间隔、并发、退避上限）→ V-4 / V-6 实测后填（2026-12-29/31，见「M-4 / V-4 / V-6 限速实测」）
+- [x] 分片大小实测（建议 4–8 MB 起步）→ 4.0 分片 `8MiB` 实测（10MiB/700MiB/6GiB，2/88/768 片均通过），`part_size_mb=4` 仅用于下载分片/进度
 
 ## 风险
 
@@ -153,13 +153,16 @@ pending → resolving → transferring → verifying → done
 | HTTP 分片下载器（Range 分片、不支持 Range 视为失败） | ✅ | `internal/transfer/download.go` |
 | 115 适配器：`List`（路径逐级解析 cid）、`VerifyUpload`（目录列表比对大小） | ✅ 真实实现 | `internal/transfer/p115_adapter.go` |
 | 115 适配器：`ShareFiles` / `SaveShare`（share/receive） / `UploadFile`（极简上传 ≤5GiB） / `Delete` | ✅ 真实实现（M-2 已实测回填；`ShareFiles`/`SaveShare` 于 2026-12-30 用自建分享真机闭环） | 同上 + `internal/netdisk/p115_share.go`、`p115_upload.go` |
+| 115 适配器：`Mkdir`（`EnsureDir` 幂等建含父目录）+ `UploadFileMultipart`（4.0 分片/秒传，>5GiB） | ✅ 真实实现（2026-12-29 已真机验证；目录型跨盘依赖） | `internal/transfer/p115_adapter.go`、`internal/netdisk/p115_upload4.go` |
+| 目录型跨盘（空目录子任务：`ShareFile.IsDir` → `Mkdir`，`FilePath` 尾斜杠标记，不下载/不查重） | ✅（2026-12-31，单测 `TestCrossPanEmptyDirSubtask`） | `internal/transfer/adapters.go`、`quark_adapter.go: walkShare`、`service.go: runCrossPan` |
 | 夸克适配器：转存 / 直链 / 删除 | ✅ 真实实现（M-3 已实测回填） | `internal/transfer/quark_adapter.go` |
 | 配置项 `transfer.*`（退避/重试/写间隔/只读间隔/只读并发/分片/中转目录/轮询）与 `netdisk.p115_organize_cid`（115 待整理目录 cid，云离线 `wp_path_id` 单一事实源，默认 `"0"`） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
 | serve 常驻 worker 接线 | ✅ | `cmd/pandanexus/serve.go`、`internal/server/web.go: prepareWeb` |
 | 页面：转存任务（类型选择、尝试次数、耗时、子任务进度/原因） | ✅ | `internal/server/web.go` |
 | 页面：夸克 Cookie 绑定/解绑/状态 | ✅ | `internal/server/netdisk.go`（`POST /netdisk/quark/cookie`、`/netdisk/quark/unbind`） |
-| 单测（幂等键归一、查重 skipped、未实测降级、风控冷却持久化与升级、只读退避重试、写失败需人工、断点续传、风控信号分类） | ✅ 18 项 | `internal/transfer/service_test.go`、`internal/transfer/adapters_test.go` |
-| 离线能力验证（`pandanexus verify` BR-2 相关，88 项全 PASS） | ✅ | `cmd/pandanexus/verify.go` |
+| 单测（幂等键归一、查重 skipped、未实测降级、风控冷却持久化与升级、只读退避重试、写失败需人工、断点续传、风控信号分类、任务隔离中转子目录、空目录子任务） | ✅ 20+ 项 | `internal/transfer/service_test.go`、`internal/transfer/adapters_test.go` |
+| 探针：`probe p115 --rate [--rate-burst]`（限速实测 / V-6 高频试探）、`--write-share`（分享转存实测）、`probe quark --e2e`（独立 `probe-<ts>` 子目录） | ✅（2026-12-30/31 真机跑通） | `cmd/pandanexus/probe_p115_rate.go`、`probe_p115.go`、`probe_quark.go` |
+| 离线能力验证（`pandanexus verify` BR-2 相关，全量 105 项 PASS） | ✅ | `cmd/pandanexus/verify.go` |
 
 ### M-3 实测结论（2026-12-28，夸克真机，Cookie 绑定后）
 
@@ -196,7 +199,7 @@ pending → resolving → transferring → verifying → done
   - 清理：115 目标目录经 `probe p115 --rm` 删除；夸克 `/pandanexus-transfer` 经 `probe quark --delete` 清空；中转目录清理已恢复成功。
   - 观测：worker 日志含任务/文件级开始与结束（`transfer: 任务 N 开始 …` / `transfer: 文件开始 …` / `transfer: 任务 N 结束 state=… elapsed=…`）；`pandanexus transfer --url --dir --kind [--run=false]` 可不经登录态跑转存任务。
 - ~~仍待办：>5GiB 单文件（115 4.0 分片/秒传路径）~~ → 2026-12-29 已实现并真机验证（10MiB / 700MiB / 6GiB 闭环通过，见附录）。
-- ~~仍待办：限速/风控数值（V-4/V-6）压测~~ → 2026-12-29 已实测（`probe p115 --rate`，见下「M-4 限速实测」）；V-6 仅确认分类规则不真机触发。
+- ~~仍待办：限速/风控数值（V-4/V-6）压测~~ → 2026-12-29 已实测（`probe p115 --rate`，见下「M-4 限速实测」）；~~V-6 高频试探~~ → 2026-12-31 `--rate-burst` 实测（至只读 16 req/s、写 100ms 间隔）未触发任何风控响应。
 - ~~仍待办：中转目录清理为「删整个 `/pandanexus-transfer`」~~ → 2026-12-29 已改为**每任务独立中转子目录** `<QuarkTempDir>/task-<taskID>`：`SaveShare` 转存到该子目录、`DownloadURL` 拼 `task-<id>/` 前缀取链、批次成功只 `Delete` 自己的子目录（`service.go` 的 `taskTempRel` / `runCrossPan` / `transferFile`）；`probe quark --e2e` 改用 `probe-<ts>` 子目录，不再误删中转根目录。
 
 ### M-2 收尾：115 分享创建 / share snap 真机实测（2026-12-30，xibei16g）
