@@ -479,6 +479,7 @@ func migratePathCheck(ctx context.Context, cfg config.Config, st *store.Store, r
 			for _, l := range libs {
 				opts.EmbyLibraryPaths = append(opts.EmbyLibraryPaths, l.Locations...)
 			}
+			opts.EmbyLibraryPaths = translateEmbyPaths(opts.EmbyLibraryPaths, cfg.Emby.MediaMount, cfg.Media.Root)
 		}
 	}
 	issues, total, err := library.ScanPaths(ctx, root, st, opts)
@@ -515,6 +516,30 @@ func migratePathCheck(ctx context.Context, cfg config.Config, st *store.Store, r
 		return fmt.Errorf("migrate path-check: 路径失配 %d 条（要求 0）", mismatch)
 	}
 	return nil
+}
+
+// translateEmbyPaths 把 Emby 容器内库路径（受 emby.media_mount 前缀约束）映回宿主媒体根，
+// 例如 media_mount=/media、hostRoot=/opt/pandanexus/media 时 /media/电影 → /opt/pandanexus/media/电影。
+func translateEmbyPaths(paths []string, mediaMount, hostRoot string) []string {
+	mount := strings.TrimRight(strings.TrimSpace(mediaMount), "/")
+	root := strings.TrimRight(strings.TrimSpace(hostRoot), "/")
+	if mount == "" || root == "" {
+		return paths
+	}
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		clean := strings.TrimRight(strings.TrimSpace(p), "/")
+		if clean == mount {
+			out = append(out, root)
+			continue
+		}
+		if strings.HasPrefix(clean, mount+"/") {
+			out = append(out, root+"/"+strings.TrimPrefix(clean, mount+"/"))
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // migrateRulesExport 导出分类规则（数据在 DB），原子写入 --out JSON。

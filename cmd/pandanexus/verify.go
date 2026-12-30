@@ -2672,6 +2672,13 @@ func verifyBR12(ctx context.Context, st *store.Store, v *verifier) {
 		v.check("BR-A11", "媒体根不一致与 rel 越界均记失配",
 			mm2 == 2 && byKind2[library.PathIssueMediaRoot] == 1 && byKind2[library.PathIssueInvalidRelPath] == 1,
 			fmt.Sprintf("mismatch=%d by_kind=%v", mm2, byKind2))
+		translated := translateEmbyPaths([]string{"/media/电视剧", "/media/电影"}, "/media", mediaDir)
+		okLinks, _, _ := library.CheckPaths(mediaDir, []library.StrmLinkRow{{Pickcode: "abc123", RelPath: rel, Mode: "redirect"}}, library.PathCheckOptions{
+			MediaRoot: mediaDir, ExpectRedirect: true, EmbyLibraryPaths: translated,
+		})
+		v.check("BR-A11", "Emby 容器路径经 media_mount 映回宿主根后库路径口径一致",
+			len(okLinks) == 0 && len(translated) == 2 && strings.HasPrefix(translated[0], mediaDir),
+			fmt.Sprintf("translated=%v issues=%d", translated, len(okLinks)))
 
 		// 6) 分类规则导出/幂等导入 + 原子写文件回读（BR-12.7 / T-4.4）
 		rs := organize.RuleSet{Rules: []organize.Rule{
