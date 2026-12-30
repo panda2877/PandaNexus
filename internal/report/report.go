@@ -318,7 +318,10 @@ func Redact(v any) any {
 }
 
 // SaveSnapshot 计算 SHA、落 config_snapshot，返回 id 与 sha。
+// 写入前再统一 Redact 一次：即使调用方传入的 map 里带凭据键，也不会落库（BR-R5）。
 func (s *Service) SaveSnapshot(ctx context.Context, snap Snapshot) (int64, string, error) {
+	snap.Central = redactMap(snap.Central)
+	snap.EmbySwitches = redactMap(snap.EmbySwitches)
 	b, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return 0, "", err

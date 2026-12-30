@@ -2307,6 +2307,89 @@ func verifyBR11(ctx context.Context, st *store.Store, v *verifier) {
 	snaps, _ := st.LatestConfigSnapshots(ctx, 2)
 	diffs, _ := report.DiffSnapshots(a.ContentJSON, snaps[0].ContentJSON)
 	v.check("BR-11", "快照差异可对比", len(diffs) > 0, fmt.Sprintf("diffs=%v", diffs))
+
+	// BR-11.4：真实采集 + 脱敏 + API（独立临时库）
+	snapDir, _ := os.MkdirTemp("", "pandanexus-verify-snapshots-*")
+	defer os.RemoveAll(snapDir)
+	sst, serr2 := store.Open(filepath.Join(snapDir, "snapshot-verify.db"))
+	if serr2 != nil {
+		v.check("BR-11", "快照验证独立临时库可打开", false, fmt.Sprintf("err=%v", serr2))
+		return
+	}
+	defer sst.Close()
+	_ = sst.Migrate(ctx)
+	_ = sst.UpsertExposureItem(ctx, store.ExposureItem{Service: "emby", Addr: "127.0.0.1:8096", AuthState: "auth", RiskLevel: "low"})
+	_ = sst.ReplaceOrganizeRules(ctx, []store.OrganizeRuleRecord{{Seq: 1, Name: "科幻", WhenJSON: `{"genre":"scifi"}`, Target: "电影/科幻", Enabled: true}})
+	scfg := config.Default()
+	scfg.Data.Dir = snapDir
+	scfg.Proxy.Controller = ""
+	scfg.Search.Sources = nil
+	scfg.Upstream.Feeds = nil
+	scfg.Proxy.ControllerSecret = "VERIFY-PROXY-SECRET"
+	scfg.Emby.APIKey = "VERIFY-EMBY-APIKEY-SECRET"
+	scfg.TMDB.APIKey = "VERIFY-TMDB-APIKEY-SECRET"
+	scfg.Netdisk.P115Cookie = "VERIFY-P115-COOKIE-SECRET"
+	scfg.Netdisk.QuarkCookie = "VERIFY-QUARK-COOKIE-SECRET"
+	scfg.Notifier.AstrBot.APIKey = "VERIFY-ASTRBOT-APIKEY-SECRET"
+	real := report.CollectSnapshot(ctx, report.SnapshotOptions{Config: scfg, Store: sst})
+	rsvc2 := report.NewService(sst, report.Config{Dir: snapDir})
+	rid, rsha, rerr := rsvc2.SaveSnapshot(ctx, real)
+	rsnap, rgerr := sst.GetConfigSnapshot(ctx, rid)
+	leak := false
+	for _, secret := range []string{"VERIFY-PROXY-SECRET", "VERIFY-EMBY-APIKEY-SECRET", "VERIFY-TMDB-APIKEY-SECRET", "VERIFY-P115-COOKIE-SECRET", "VERIFY-QUARK-COOKIE-SECRET", "VERIFY-ASTRBOT-APIKEY-SECRET"} {
+		if strings.Contains(rsnap.ContentJSON, secret) {
+			leak = true
+		}
+	}
+	collectedOK := rerr == nil && rgerr == nil && rid > 0 && rsha != "" && !leak &&
+		strings.Contains(rsnap.ContentJSON, "\"central\"") && strings.Contains(rsnap.ContentJSON, "emby") &&
+		strings.Contains(rsnap.ContentJSON, "科幻") && strings.Contains(rsnap.ContentJSON, "\"proxy_subscription_summary\"")
+	v.check("BR-11", "真实采集配置快照并脱敏不含凭据", collectedOK, fmt.Sprintf("id=%d leak=%v content=%s", rid, leak, firstN(rsnap.ContentJSON, 200)))
+
+	// HTTP API：匿名 401，登录后可用，diff 可对比。
+	srv := server.New(scfg, sst, "verify")
+	recAnon := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recAnon, httptest.NewRequest(http.MethodGet, "/api/v1/snapshots", nil))
+	recAnonPost := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recAnonPost, httptest.NewRequest(http.MethodPost, "/api/v1/snapshots", nil))
+	v.check("BR-11", "快照 API 匿名 401", recAnon.Code == http.StatusUnauthorized && recAnonPost.Code == http.StatusUnauthorized, fmt.Sprintf("get=%d post=%d", recAnon.Code, recAnonPost.Code))
+	setupReq := httptest.NewRequest(http.MethodPost, "/setup", strings.NewReader("username=verifyadmin&password=Password123"))
+	setupReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	setupRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(setupRec, setupReq)
+	loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=verifyadmin&password=Password123"))
+	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginRec, loginReq)
+	sess := &http.Cookie{}
+	if cs := loginRec.Result().Cookies(); len(cs) > 0 {
+		sess = cs[0]
+	}
+	authDo := func(method, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		if sess.Value != "" {
+			r.AddCookie(sess)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, r)
+		return rec
+	}
+	recCreate := authDo(http.MethodPost, "/api/v1/snapshots")
+	recList := authDo(http.MethodGet, "/api/v1/snapshots")
+	v.check("BR-11", "快照 API 登录后可用（创建/列表）", sess.Value != "" && recCreate.Code == http.StatusCreated && recList.Code == http.StatusOK && strings.Contains(recList.Body.String(), "\"items\""), fmt.Sprintf("create=%d list=%d", recCreate.Code, recList.Code))
+	scfg.Server.Addr = "127.0.0.1:19999"
+	real2 := report.CollectSnapshot(ctx, report.SnapshotOptions{Config: scfg, Store: sst})
+	rid2, _, rerr2 := rsvc2.SaveSnapshot(ctx, real2)
+	v.check("BR-11", "第二次真实采集可落库（配置变更后）", rerr2 == nil && rid2 > rid, fmt.Sprintf("id1=%d id2=%d err=%v", rid, rid2, rerr2))
+	var diffResp struct {
+		Equal bool     `json:"equal"`
+		Diff  []string `json:"diff"`
+	}
+	recDiff := authDo(http.MethodGet, fmt.Sprintf("/api/v1/snapshots/diff?a=%d&b=%d", rid, rid2))
+	_ = json.Unmarshal(recDiff.Body.Bytes(), &diffResp)
+	v.check("BR-11", "快照 diff API 可对比两份快照", recDiff.Code == http.StatusOK && !diffResp.Equal && len(diffResp.Diff) > 0, fmt.Sprintf("code=%d equal=%v diffs=%d", recDiff.Code, diffResp.Equal, len(diffResp.Diff)))
+	recPage := authDo(http.MethodGet, "/snapshots")
+	v.check("BR-11", "快照 SSR 页面可打开", recPage.Code == http.StatusOK && strings.Contains(recPage.Body.String(), "配置快照"), fmt.Sprintf("code=%d", recPage.Code))
 }
 
 // ---------- BR-12 ----------
@@ -2326,6 +2409,13 @@ func verifyBR12(ctx context.Context, st *store.Store, v *verifier) {
 	red := report.Redact(map[string]any{"quark_cookie": "secret-value"})
 	b, _ := jsonString(red)
 	v.check("BR-12", "迁移快照不含凭据明文", !strings.Contains(b, "secret-value"))
+}
+
+func firstN(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }
 
 func jsonString(v any) (string, error) {

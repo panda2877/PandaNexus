@@ -82,6 +82,7 @@ const layoutHead = `<!doctype html>
     <a href="/capacity" class="{{if eq .Nav "capacity"}}cur{{end}}">容量</a>
     <a href="/onboard" class="{{if eq .Nav "onboard"}}cur{{end}}">客户端接入</a>
     <a href="/reports" class="{{if eq .Nav "reports"}}cur{{end}}">报告</a>
+    <a href="/snapshots" class="{{if eq .Nav "snapshots"}}cur{{end}}">快照</a>
   </nav>
   <form class="inline" method="post" action="/logout" style="margin-left:auto"><button>退出</button></form>
 </header>{{end}}
