@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"pandanexus/internal/auth"
@@ -1871,10 +1872,33 @@ func verifyBR8(ctx context.Context, st *store.Store, v *verifier) {
 
 func verifyBR9(ctx context.Context, st *store.Store, v *verifier, root string) {
 	fmt.Println("BR-9 容量")
-	mgr := health.NewManager(st, []health.Notifier{health.NewFakeNotifier("cap")})
+	// 全部断言跑在独立临时库 + 临时媒体根上：不往传入的生产库（--db）写假容量快照，
+	// 避免污染 /health 与 /capacity 的真实展示（历史上假桩曾写进生产 capacity_snapshot）。
+	dir, derr := os.MkdirTemp("", "pandanexus-verify-br9-*")
+	if derr != nil {
+		v.check("BR-9", "创建临时容量库目录", false, derr.Error())
+		return
+	}
+	defer os.RemoveAll(dir)
+	capSt, oerr := store.Open(filepath.Join(dir, "br9.db"))
+	if oerr != nil {
+		v.check("BR-9", "打开临时容量库", false, oerr.Error())
+		return
+	}
+	defer capSt.Close()
+	if merr := capSt.Migrate(ctx); merr != nil {
+		v.check("BR-9", "迁移临时容量库", false, merr.Error())
+		return
+	}
+	mediaRoot := filepath.Join(dir, "media")
+	_ = os.MkdirAll(mediaRoot, 0o755)
+	preCaps, _ := st.LatestCapacity(ctx) // 传入生产库可能已有历史假快照，这里只断言本次不新增
+	_ = os.WriteFile(filepath.Join(mediaRoot, "demo.strm"), []byte("http://example.invalid/play\n"), 0o644)
+
+	mgr := health.NewManager(capSt, []health.Notifier{health.NewFakeNotifier("cap")})
 	p115 := &vP115{quotaTot: 1000, quotaUsed: 500}
 	quark := &vQuark{}
-	svc := capacity.NewService(st, p115, quark, mgr, root, capacity.Config{})
+	svc := capacity.NewService(capSt, p115, quark, mgr, mediaRoot, capacity.Config{})
 	snaps, err := svc.Snapshot(ctx)
 	v.check("BR-9", "容量快照采集成功", err == nil && len(snaps) >= 4, fmt.Sprintf("err=%v n=%d", err, len(snaps)))
 	targets := map[string]bool{}
@@ -1882,109 +1906,179 @@ func verifyBR9(ctx context.Context, st *store.Store, v *verifier, root string) {
 		targets[s.Target] = true
 	}
 	v.check("BR-9", "覆盖 115/夸克/宿主盘/索引体积", targets[capacity.Target115] && targets[capacity.TargetQuark] && targets[capacity.TargetDisk] && targets[capacity.TargetIndex])
-	// 配额缓存：第二次调用不重复请求
-	calls := 0
-	qp := &countingQuota{n: &calls, total: 1000, used: 500}
-	svc2 := capacity.NewService(st, qp, nil, mgr, root, capacity.Config{QuotaTTL: 30 * time.Minute})
-	_, _ = svc2.Snapshot(ctx)
-	_, _ = svc2.Snapshot(ctx)
-	v.check("BR-9", "配额查询按 TTL 缓存不重复调用", calls == 1, fmt.Sprintf("calls=%d", calls))
-	// 高水位告警：宿主磁盘阈值（≥80% warning，≥90% critical）
-	qp2 := &countingQuota{n: &calls, total: 100, used: 95}
-	mgr2 := health.NewManager(st, []health.Notifier{health.NewFakeNotifier("cap2")})
-	svc3 := capacity.NewService(st, qp2, nil, mgr2, root, capacity.Config{})
-	snaps3, _ := svc3.Snapshot(ctx)
-	var diskPct float64
-	for _, s := range snaps3 {
-		if s.Target == capacity.TargetDisk && s.Total > 0 {
-			diskPct = float64(s.Used) / float64(s.Total) * 100
-		}
+	// 配额缓存（BR-R1）：TTL 内只调用一次 provider，不重复打网盘。
+	// 用独立临时库：上面 svc 已在 capSt 里落了 p115 快照，TTL 判定以库内 captured_at 为准，
+	// 复用同一库会让第二次调用直接命中缓存而看不到 provider 调用。
+	ttlSt, ttlErr := store.Open(filepath.Join(dir, "br9ttl.db"))
+	if ttlErr == nil {
+		ttlErr = ttlSt.Migrate(ctx)
 	}
-	allAlerts, _ := st.ListAlertStates(ctx, "")
-	var diskAlertOpen bool
-	var diskAlertDetail string
-	for _, a := range allAlerts {
-		if a.DedupeKey == "capacity:host_disk" && a.State == "open" {
-			diskAlertOpen = true
-			diskAlertDetail = a.Detail
-		}
+	if ttlErr != nil {
+		v.check("BR-9", "配额 TTL 缓存断言临时库", false, fmt.Sprintf("err=%v", ttlErr))
+	} else {
+		defer ttlSt.Close()
+		calls := 0
+		qp := &countingQuota{n: &calls, total: 1000, used: 500}
+		ttlMgr := health.NewManager(ttlSt, []health.Notifier{health.NewFakeNotifier("cap-ttl")})
+		svc2 := capacity.NewService(ttlSt, qp, nil, ttlMgr, mediaRoot, capacity.Config{QuotaTTL: 30 * time.Minute})
+		_, _ = svc2.Snapshot(ctx)
+		afterFirst := calls
+		_, _ = svc2.Snapshot(ctx)
+		v.check("BR-9", "配额查询按 TTL 缓存不重复调用", afterFirst == 1 && calls == 1,
+			fmt.Sprintf("first=%d afterSecond=%d", afterFirst, calls))
 	}
-	wantDiskAlert := diskPct >= 80
-	v.check("BR-9", "宿主磁盘超阈值触发告警（≥80% warning / ≥90% critical）",
-		(wantDiskAlert && diskAlertOpen) || (!wantDiskAlert && !diskAlertOpen),
-		fmt.Sprintf("disk_used_pct=%.1f alert_open=%v detail=%s", diskPct, diskAlertOpen, diskAlertDetail))
 
-	// 写入一条 no_signal（夸克配额无信号源），供 API/页面断言。
-	_ = st.InsertCapacitySnapshot(ctx, store.CapacitySnapshot{
-		Target: capacity.TargetQuark, Signal: capacity.SignalNoSignal, Source: "quota_api", Detail: "适配器未配置（无信号源）",
+	// 宿主盘阈值告警（BR-9.3）：用真实宿主盘占用率 + 可配阈值（WarnPercent / CriticalPercent）验证
+	// warning / critical / 恢复 resolve 三分支，而非配额假桩（旧断言名不副实）。
+	var fs syscall.Statfs_t
+	diskPct := 0.0
+	if serr := syscall.Statfs(mediaRoot, &fs); serr == nil && fs.Blocks > 0 {
+		bs := float64(fs.Bsize)
+		total := float64(fs.Blocks) * bs
+		used := float64(fs.Blocks-fs.Bfree) * bs
+		diskPct = used / total * 100
+	}
+	alertKey := "capacity:host_disk"
+	findAlert := func() store.AlertState {
+		list, _ := capSt.ListAlertStates(ctx, "")
+		for _, a := range list {
+			if a.DedupeKey == alertKey {
+				return a
+			}
+		}
+		return store.AlertState{}
+	}
+
+	// ① 超阈值 → warning
+	warnSvc := capacity.NewService(capSt, nil, nil, mgr, mediaRoot, capacity.Config{
+		WarnPercent: diskPct - 0.001, CriticalPercent: 101,
 	})
+	_, _ = warnSvc.Snapshot(ctx)
+	wa := findAlert()
+	v.check("BR-9", "宿主盘超阈值触发 warning 告警", wa.State == "open" && wa.Level == health.LevelWarning,
+		fmt.Sprintf("state=%s level=%s", wa.State, wa.Level))
 
-	// GET /api/v1/capacity 与 /capacity 页（匿名 401/303→/login；登录后四目标 + 无信号源）。
+	// ② 回落到阈值以下 → resolve
+	okSvc := capacity.NewService(capSt, nil, nil, mgr, mediaRoot, capacity.Config{
+		WarnPercent: diskPct + 1, CriticalPercent: diskPct + 2,
+	})
+	_, _ = okSvc.Snapshot(ctx)
+	ra := findAlert()
+	v.check("BR-9", "宿主盘占用恢复触发 resolve", ra.State == "resolved" && ra.ResolvedAt != "",
+		fmt.Sprintf("state=%s resolvedAt=%s", ra.State, ra.ResolvedAt))
+
+	// ③ 超更高阈值 → critical
+	critSvc := capacity.NewService(capSt, nil, nil, mgr, mediaRoot, capacity.Config{
+		WarnPercent: diskPct - 0.002, CriticalPercent: diskPct - 0.001,
+	})
+	_, _ = critSvc.Snapshot(ctx)
+	ca := findAlert()
+	v.check("BR-9", "宿主盘超 critical 阈值触发 critical 告警", ca.State == "open" && ca.Level == health.LevelCritical,
+		fmt.Sprintf("state=%s level=%s", ca.State, ca.Level))
+	_, _ = okSvc.Snapshot(ctx) // 收尾恢复，避免临时库留 open 告警
+
+	// 展示层 + API（/api/v1/capacity、/capacity）：全部跑在临时库上。
 	capCfg := config.Default()
+	capCfg.Data.Dir = dir
+	capCfg.Media.Root = mediaRoot
 	capCfg.Search.Sources = nil
-	capSrv := server.New(capCfg, st, "verify")
-	_ = auth.NewService(st, auth.Config{SessionTTL: time.Hour, LockWindow: 15 * time.Minute, MaxFails: 3}).
-		CreateAccount(ctx, "verifyadmin", "Password123")
-	apiUnauth := httptest.NewRecorder()
-	capSrv.Handler().ServeHTTP(apiUnauth, httptest.NewRequest(http.MethodGet, "/api/v1/capacity", nil))
-	pageUnauth := httptest.NewRecorder()
-	capSrv.Handler().ServeHTTP(pageUnauth, httptest.NewRequest(http.MethodGet, "/capacity", nil))
-	loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=verifyadmin&password=Password123"))
-	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	loginRec := httptest.NewRecorder()
-	capSrv.Handler().ServeHTTP(loginRec, loginReq)
-	var capSess *http.Cookie
-	if cs := loginRec.Result().Cookies(); len(cs) > 0 {
-		capSess = cs[0]
-	}
-	apiCode, apiBody, pageCode, pageBody := 0, "", 0, ""
-	if capSess != nil {
-		aReq := httptest.NewRequest(http.MethodGet, "/api/v1/capacity", nil)
-		aReq.AddCookie(capSess)
-		aRec := httptest.NewRecorder()
-		capSrv.Handler().ServeHTTP(aRec, aReq)
-		apiCode, apiBody = aRec.Code, aRec.Body.String()
+	capSrv := server.New(capCfg, capSt, "verify")
 
-		pReq := httptest.NewRequest(http.MethodGet, "/capacity", nil)
-		pReq.AddCookie(capSess)
-		pRec := httptest.NewRecorder()
-		capSrv.Handler().ServeHTTP(pRec, pReq)
-		pageCode, pageBody = pRec.Code, pRec.Body.String()
+	anonAPI := httptest.NewRequest(http.MethodGet, "/api/v1/capacity", nil)
+	anonAPIRec := httptest.NewRecorder()
+	capSrv.Handler().ServeHTTP(anonAPIRec, anonAPI)
+	v.check("BR-9", "GET /api/v1/capacity 匿名返回 401", anonAPIRec.Code == http.StatusUnauthorized,
+		fmt.Sprintf("code=%d", anonAPIRec.Code))
+
+	anonPage := httptest.NewRequest(http.MethodGet, "/capacity", nil)
+	anonPageRec := httptest.NewRecorder()
+	capSrv.Handler().ServeHTTP(anonPageRec, anonPage)
+	v.check("BR-9", "GET /capacity 匿名跳转登录页",
+		anonPageRec.Code == http.StatusSeeOther && anonPageRec.Header().Get("Location") == "/login",
+		fmt.Sprintf("code=%d loc=%s", anonPageRec.Code, anonPageRec.Header().Get("Location")))
+
+	// 首次设置 + 登录拿会话 Cookie。
+	var sessCookie *http.Cookie
+	for _, req := range []*http.Request{
+		httptest.NewRequest(http.MethodPost, "/setup", strings.NewReader("username=verifyadmin&password=Password123")),
+		httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=verifyadmin&password=Password123")),
+	} {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		capSrv.Handler().ServeHTTP(rec, req)
+		if req.URL.Path == "/login" {
+			if cs := rec.Result().Cookies(); len(cs) > 0 {
+				sessCookie = cs[0]
+			}
+		}
 	}
-	v.check("BR-9", "/api/v1/capacity 匿名 401", apiUnauth.Code == http.StatusUnauthorized, fmt.Sprintf("code=%d", apiUnauth.Code))
-	v.check("BR-9", "/capacity 匿名 303 → /login",
-		pageUnauth.Code == http.StatusSeeOther && pageUnauth.Header().Get("Location") == "/login",
-		fmt.Sprintf("code=%d loc=%s", pageUnauth.Code, pageUnauth.Header().Get("Location")))
-	var capPayload struct {
-		Items []server.CapacityJSON `json:"items"`
+	authed := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		if sessCookie != nil {
+			r.AddCookie(sessCookie)
+		}
+		rec := httptest.NewRecorder()
+		capSrv.Handler().ServeHTTP(rec, r)
+		return rec
 	}
-	_ = json.Unmarshal([]byte(apiBody), &capPayload)
-	capTargets := map[string]bool{}
-	for _, it := range capPayload.Items {
-		capTargets[it.Target] = it.UsedHuman != "" || it.NoSignal
+
+	apiRec := authed("/api/v1/capacity")
+	var capResp struct {
+		Items []struct {
+			Target      string  `json:"target"`
+			Label       string  `json:"label"`
+			Total       int64   `json:"total"`
+			Used        int64   `json:"used"`
+			Free        int64   `json:"free"`
+			UsedPercent float64 `json:"used_percent"`
+			UsedHuman   string  `json:"used_human"`
+			Source      string  `json:"source"`
+			Signal      string  `json:"signal"`
+			Detail      string  `json:"detail"`
+			CapturedAt  string  `json:"captured_at"`
+			NoSignal    bool    `json:"no_signal"`
+		} `json:"items"`
 	}
-	v.check("BR-9", "/api/v1/capacity 登录后返回四目标及人类可读字段",
-		apiCode == http.StatusOK && len(capPayload.Items) == 4 &&
-			capTargets[capacity.Target115] && capTargets[capacity.TargetQuark] && capTargets[capacity.TargetDisk] && capTargets[capacity.TargetIndex],
-		fmt.Sprintf("code=%d items=%d body=%s", apiCode, len(capPayload.Items), capBodyPreview(apiBody)))
-	v.check("BR-9", "/capacity 页登录后 200 且渲染四目标与「无信号源」",
-		pageCode == http.StatusOK && strings.Contains(pageBody, "115 配额") && strings.Contains(pageBody, "夸克配额") &&
+	_ = json.Unmarshal(apiRec.Body.Bytes(), &capResp)
+	gotTarget := map[string]bool{}
+	fieldsOK := true
+	for _, it := range capResp.Items {
+		gotTarget[it.Target] = true
+		if it.Source == "" || it.CapturedAt == "" || it.Label == "" {
+			fieldsOK = false
+		}
+	}
+	hasQuarkNoSignal := false
+	for _, it := range capResp.Items {
+		if it.Target == capacity.TargetQuark && it.NoSignal && it.Signal == capacity.SignalNoSignal && it.UsedHuman != "0" {
+			hasQuarkNoSignal = true
+		}
+	}
+	v.check("BR-9", "GET /api/v1/capacity 登录后 200 返回四目标与字段",
+		apiRec.Code == http.StatusOK && len(capResp.Items) == 4 && fieldsOK &&
+			gotTarget[capacity.Target115] && gotTarget[capacity.TargetQuark] &&
+			gotTarget[capacity.TargetDisk] && gotTarget[capacity.TargetIndex],
+		fmt.Sprintf("code=%d items=%d", apiRec.Code, len(capResp.Items)))
+	v.check("BR-9", "/api/v1/capacity 无信号源目标标 no_signal 且不显示 0", hasQuarkNoSignal)
+
+	pageRec := authed("/capacity")
+	pageBody := pageRec.Body.String()
+	v.check("BR-9", "GET /capacity 登录后 200 渲染四目标与「无信号源」",
+		pageRec.Code == http.StatusOK &&
+			strings.Contains(pageBody, "115 配额") && strings.Contains(pageBody, "夸克配额") &&
 			strings.Contains(pageBody, "宿主磁盘") && strings.Contains(pageBody, "媒体库索引") &&
-			strings.Contains(pageBody, "无信号源") && strings.Contains(pageBody, "适配器未配置"),
-		fmt.Sprintf("code=%d", pageCode))
+			strings.Contains(pageBody, "无信号源"),
+		fmt.Sprintf("code=%d", pageRec.Code))
+
+	// 兜底：确认没往传入库写假快照（只比对本次前后行数，兼容历史遗留行）。
+	afterCaps, _ := st.LatestCapacity(ctx)
+	v.check("BR-9", "BR-9 断言未向传入库新增容量快照", len(afterCaps) == len(preCaps),
+		fmt.Sprintf("before=%d after=%d", len(preCaps), len(afterCaps)))
 }
 
 type countingQuota struct {
 	n           *int
 	total, used int64
-}
-
-func capBodyPreview(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 160 {
-		return s[:160] + "…"
-	}
-	return s
 }
 
 func (q *countingQuota) Quota(_ context.Context) (int64, int64, error) {
