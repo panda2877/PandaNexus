@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | ⏸ 挂起（2026-12-31 用户定：当前阶段只在公网服务器 xibei16g 部署，不迁盒子；方案已定稿，快照/回滚能力已就绪，待用户主动提出迁移后恢复推进） |
+| 状态 | ⏸ 挂起（2026-12-31 用户定：当前阶段只在公网服务器 xibei16g 部署，不迁盒子；方案已定稿，**实现能力已就绪**（快照/回滚预案/目录摘要/进度指纹与保留率/路径失配检查/规则导出导入 + `pandanexus migrate` CLI，verify BR-12 共 13 条断言），待用户主动提出迁移后恢复推进） |
 | 业务需求 | [BR-12 迁移与切换](../requirements/v2.md#br-12-迁移与切换) |
 | 相关议题 | T-4.3 Emby 数据迁移、T-4.4 分类规则迁移、T-4.5 代理配置迁移、T-4.6 回滚机制、T-1.1 宿主系统 |
 | 前置验证 | **V-3 观看记录与收藏可跨实例迁移** |
@@ -62,6 +62,38 @@
 - BR-A10：观看进度可续、收藏可见（逐项抽查，保留率 100%）
 - BR-A11：路径失配条目数 0
 - 演练报告作为验收材料（BR-12.5）
+
+### 6. 实现落地（2026-12-31，代码能力就绪；实际迁移未启动）
+
+> 按用户决定（当前只在 xibei16g 部署、不迁盒子），**只落地可复用的迁移/回滚工具与离线断言**，不执行任何实际迁移；全部操作对旧环境只读。
+
+| 能力 | 实现 | 说明 |
+|---|---|---|
+| 迁移前现状快照（BR-12.3） | `internal/report/migration.go`（`MigrationSnapshotInput` / `BuildMigrationSnapshot` / `MigrationSnapshotFromStore`）+ `report.Service.SaveSnapshot`（落 `config_snapshot`、算 SHA） | 复用 BR-11 脱敏（键名 cookie/password/secret/token/apikey/webhook 一律 `***`），文本层再擦 `cookie=...` 等赋值；覆盖中枢配置、Emby 不变量开关与库路径、暴露面、分类规则、代理摘要、Emby 数据摘要、文件共享摘要 |
+| Emby 配置目录摘要 | `internal/embyclient/migrate.go`：`ConfigDirDigest` / `ConfigDirDigestWithOptions` | 逐文件 sha256 + 排序树摘要，默认排除 cache/log/logs/transcodes；空目录报错 |
+| Emby 观看进度/收藏（V-3 / BR-A10） | `internal/embyclient/migrate.go`：`ExtractProgress`（只读 GET `/Users` + `/Users/{id}/Items` 分页）、`ProgressDigest`（按 `(UserID, ItemID)` 稳定排序）、`DiffProgress`（missing/changed/extra）、`RetentionRate`、`BuildRetentionReport` | 保留率 `Matched / BeforeCount`（BeforeCount=0 记 1.0）；API Key 只在 `X-Emby-Token` 头、错误文本打码；`ReadApiKeyFromAuthDB` 可在 `emby.api_key` 为空时从 authentication.db 取回 |
+| 分类规则迁移（T-4.4） | `internal/organize/rules_export.go`：`ExportRules` / `WriteRulesFile`（临时文件+fsync+rename 原子写）/ `ImportRules`（事务全量替换幂等） | 规则数据源为 DB `organize_rule` |
+| 路径失配检查（BR-12.2 / BR-A11） | `internal/library/pathcheck.go`：`CheckPaths`（root/rel 越界、.strm 存在/可读/非空、redirect `/play/<pickcode>`、Emby 库路径边界）、`ScanPaths`（复用 store 行）、`SummarizePathIssues` | 失配 Kind：`invalid_root`/`media_root`/`invalid_rel_path`/`strm_missing`/`strm_unreadable`/`strm_empty`/`redirect_mismatch`/`emby_library_path` |
+| 回滚预案（BR-12.4 / BR-12.6） | `internal/report/migration.go`：`BuildRollbackPlan`（6 步，全部 `ReadOnlyOnOldEnv=true`，含 `DiffSnapshots` 差异清单）+ `RollbackPlanMarkdown` | 步骤：停新宿主 → 基线快照还原新宿主配置 → 核对快照差异 → frp 入口切回旧环境 → 只读校验旧环境 healthz/api/v1/health 与快照 SHA → 确认旧环境保持可运行且零写 |
+| 迁移运行记录 | `internal/store/ext_migration.go`：`migration_run` / `migration_check`（`CreateMigrationRun` / `FinishMigrationRun` / `AddMigrationCheck` / `ListMigrationRuns` / `ListMigrationChecks`） | CLI 每次执行都落一条运行记录，验收断言落 `migration_check` |
+| 运维 CLI | `cmd/pandanexus/migrate.go`：`migrate --action snapshot|rollback-plan|emby-digest|emby-progress|progress-diff|path-check|rules-export|rules-import|runs` | `progress-diff` 低于 `--min-rate`（默认 1.0）返回非 0；`path-check` 失配 >0 返回非 0 |
+| 离线断言 | `cmd/pandanexus/verify.go` `verifyBR12` | 共 12 条：快照保存回读/自比无差异/不含凭据明文、回滚预案旧环境零写、进度指纹摘要稳定与保留率 100%（BR-A10）、保留率下降并列出差异字段、配置目录摘要稳定排除 cache、路径对齐/缺失/媒体根不一致/rel 越界（BR-A11）、规则导出幂等导入/原子文件回读、迁移运行记录回读、任意敏感键脱敏 |
+
+CLI 用法：
+
+```bash
+pandanexus migrate --config /opt/pandanexus/config.yaml --action snapshot [--emby-dir /var/lib/emby] [--share-config /etc/samba/smb.conf] [--json]
+pandanexus migrate --config /opt/pandanexus/config.yaml --action rollback-plan --baseline 1 [--current 2] [--out rollback.md] [--format md|json]
+pandanexus migrate --config /opt/pandanexus/config.yaml --action emby-digest --dir /var/lib/emby [--exclude cache,logs] [--json]
+pandanexus migrate --config /opt/pandanexus/config.yaml --action emby-progress --out before.json [--emby-auth-db /var/lib/emby/data/authentication.db]
+pandanexus migrate --config /opt/pandanexus/config.yaml --action progress-diff --before before.json --after after.json [--min-rate 1.0] [--json]
+pandanexus migrate --config /opt/pandanexus/config.yaml --action path-check [--root /opt/pandanexus/media] [--expect-redirect] [--json]
+pandanexus migrate --config /opt/pandanexus/config.yaml --action rules-export --out rules.json
+pandanexus migrate --config /opt/pandanexus/config.yaml --action rules-import --file rules.json
+pandanexus migrate --config /opt/pandanexus/config.yaml --action runs [--limit 30] [--json]
+```
+
+尚未落地（属实际迁移时动作，不在本次范围）：真实宿主切换与 frp 切流、Emby 配置目录整体搬、代理配置/订阅导出（缺技术信息 4）、V-3 真机实测、演练环境执行。
 
 ## 关键决策记录
 

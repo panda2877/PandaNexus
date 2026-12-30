@@ -21,7 +21,7 @@
 **整体架构**：见 [architecture.md](architecture.md)（运行拓扑、逻辑分层、主干实体 `media_item`、播放链路、故障域、资源预算）。
 **分能力的技术方案**：见 [第 5 节](#5-分能力技术方案)。跨能力域基线见 [cross-cutting.md](cross-cutting.md)。
 **STRM 本地验证计划**：见 [strm-local-validation.md](strm-local-validation.md)。**服务器实战手册（V-1 / M-6）**：见 [strm-verify-runbook.md](strm-verify-runbook.md)。
-**全功能离线验证**：见 [verify-offline.md](verify-offline.md)（`pandanexus verify`，BR-1–BR-12 端到端，**124 项断言全通过**）。
+**全功能离线验证**：见 [verify-offline.md](verify-offline.md)（`pandanexus verify`，BR-1–BR-12 端到端，**220 项断言全通过**）。
 **待办总表**：见 [../todo.md](../todo.md)。
 
 ---
@@ -154,7 +154,7 @@
 | BR-9 | 容量与配额 | [br-09-capacity-quota.md](br-09-capacity-quota.md) | 🟩 已定 + 已落地（容量快照覆盖 115/夸克/宿主盘/索引体积、周期采集 `capacity.Service.Loop` + `capacity.*` 配置段、配额 TTL 以快照表为准（失败也计窗口）、宿主盘与配额同口径阈值告警（`capacity:host_disk`/`capacity:p115`/`capacity:quark`）；`/capacity` 页面 + `GET /api/v1/capacity` + `/health` 容量卡片（人类可读、来源、采集时间、无信号源显式标注）；115/夸克真实配额适配器已实现并由 `capacity.quota_probe` 按供应商开关控制（默认 p115/quark 均 false）；115 `GET /user/space` 与夸克 `GET /member` 字段 2026-12-30 均真机实测命中、生产两家均已开启（M-11 关闭）；`verify` BR-9 断言 12 条） | 盒子磁盘容量待实测（M-10，⏸ 挂起）；磁盘阈值 80%/90% 待实测调参（I-6） |
 | BR-10 | 统一入口与认证 | [br-10-entry-auth.md](br-10-entry-auth.md) | 🟩 已定 + 已落地并部署验证（xibei16g；内置 `pandanexus gateway` 入口、`/setup` 首次建号、`pn_session` 7 天会话、15min/5 次起步指数退避锁定、暴露面清单启动 seed + 自动探活（BR-7 `exposure` 深探测）+ `GET/POST /api/v1/exposures` 人工维护、可信代理感知登录 IP、登录日志；入口 60725 → gateway 8080 → 中枢 8081 → Emby 8096） | M-13 已关闭（`/setup` 自设凭据，无初始凭据交付）；BR-10.6 SSH 仅局域网留待迁回盒子时收窄（公网服务器阶段 SSH 对外 48871 已登记暴露面）；TOTP 未实现（可选） |
 | BR-11 | 报告、留存与配置快照 | [br-11-reporting-snapshot.md](br-11-reporting-snapshot.md) | 🟩 已定 + 已落地并部署验证（主干 `ff1cc86`，xibei16g；BR-7 周期巡检与 patrol 每轮落报告、`/api/v1/reports/day\|export` + `/reports` 回看 + CLI `report`、健康摘要导出按服务过滤、配置快照真实采集脱敏 + `/api/v1/snapshots` + `/snapshots` + CLI `snapshot` + diff、留存配置段 `report.*` + 每日清理文件与 DB + `retention_policy` 落库；`verify` BR-11 28 条 / 全量 PASS=210） | 报告总量上限待实测后调（I-5，已可配） |
-| BR-12 | 迁移与切换 | [br-12-migration.md](br-12-migration.md) | ⏸ **挂起**（2026-12-31 用户定：当前阶段只在 xibei16g 公网部署、不迁盒子）；方案已定稿，快照/回档经 verify 验证 | 恢复时再推：迁移窗口、演练环境、代理订阅地址、V-3 观看记录迁移 |
+| BR-12 | 迁移与切换 | [br-12-migration.md](br-12-migration.md) | ⏸ **挂起**（2026-12-31 用户定：当前阶段只在 xibei16g 公网部署、不迁盒子）；方案已定稿，**实现能力已就绪**（快照/回滚预案/Emby 目录摘要/进度指纹与保留率/路径失配检查/规则导出导入 + `migrate` CLI，verify BR-12 13 条断言） | 恢复时再推：迁移窗口、演练环境、代理订阅地址、V-3 真机实测 |
 
 ### 议题归属对照
 
