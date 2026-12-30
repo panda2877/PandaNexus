@@ -273,7 +273,8 @@ type Transfer struct {
 	PartSizeMB      int    `yaml:"part_size_mb" json:"part_size_mb"`           // 分片大小（MB），默认 4
 	QuarkTempDir    string `yaml:"quark_temp_dir" json:"quark_temp_dir"`       // 夸克中转目录，默认 /pandanexus-transfer
 	PollIntervalSec int    `yaml:"poll_interval_sec" json:"poll_interval_sec"` // worker 轮询间隔（秒），默认 30
-	// NightWindow 是夜间执行窗口（本地时区，"HH:MM-HH:MM"，支持跨午夜如 "23:00-06:00"）：
+	// NightWindow 是夜间执行窗口（"HH:MM-HH:MM"，支持跨午夜如 "23:00-06:00"；
+	// 判定时区见 NightWindowTZ）：
 	// 窗口外 worker 不启动新任务（任务留 pending，到点自动开始）；空 = 不限制（默认）。
 	NightWindow string `yaml:"night_window" json:"night_window"`
 	// NightWindowTZ 是夜间窗口的判定时区（IANA 名如 "Asia/Shanghai"；空 = 服务器本地时区）。

@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"log"
 	"strings"
 	"time"
 
@@ -42,8 +43,16 @@ func FromConfig(c config.Transfer, nd config.Netdisk) Config {
 	if c.PollIntervalSec > 0 {
 		cfg.PollInterval = time.Duration(c.PollIntervalSec) * time.Second
 	}
-	if nw, err := ParseNightWindowIn(c.NightWindow, c.NightWindowTZ); err == nil {
-		cfg.NightWindow = nw
+	// 夜间窗口解析失败**不静默**：写错时区名等会退化成「不限制」= 7×24 全天转存，
+	// 限速保护凭空消失（BR-R1 风控优先）。这里明确记日志（配置加载期的 Validate 也会拦）。
+	if strings.TrimSpace(c.NightWindow) != "" {
+		nw, err := ParseNightWindowIn(c.NightWindow, c.NightWindowTZ)
+		if err != nil {
+			log.Printf("transfer: 夜间窗口配置无效（night_window=%q night_window_tz=%q），按「不限制」处理: %v",
+				c.NightWindow, c.NightWindowTZ, err)
+		} else {
+			cfg.NightWindow = nw
+		}
 	}
 	return cfg
 }

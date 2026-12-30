@@ -4,9 +4,14 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	// 内嵌时区库：night_window_tz 用 time.LoadLocation，不依赖宿主是否装 tzdata
+	// （本包可能被不经 cmd/pandanexus/main.go 的二进制引用）。
+	_ "time/tzdata"
 )
 
-// NightWindow 是「夜间执行窗口」（本地时区，BR-2 可选增强 / BR-R1 风控优先）：
+// NightWindow 是「夜间执行窗口」（默认服务器本地时区，可用 night_window_tz 指定；
+// BR-2 可选增强 / BR-R1 风控优先）：
 // 窗口外 worker 不启动新任务，任务留在 pending，到点自动开始；已在执行的任务跑完当前文件后
 // 下一轮不再启动新任务。空字符串 = 不限制（默认）。
 //

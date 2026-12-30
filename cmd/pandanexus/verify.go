@@ -673,6 +673,12 @@ func verifyBR2(ctx context.Context, st *store.Store, v *verifier) {
 	_, _ = wsvc.RunOnce(ctx)
 	wt2, _ := st.GetTransferTask(ctx, wt.ID)
 	v.check("BR-2", "夜间窗口内自动开始执行", wt2.State == store.TransferDone, "state="+wt2.State)
+	// 夜间窗口的**显式时区**路径（线上用 night_window_tz，判定必须与宿主时区无关）
+	shWin, shErr := transfer.ParseNightWindowIn("02:00-07:00", "Asia/Shanghai")
+	shOut := shWin.Contains(time.Date(2026, 1, 1, 3, 0, 0, 0, time.UTC)) // 北京 11:00 → 窗口外
+	shIn := shWin.Contains(time.Date(2026, 1, 1, 19, 0, 0, 0, time.UTC)) // 北京次日 03:00 → 窗口内
+	v.check("BR-2", "夜间窗口按指定时区判定（night_window_tz，与宿主时区无关）",
+		shErr == nil && !shOut && shIn, fmt.Sprintf("err=%v out=%v in=%v", shErr, shOut, shIn))
 	verifyBR2RateLimit(ctx, st, v, cred)
 }
 
