@@ -147,7 +147,7 @@
 - ✅ HTTP API + SSR 整理页（`/organize`）：`internal/server/organize*.go`
 - ✅ 演示链路：`pandanexus demo p3`（`cmd/pandanexus/demo_p3.go`）
 - ✅ 真机验证（2026-12-30，xibei16g + 真实 115）：181 条待整理全部解析/绑定/移动/刮削完成，落 `电视剧/综艺/坑王驾到 (2016) {tmdbid=74747}/Season 02|03|04`；`files/move`（移动 + 附属文件）真机通过；误整理回滚工具 `pandanexus probe rollback`（`38ad061`）可用
-- 残余：115 媒体库根下旧空目录（`电影/华语`、`电影/未分类`、`剧集/华语`、`未识别`）待清理；旧盒子二级分类规则导出（M-5）待内网读取
+- 不做：115 媒体库根下旧空目录不清理（Emby 不扫无媒体文件的目录，统计读 DB 不读盘）；旧盒子二级分类规则导出（M-5）降级可选并并入 U-2
 
 ## 风险
 

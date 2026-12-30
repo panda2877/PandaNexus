@@ -83,4 +83,4 @@
 - [x] 规则文件：`deploy/rules.json` 已写入服务器 `/opt/pandanexus/rules.json`，`config.yaml` 配 `organize.rules_file`、`series_bindings`（S02/S03/S04 → 坑王驾到 TMDB 74747）、`weights`（contains 0.45 / year_mismatch -0.6 / c.Score 封顶 0.3）
 - [x] 回滚与重跑：新增 `pandanexus probe rollback`（`38ad061`，`P115Mover.MoveFromLibraryToInbox`）把脏目录 181 条移回待整理 → 重跑全部 done：`media_item` 已刮削 181（`电视剧/综艺/坑王驾到 (2016) {tmdbid=74747}/Season 02|03|04`）+ 已入库 1（扬名立万），`organize_task` done 181，`unmatched_item` 0
 - [x] 修复：4 位集号 `S02E0101` → E101（`parse.go` `episodeRe` `\d{1,4}`）；副标题前缀集名匹配（`episode.go` `episodeNameCandidates` 取分隔符前前缀候选，靠唯一命中判定）
-- 残余：115 媒体库根下旧空目录（`电影/华语`、`电影/未分类`、`剧集/华语`、`未识别`）不阻塞，可后续清理；`M-5`（旧盒子二级分类规则导出）仍待内网读取
+- 不做：115 媒体库根下旧空目录（`电影/华语`、`电影/未分类`、`剧集/华语`、`未识别`）**不清理**（Emby 不扫无媒体文件的目录，BR-3 统计读 DB 不读盘）；旧盒子二级分类规则导出（`M-5`）降级为可选并并入 `U-2`，不再作为 BR-3 待办
