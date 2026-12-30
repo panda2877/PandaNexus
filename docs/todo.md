@@ -3,7 +3,7 @@
 > 十二项业务能力（BR-1–BR-12）的技术方案已全部定稿（`docs/tech/`），跨能力选型已确认（`docs/tech/cross-cutting.md`）。
 > 本表汇总所有**还没有结论、需要后续实测或拍板**的项。按「谁能做」分成四类。
 
-最后更新：2026-12-30（BR-4 刮削真机跑通、BR-7 出网管理落地、BR-8 不变量接线并修复两处真实破坏）。
+最后更新：2026-12-31（BR-6 客户端接入 S1–S5 本地落地：配置 LAN/WAN 地址 + onboard 内容 + `/onboard` 页面 + 文档回填；待部署 xibei16g 验证）。
 
 ## 一、需要用户侧动作（阻塞在你这）
 
@@ -38,7 +38,7 @@
 | M-12 | 中枢入口端口号（避开 80/443） | BR-10 |
 | M-13 | 中枢账号创建方式与初始凭据交付 | BR-10 |
 | M-15 ✅ | ~~已刮削 38 条同名误配回滚/重匹配~~ **已解决（2026-12-30）**：按 U-6 口径回滚（`pandanexus probe rollback`：脏目录「电影/华语、电影/未分类、剧集/华语、未识别」181 条移回待整理）→ 重跑 → 全部 181 条落到 `电视剧/综艺/坑王驾到 (2016) {tmdbid=74747}/Season 0N` done + 已刮削；期间修复集号/集名 bug：`S02E0101` 4 位集号（parse.go episodeRe `\d{1,4}`）、副标题前缀集名匹配（episode.go `episodeNameCandidates` 加分隔符前前缀候选，commit `a3ae1e9`）、分类规则对照夹具跟随 U-6（`9c69481`） | BR-3 |
-| M-14 ✅ | Emby 协议路径的具体前缀与客户端配置指引 | BR-6 / BR-10；**结论（2026-12-30）**：入口仅反代一层 `/emby`，客户端地址必须带 `/emby`、公网 `Users/Public` 为 `[]` 需手输账号密码；SenPlayer 配置指引见 `docs/tech/br-08-emby-api-probe.md` |
+| M-14 ✅ | Emby 协议路径的具体前缀与客户端配置指引 | BR-6 / BR-10；**结论（2026-12-30）**：入口仅反代一层 `/emby`，客户端地址必须带 `/emby`、公网 `Users/Public` 为 `[]` 需手输账号密码；**BR-6 已落地（2026-12-31）**：入口形态 `http://103.39.66.167:60725`（frp 60725 → gateway 0.0.0.0:8080 → 中枢 127.0.0.1:8081 → Emby 127.0.0.1:8096），LAN/WAN 由 `server.lan_base_url` / `server.wan_base_url` 配置（内网 `http://172.16.0.13:8080`），`/onboard` 页面 + 二维码 + 配置片段 + 5 分钟自测清单，详见 `docs/tech/br-06-client-onboarding.md`「实现落地」 |
 
 ## 三、动手前必须验证的假设（V 系列）
 
@@ -65,6 +65,8 @@
 | I-8 | agent 转发形态 | 远期，仅接口留位 | BR-7 |
 
 ## 五、最近的下一步
+
+- **BR-6 客户端接入：已本地落地（2026-12-31，S1–S5，本地/主干）**。S1–S3 代码 + S5 文档回填：① 配置 `server.lan_base_url` / `server.wan_base_url`（空回退 `server.base_url`，`EntryBaseURL()` / `LanBase()` / `WanBase()`，`deploy/config.example.yaml` 补示例）；② `internal/onboard/onboard.go` 重写 `Info`（推荐/LAN/WAN 地址、二维码 payload=推荐地址、差异说明、认证方式、地址硬要求、3 类设备步骤、矩阵含家外与局域网行、5 分钟自测清单）与 `Snippet()`；③ `/onboard` SSR 页面（推荐/LAN/WAN 地址、二维码 PNG data URI、差异说明、认证方式、硬要求、各设备步骤、矩阵、配置片段、5 分钟自测清单）；④ 单测 `internal/onboard/onboard_test.go`、`internal/server/web_test.go:TestOnboardPageContent`、`internal/config/config_test.go:TestServerAccessURLs`；`go build/vet/test` 全过，BR-6 断言已扩充，见 `docs/tech/verify-offline.md`。文档：`docs/tech/br-06-client-onboarding.md`（新增「实现落地」、未决问题勾掉入口形态）、`docs/tech/br-08-emby-api-probe.md`（§4 标注已由 BR-6 吸收、内网入口形态更新）、`docs/requirements/v2.md`（BR-6.2 口径对齐）、`docs/tech/README.md`。**待部署 xibei16g 验证**（部署与线上实测由父线程后续补记）；局域网真机客户端实测仍待内网。
 
 - **BR-2 网盘资源转存与跨盘复制：已完结（2026-12-31）**。BR-2.1–BR-2.9 全部落地并真机验证：115/夸克接入（BR-2.1/2.2）、分享链接转存到 115 待整理目录（BR-2.3，真实 196GB 分享全链路跑通）、夸克→115 跨盘单文件/目录（BR-2.4，含空目录子任务）、幂等（BR-2.5，名+大小查重 skipped）、失败重试与退避不触发风控（BR-2.6）、网盘调用受控（BR-2.7，只读 1000ms/写 3000ms/只读并发 1/指数退避，V-4/V-6 实测余量 ≥16×/10×）、跨盘失败不阻塞其余任务（BR-2.8）、夜间执行窗口（BR-2.9，线上北京时间 02:00-08:00，`night_window_tz=Asia/Shanghai`，服务器系统时区已改 Asia/Shanghai）。无遗留待办；「到窗口结束硬停（每文件检查窗口）」经用户确认不做（m02153 前用户答复「不需要 8 点硬停」）。
 
