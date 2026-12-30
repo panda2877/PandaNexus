@@ -41,7 +41,7 @@ ssh xibei16g 'curl -sS http://127.0.0.1:8080/api/v1/config'    # 密钥为 ***
 ssh xibei16g 'curl -sS http://127.0.0.1:8080/ | head -5'       # SSR 首页
 ```
 
-开发期 `server.addr` 只绑 `127.0.0.1:8080`（不直接暴露公网）；需要外部访问时走 SSH 隧道或后续的入口层（Caddy 单端口 + 路径分流，公网只开一个口）。**中枢不代理播放流**（BR-5.2）。
+开发期入口层为内置 `pandanexus gateway`（独立进程 `pandanexus-gateway.service`，`gateway.addr` 默认 `0.0.0.0:8080`），中枢 `server.addr` 只绑 `127.0.0.1:8081`（不直接暴露公网）；公网由 frp `60725` 映射到网关 `8080`，只开入口一个口（线上公网入口 `http://103.39.66.167:60725`、内网 `http://172.16.0.13:8080`）。**中枢不代理播放流**（BR-5.2）。
 
 ## 更新代码
 
@@ -73,7 +73,7 @@ ssh xibei16g 'chmod +x /opt/pandanexus/bin/pandanexus.new && mv -f /opt/pandanex
 
 1. 二进制换成盒子的架构（arm64 / amd64）；
 2. `config.yaml` 里的 `data.dir` / `media.root` 指向盒子的 `/media`（宿主 bind mount），并补上 `emby.base_url`、`proxy.url`、`netdisk.*`；
-3. 入口层（Caddy）在盒子上接管 `/`、`/api/*` → 中枢，`/emby/*` → Emby 8096；公网只由 frpc 映射入口端口。
+3. 入口层（`pandanexus gateway`）在盒子上接管 `/`、`/api/*` → 中枢，`/emby/*` → Emby 8096，`/play/{pickcode}` 换链；公网只由 frpc 映射入口端口。
 
 迁移时按 `docs/tech/architecture.md` 的拓扑对齐，并在 `docs/todo.md` 记录切换日期与回退方式。
 

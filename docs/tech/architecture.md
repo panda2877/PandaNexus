@@ -29,13 +29,13 @@
 
 ```
                 公网（自有 frp 服务器）
-                ├── frps：只转发「中枢入口端口」→ 盒子 Caddy
+                ├── frps：只转发「中枢入口端口」→ 入口网关（pandanexus gateway）
                 └── systemd timer：轻量探活（中枢挂了也能报警，BR-7）
                                   │
  ┌────────────────────────────────┼─────────────────────────────────────┐
  │  8G 盒子（Debian/Ubuntu，容器化，docker compose 声明式）                │
  │                                                                      │
- │  Caddy ── 单端口，路径分流                                            │
+ │  入口网关（pandanexus gateway）── 单端口，路径分流                      │
  │     /、/api/*  ──▶ 中枢                                              │
  │     /emby/*    ──▶ Emby（原样转发，不改认证，不改写 302 Location）      │
  │                                                                      │
@@ -199,7 +199,7 @@ API/入口 ──▶ 领域模块 ──▶ 适配层（p115/quark/tmdb/emby/pan
 | 挂什么 | 已入库内容能播吗 | 系统行为 |
 |---|---|---|
 | 中枢业务进程 | **能**（入口网关是独立进程：`/emby` 反代 + `/play` 换链不依赖中枢；已回写直链的条目连网关也不用） | frps 探活告警；重启后从 SQLite 恢复任务 |
-| Caddy | 不能（入口没了） | 归整机故障域，属已知边界 |
+| 入口网关（pandanexus gateway） | 不能（入口没了） | 归整机故障域，属已知边界 |
 | Emby | 不能（播放入口没了） | 只告警，不做自动配置写入 |
 | 代理 | 能播（115 直连不经代理），刮削/搜盘挂起 | BR-4 `suspended_network`，恢复后续跑 |
 | 115 风控 | 已入库的能播，新任务全停 | 全局熔断 + critical 告警 |
@@ -214,13 +214,13 @@ API/入口 ──▶ 领域模块 ──▶ 适配层（p115/quark/tmdb/emby/pan
 | 中枢（Go 单二进制） | ≤300MB | 已在 cross-cutting 确认 |
 | Emby | 视实例而定 | 禁转码，避免拉流/转码峰值 |
 | 代理（mihomo） | 约 100–200MB | 只给中枢容器提供显式出口 |
-| Caddy | <50MB | 单二进制 |
+| 入口网关（pandanexus gateway） | 独立进程 | Go 单二进制，与中枢共用代码（BR-R4 降级路径） |
 | frpc | <30MB | 只映射中枢入口端口 |
 | 余量 | ≥3GB | 留给页缓存、库扫描峰值、系统 |
 
 ## 11. 部署形态
 
-- `docker compose` 声明式编排（服务：`caddy`、`pandanexus`、`emby`、`clash`、`frpc`）；Samba/NFS 可走宿主服务。
+- `docker compose` 声明式编排（服务：`pandanexus-gateway`、`pandanexus`、`emby`、`clash`、`frpc`）；Samba/NFS 可走宿主服务。开发期 xibei16g 为 systemd 双服务（`pandanexus-gateway` + `pandanexus`）。
 - 卷：`/data`（业务库 + raw + 报告）、`/media`（库视图，`pandanexus` 写、`emby` 读）、`config.yaml`、凭据密钥文件（宿主只读挂载）。
 - 网络：容器间用 compose 内部网络 + 服务名；**中枢出网走显式 HTTP/SOCKS 代理**（容器拿不到透明代理）；115/夸克按实测配置直连（境内）。
 - 公网暴露面：只有 frpc 映射的中枢入口端口。
