@@ -166,6 +166,13 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	// BR-11.2/11.3 报告按日/按服务回看与健康摘要导出（REST，需会话；匿名 401）。
 	s.mux.HandleFunc("GET /api/v1/reports/day", s.withAuth(s.handleAPIReportDay))
 	s.mux.HandleFunc("GET /api/v1/reports/export", s.withAuth(s.handleAPIReportExport))
+	// BR-11.4 配置快照：列表 / 创建 / 详情 / 差异对比 + SSR 页面。
+	s.mux.HandleFunc("GET /api/v1/snapshots", s.withAuth(s.handleAPISnapshots))
+	s.mux.HandleFunc("POST /api/v1/snapshots", s.withAuth(s.handleAPISnapshotCreate))
+	s.mux.HandleFunc("GET /api/v1/snapshots/diff", s.withAuth(s.handleAPISnapshotDiff))
+	s.mux.HandleFunc("GET /api/v1/snapshots/{id}", s.withAuth(s.handleAPISnapshotGet))
+	s.mux.HandleFunc("GET /snapshots", s.withAuth(s.handleSnapshotsPage))
+	s.mux.HandleFunc("POST /snapshots", s.withAuth(s.handleSnapshotCreatePage))
 
 	// BR-3 整理与分类：REST API + SSR 页面。
 	s.registerOrganizeRoutes()

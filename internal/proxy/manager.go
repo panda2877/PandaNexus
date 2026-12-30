@@ -260,3 +260,46 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 	st.Probe = m.Probe(ctx)
 	return st, nil
 }
+
+// Summary 返回出网代理订阅的**脱敏摘要**（BR-11.4）：节点数 / 策略组数 / 规则数。
+// 不含订阅内容、节点地址或任何凭据——只做计数，供配置快照使用。
+func (m *Manager) Summary(ctx context.Context) (groups, nodes, rules int, err error) {
+	if m == nil || m.ctl == nil {
+		return 0, 0, 0, errors.New("proxy: 出网管理未启用")
+	}
+	return Summarize(ctx, m.ctl)
+}
+
+// Summarize 用控制口客户端统计脱敏摘要（节点数 / 策略组数 / 规则数），供 CLI/校验复用。
+func Summarize(ctx context.Context, c *Client) (groups, nodes, rules int, err error) {
+	if c == nil {
+		return 0, 0, 0, errors.New("proxy: 控制口客户端为空")
+	}
+	all, perr := c.Proxies(ctx)
+	if perr != nil {
+		return 0, 0, 0, perr
+	}
+	for _, info := range all {
+		if IsGroupType(info.Type) {
+			groups++
+			continue
+		}
+		if isBuiltinProxy(info.Type) {
+			continue
+		}
+		nodes++
+	}
+	rc, rerr := c.RulesCount(ctx)
+	if rerr != nil {
+		return groups, nodes, 0, rerr
+	}
+	return groups, nodes, rc, nil
+}
+
+func isBuiltinProxy(t string) bool {
+	switch t {
+	case "Direct", "Reject", "RejectDrop", "Pass", "Compatible", "PassRule":
+		return true
+	}
+	return false
+}

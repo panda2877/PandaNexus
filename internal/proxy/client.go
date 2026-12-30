@@ -221,3 +221,18 @@ func truncate(s string, n int) string {
 	}
 	return s[:n] + "…"
 }
+
+// Rules 返回当前生效规则数（mihomo GET /rules；只取条数，不暴露规则内容里的订阅信息）。
+func (c *Client) RulesCount(ctx context.Context) (int, error) {
+	var out struct {
+		Rules []struct {
+			Type    string `json:"type"`
+			Payload string `json:"payload"`
+			Proxy   string `json:"proxy"`
+		} `json:"rules"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/rules", nil, &out); err != nil {
+		return 0, err
+	}
+	return len(out.Rules), nil
+}

@@ -55,6 +55,8 @@ func run(args []string) error {
 		return runPatrol(args[1:])
 	case "report":
 		return runReport(args[1:])
+	case "snapshot":
+		return runSnapshot(args[1:])
 	case "serve":
 		return runServe(args[1:])
 	case "gateway":
@@ -92,6 +94,7 @@ func usage() {
   pandanexus report --config FILE --action day    --day YYYYMMDD [--service S] [--json]   # BR-11.2 按日/按服务回看报告原始记录
   pandanexus report --config FILE --action list   [--limit N] [--json]                    # BR-11 最近报告主记录
   pandanexus report --config FILE --action export --from YYYYMMDD --to YYYYMMDD [--format json|md] [--service S] [--out FILE]  # BR-11.3 导出健康摘要
+  pandanexus snapshot --config FILE [--db FILE] --action save|list|show|diff|export [--id N] [--a N --b N] [--out FILE] [--json]
   pandanexus verify [--db FILE] [--root DIR]
 `)
 }
