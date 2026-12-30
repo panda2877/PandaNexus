@@ -163,10 +163,11 @@
 
 ### C. ⏸ 已挂起（迁盒子时一并处理，**不作为待办**）
 
-以下 10 项全部与「迁回盒子 / 连内网」绑定，当前阶段只在公网服务器 xibei16g 部署；**它们不计入待办，也不需要你做任何动作**。原表与本文下方章节仍保留原文可追溯，行首已标 ⏸。
+以下挂起项均与「迁回盒子 / 连内网」或实际迁移绑定，当前阶段只在公网服务器 xibei16g 部署；**它们不计入待办，也不需要你做任何动作**。原表与本文下方章节仍保留原文可追溯，行首已标 ⏸。
 
 | 项 | 挂起原因 |
 |---|---|
+| ⏸ BR-12 实际迁移与演练（开发侧已收口，无代码待办：`migrate` 工具链 / verify 14 条断言 / 文档均完成并部署验证） | 用户定当前不迁盒子；恢复时按 `docs/tech/br-12-migration.md` 执行实际迁移/切流/演练 |
 | ⏸ U-2 回内网采集现网配置（115/夸克 Cookie、分类规则导出、订阅与规则集） | 迁移时做 |
 | ⏸ U-3 提供代理订阅地址与规则集来源 | 迁移时做 |
 | ⏸ U-4 迁移窗口具体时间 / ⏸ U-5 非生产演练环境 | 迁移时做 |
@@ -248,4 +249,4 @@
 
 - **部署记录（2026-12-30 23:17 CST，commit `a0cadea`，xibei16g）**：**BR-9 M-11 关闭：115 配额真机实测命中，`capacity.quota_probe.p115` 生产开启（两家全开）**。改动：`cmd/pandanexus/probe_p115.go` 新增 `--space`（只读配额实测，M-11 工具）；生产 config 改 `capacity.quota_probe.p115: true`（备份 `config.yaml.bak-br9-p115`）。真机：`probe p115 --space` → `total=73,010,231,902,208` / `used=3,024,969,253,519` / `free=69,985,262,648,689`（≈66.4 TiB / 2.75 TiB，端点 `GET {webBase}/user/space?t=` 与字段确认；115 凭据在加密凭据库 `credential.name='p115'`，状态 ok —— 此前「生产未绑定 115 凭据」的说法有误）；重启后启动日志「配额探测 p115=true quark=true」，23:27 CST 周期采集写入 `capacity_snapshot`：`p115 signal=ok`（值与 probe 一致）、`quark signal=ok`、`host_disk` 59.9%（余量 41.4 GiB）、`library_index` 2.9 MiB（409 文件/182 strm）；`/healthz` 200、`/api/v1/capacity` 匿名 401、`/capacity` 匿名 303→`/login`。
 
-- **部署记录（2026-12-31，commit `2eb9a7d`，xibei16g）**：**BR-12 迁移与切换工具链上线（`migrate` CLI + `verifyBR12` 13 条离线断言 + 路径失配 `media_mount` 映射修复）**。合并 `2eb9a7d`（含 `64cf223` 路径失配检查/规则导出导入、`e973f11` migrate CLI 与 verify 扩展、`1415e54` 文档回填）。本地 `go build ./...`、`go vet ./...`、`go test ./...` 全绿、`verify` **PASS=221 FAIL=0**。真机验证（`sudo -u pandanexus`）：`migrate --action snapshot` 落快照 id 6（sha `4b130027…`）；`emby-digest --dir /opt/pandanexus/data` tree_digest `def1982d…`（13 文件 / 23,968,959 字节）；`emby-progress` 182 条指纹（digest `ebcbf4ce…`），`progress-diff` 保留率 100%（182/182，BR-A10 check ok）；`path-check` 182 条 .strm 失配 0（BR-A11 check ok；首次烟测发现 Emby 容器库路径 `/media/*` 未按 `emby.media_mount` 映回宿主根 `/opt/pandanexus/media`，导致 182 条 `emby_library_path` 误报，已补 `translateEmbyPaths` 修复并复验为 0）；`rules-export` 导出 10 条规则；`rollback-plan --baseline 5` 生成 6 步只读回滚预案；`runs` 回读 migration_run / migration_check。服务重启后 `systemctl is-active` 双 active、`/healthz` ok、`/api/v1/health` status=ok。
+- **部署记录（2026-12-31，commit `2eb9a7d`，xibei16g）**：**BR-12 迁移与切换工具链上线（`migrate` CLI + `verifyBR12` 14 条离线断言 + 路径失配 `media_mount` 映射修复）**。合并 `2eb9a7d`（含 `64cf223` 路径失配检查/规则导出导入、`e973f11` migrate CLI 与 verify 扩展、`1415e54` 文档回填）。本地 `go build ./...`、`go vet ./...`、`go test ./...` 全绿、`verify` **PASS=221 FAIL=0**。真机验证（`sudo -u pandanexus`）：`migrate --action snapshot` 落快照 id 6（sha `4b130027…`）；`emby-digest --dir /opt/pandanexus/data` tree_digest `def1982d…`（13 文件 / 23,968,959 字节）；`emby-progress` 182 条指纹（digest `ebcbf4ce…`），`progress-diff` 保留率 100%（182/182，BR-A10 check ok）；`path-check` 182 条 .strm 失配 0（BR-A11 check ok；首次烟测发现 Emby 容器库路径 `/media/*` 未按 `emby.media_mount` 映回宿主根 `/opt/pandanexus/media`，导致 182 条 `emby_library_path` 误报，已补 `translateEmbyPaths` 修复并复验为 0）；`rules-export` 导出 10 条规则；`rollback-plan --baseline 5` 生成 6 步只读回滚预案；`runs` 回读 migration_run / migration_check。服务重启后 `systemctl is-active` 双 active、`/healthz` ok、`/api/v1/health` status=ok。

@@ -130,7 +130,7 @@
 ## 未决问题
 
 - [x] 分类规则的具体口径（U-6 定稿 2026-12-30）—— `Condition.Kind` 已支持，`DefaultRules()` 落 10 条规则，可用 `organize.rules_file` 覆盖
-- [ ] 现有二级分类规则配置导出（缺技术信息 3，需连盒子读取）
+- [ ] 现有二级分类规则配置导出（缺技术信息 3，需连盒子读取）——**导出/导入工具链已落地**（`pandanexus migrate --action rules-export|rules-import`，幂等，真机导出当前 DB 10 条规则）；旧盒子配置读取执行随 U-2 迁移时做
 - [x] 匹配阈值与候选打分权重 —— `organize.threshold` 默认 0.5，`organize.weights` 默认 exact 1.0·contains 0.45·other 0.2·year_match 0.2·year_mismatch -0.6（仅 movie 生效），外部 Score 封顶 0.3
 - [x] 父栏目绑定 —— `organize.series_bindings`（inbox 子目录/季目录 → TMDB TV ID/剧名等），未绑定走原流程
 - [x] `wp_path_id` / 待整理目录映射 —— 已统一为 `netdisk.p115_organize_cid`（BR-1 云离线与 BR-3 待整理目录单一事实源）；云下载/待整理/已整理三槽位由 `/netdisk` 页界面选择（`app_setting`），config 仅兜底
