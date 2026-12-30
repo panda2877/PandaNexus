@@ -169,7 +169,7 @@
 
 - 入口网关只对 **`/emby` + 一层剩余路径**做 Emby 反代：`/emby/System/Info/Public` → 200；`/System/Info/Public`（无前缀）→ **303 到中枢 `/login`**（不是 Emby）；`/emby/emby/...` 也 200，因为 Emby 自己会再容忍一层前缀（**不可依赖**）。
 - ⇒ **客户端地址必须显式包含 `/emby`**，且**只能含一层**。
-- 公网/局域网：入口同一套地址形态，只是主机端口不同（BR-5 §5）。公网入口 `http://103.39.66.167:60725/emby`（frp `60725` → gateway `0.0.0.0:8080` → 中枢 `127.0.0.1:8081` → Emby `127.0.0.1:8096`）。内网入口形态已定：xibei16g 网卡 IP `172.16.0.13`、gateway 监听 `0.0.0.0:8080`，即 `http://172.16.0.13:8080/emby`，由 `server.lan_base_url` 配置（留空回退 `server.base_url`）；**局域网真机实测待做**。
+- 公网/局域网：入口同一套地址形态，只是主机端口不同（BR-5 §5）。公网入口 `http://103.39.66.167:60725/emby`（frp `60725` → gateway `0.0.0.0:8080` → 中枢 `127.0.0.1:8081` → Emby `127.0.0.1:8096`）。内网入口形态已定：xibei16g 网卡 IP `172.16.0.13`、gateway 监听 `0.0.0.0:8080`，即 `http://172.16.0.13:8080/emby`，由 `server.lan_base_url` 配置（留空回退 `server.base_url`）；**验收以 xibei16g 公网入口为准，不要求盒子/内网实测**。
 - 匿名可探：`GET /emby/System/Info/Public`（200，ServerId 可核对）；`GET /emby/Users/Public` 公网返回 **`[]`**（有密码用户不列）⇒ 登录页/客户端不要指望「自动列出用户」，直接输用户名密码。
 - 鉴权仍由 Emby 负责（`/emby/System/Info`、`/emby/Sessions` 匿名 401，原文透传；入口不改写）。
 
@@ -213,7 +213,7 @@
 | INV-2 初始化写入 | 用户 `panda` 的 6 个转码开关**当前全开**（实测） | 用户开绿灯：要么在 Emby 后台 用户 → `panda` → 媒体播放 里把「允许视频转码/允许音频转码/允许转封装/允许转码质量/允许媒体转换/允许离线转换」全关，要么授权中枢在部署阶段一次性写入并落 `emby_sync_audit`（BR-8.6）。**本次未改任何设置** |
 | 库选项刮削字段结构确认 | `TypeOptions=[]` 为空，字段名取自 OpenAPI `TypeOptions`（`MetadataFetchers`/`ImageFetchers`/`MetadataFetcherOrder`/`ImageFetcherOrder`/`ImageOptions`/`Type`），**无实测非空样本** | 需人工在 Emby 后台给电影库勾一次再取消（写操作），或接受「空数组=无勾选=未破坏」判据 |
 | 播放中会话样本 | 只读下未制造播放 ⇒ `NowPlayingItem` / `TranscodingInfo` 仅有 schema、无实测取值 | 下次真实播放时抓一条 `/Sessions` 存档即可（只读） |
-| 内网入口地址 | 入口形态已定（`server.lan_base_url`；xibei16g 网卡 `172.16.0.13`、gateway `0.0.0.0:8080` ⇒ `http://172.16.0.13:8080/emby`） | 局域网真机客户端实测待做（内网环境） |
+| 内网入口地址 | 已定（`server.lan_base_url`；xibei16g 网卡 `172.16.0.13`、gateway `0.0.0.0:8080` ⇒ `http://172.16.0.13:8080/emby`）；验收以 xibei16g 公网入口为准 | 不要求盒子/内网实测（用户 2026-12-30 口径） |
 | 神医助手配置键（M-8 末项） | 插件未安装（`/Plugins` + `plugins/` 目录 + 日志三重确认）⇒ 无键可读 | 若用户仍要装，另开任务；当前播放链路不依赖它 |
 | 剧集库 | `GET /Library/VirtualFolders` 只有「电影」一个库，**无剧集库** | 待 BR-3/BR-4 剧集目录落地后再建库（属配置动作，本次不改） |
 | 库刷新接口 | `POST /Library/Refresh` 已知但未调用（写操作） | 需一次允许写入的实测窗口（可观测 `HasPendingRestart`/扫描状态）来确认响应码与耗时 |
