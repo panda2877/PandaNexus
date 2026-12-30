@@ -7,6 +7,35 @@
 | 口径 | 文档口径以 `docs/requirements/`（业务）与 `docs/tech/`（技术）为准；每轮改动落地后回填对应文档与 `docs/todo.md` |
 | 铁律 | 任何改动完成后交叉编译 linux/amd64 部署 **xibei16g** 验证（healthz / api/v1/health / 页面与 API 实测）；部署对象必须是**干净 HEAD 的已提交内容** |
 
+
+## 进展（2026-12-30）
+
+| 工作项 | 状态 | 证据 |
+|---|---|---|
+| W-1 媒体库视图 | ✅ 已落地 | `/library` + `/api/v1/library/overview`：线上 200，条目 182、分类 综艺 181·未分类 1、状态 已入库 1·已刮削 181、最近新增列表非空 |
+| W-2 条目搜索 | ✅ 已落地 | `/api/v1/library/search?q=扬名立万` → 1 条（mode=redirect、link_state=ok、metadata_state=done、playable_url=换链地址）；**响应与页面均不含直链原文** |
+| W-3 失效比例 + 告警 | ✅ 已落地 | `/api/v1/library/health`（counts / invalid_ratio / threshold / exceeded）；阈值 `playback.invalid_alert_ratio`（默认 1%）**已接到巡检**并用共享告警管理器落 `alert_state` critical |
+| W-4 Emby 库刷新 | ✅ 已落地（真机验证） | 新增 `internal/embyclient`（`POST /Library/Refresh` + `X-Emby-Token` 头）；服务器上 `pandanexus library --action index` → 「emby 刷新已触发」，Emby 侧 item id 7 仍可见 |
+| W-5 302 按 Host 派生 | ✅ 已落地（线上实测） | 内网 Host → 内网 Location；公网 Host → 公网 Location；`X-Forwarded-Host` 优先；播放链路无回归（CDN Range 206） |
+| W-6 降级自动恢复 | ✅ 已落地 | `CanRecover` + `applyFetched` 成功路径：降级 → 已入库（`failure_kind` 清空、`check_result=ok`）；失效条目不复活 |
+| W-7 V-1 局域网端 | ⏳ 待验 | 需在局域网内用真实客户端起播（当前只验了公网端） |
+| W-8 M-7 剩余子项 | ⏳ 待内网 | 神医助手子项已确认「未安装」→ 不适用；MP 插件清单 / 现状 `.strm` 生成方仍待内网 |
+| W-9 V-2 凭据链 | ✅ 已有可用 key | 2026-12-30 确认：Emby API Key 已归位可用（4 种传法 200） |
+| W-10~W-12 文档对齐 | ✅ 已完成 | commit `d0e9d64` |
+
+**阶段状态**：P0 ✅ / P1 ✅ / P2 ✅ / P3 ✅（含 W-9 真机）/ P4 ✅（代码 + 线上实测，W-7 局域网端留 P5）/ P5 ⏳ 待内网与真实客户端。
+
+**部署记录**：commit `fa46721`（干净 HEAD → `git archive` → 交叉编译 linux/amd64 → scp `.new` 原子替换 → `pandanexus` 与 `pandanexus-gateway` 双服务重启）。
+线上实测：`/healthz` ok、`/api/v1/health` db=ok、三个新 API 返回真实数据、未登录 401、`/library` 200（网关侧同样 200）、CDN Range 206；
+服务器上 `pandanexus verify` **124 项全 PASS**（本地同样 124 全 PASS）。
+
+**本轮新增待办**（不阻塞，已记入 `docs/todo.md`）：
+- `X-Forwarded-Host` 无可信代理白名单（已限制字符集；收紧需新增 config 项与部署口径）
+- 降级条目不能直接重新入库（`Index` 走单向推进，须先续签成功自动恢复）
+- 两服务同时重启瞬间出现一次 `SQLITE_BUSY`（网关与中枢共库），3 秒后自恢复，非本次改动引入
+
+---
+
 ## 0. 现状结论（BR-5.1–5.7 对照）
 
 | 约束 | 要求 | 现状 | 结论 | 剩余工作项 |

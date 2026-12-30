@@ -233,8 +233,8 @@ BR-2 转存/跨盘复制 done
 ### 8. 播放状态与库视图
 
 - 播放状态：**Emby 会话 API**（流量不经盒子，不能靠网关流量推断播放状态）；字段名 M-8 实测后回填，可选缓存到 `playback_session`。
-- 媒体库视图（BR-5.6 / BR-5.7）：条目总数、分类分布、最近新增、按名称搜索 → 给出可播地址与元数据状态；数据从 DB 读，不实时扫盘。
-- 失效可见（BR-5.4）：展示直链有效/直链失效/资源删除的比例与条目列表，进 BR-7 健康项与告警（失效比例超阈值 → critical，可配，建议初值 1%，实测后调）。
+- 媒体库视图（BR-5.6 / BR-5.7）：条目总数、分类分布、最近新增、按名称搜索 → 给出可播地址与元数据状态；数据从 DB 读，不实时扫盘。**（2026-12-30 已落地：`/library` 页 + `GET /api/v1/library/overview|search|health`；直链视同凭据，视图 SQL 层不读 `strm_link.url`，响应与页面均不出直链原文。）**
+- 失效可见（BR-5.4）：展示直链有效/直链失效/资源删除的比例与条目列表，进 BR-7 健康项与告警（失效比例超阈值 → critical，可配，建议初值 1%，实测后调）。**（2026-12-30 已落地：比例分母＝已检测链路数（`check_result` 非空），阈值 `playback.invalid_alert_ratio`（默认 1%），超阈值落 `alert_state` critical（dedupe `library:invalid_ratio`）、回落自动 resolve；告警走共享告警管理器，BR-7 通道配好后自动真发。）**
 
 ### 9. Emby 凭据识别（T-3.6、V-2）
 
@@ -298,7 +298,7 @@ BR-2 转存/跨盘复制 done
 - [x] **M-6** ❗已测（2026-12-27）：15min–76h 分档过期；绑取链 UA（f=1）、不绑 IP；过期后 403 → 分支 B + UA 绑定规则（§2.3 / §4.2）
 - [ ] **M-7** ⚠️部分（2026-12-30）：Emby 侧**未安装神医助手**（插件目录/日志/API 三重确认）→ 该子项不适用；仍待内网确认「MP 插件清单 / 现状 `.strm` 由谁生成 / 115 请求是否走代理」
 - [x] **M-8** ✅已测（2026-12-30）：字段名与取值见 [br-08-emby-api-probe.md](br-08-emby-api-probe.md)（库选项刮削开关在 `LibraryOptions.TypeOptions[].MetadataFetchers/ImageFetchers`；转码在 `UserPolicy` 6 个布尔字段；系统转码读 `GET /System/Configuration/encoding`；库刷新 `POST /Library/Refresh` 已知未调用；会话字段已取样）
-- [ ] **V-1** ⚠️服务器侧已验（2026-12-27：`.strm`=`/play/<pc>` → 302 → 206，不代理；SenPlayer 公网端真机起播 B-3.3）；**局域网端真实客户端起播仍待验**（W-7）
+- [ ] **V-1** ⚠️服务器侧已验（2026-12-27：`.strm`=`/play/<pc>` → 302 → 206，不代理；SenPlayer 公网端真机起播 B-3.3；2026-12-30 复验：内网/公网 Host 派生各自正确、CDN Range 206）；**局域网端真实客户端起播仍待验**（W-7）
 - [x] **V-2** ✅已通（2026-12-30）：Emby API Key 已有可用实例（4 种传法 200，ServerId `27eb353a39c645a7931e577727156acd`）
 - [ ] 中枢入口端口号与库根目录宿主路径：线上已定（公网 NAT 入口 60725 / 网关 8080 / 中枢 8081，库根 `/opt/pandanexus/media`）；**迁移盒子时再定**（BR-12）
 - [ ] 失效比例告警阈值初值：先落可配置默认 **1%**（`playback.invalid_alert_ratio`），实测后调
@@ -337,3 +337,26 @@ BR-2 转存/跨盘复制 done
 遗留（已知、P3+ 处理）：
 - 降级/失效在 P2 是终态（`library.CanTransition` 不允许自动回滚）。上表 B-4.1 重签成功后 `.strm` 已恢复可播、`check=ok`，但条目状态仍停在「降级」——自动恢复策略留待后续版本。
 - `Renew`/`Refresh` 目前只能由 CLI 或后续巡检任务触发，`serve` 尚无周期性续期/失效巡检调度（BR-7 巡检接入时补）。
+
+### 14. 本轮落地（2026-12-30，W-1~W-6）
+
+| 项 | 落地 | 口径/红线 |
+|---|---|---|
+| W-1 库视图（BR-5.6） | `internal/store/library_view.go` + `/api/v1/library/overview` + `/library` 页 | 概览：总数、状态分布、分类分布（空分类归「未分类」）、最近新增 20 条 |
+| W-2 条目搜索（BR-5.7） | `/api/v1/library/search?q=`（LIKE 参数化 + 转义） | 每条给出可播地址（redirect 模式给 `<play_base>/<pickcode>`；direct 模式只给说明）、元数据状态、链路状态 |
+| W-3 失效比例（BR-5.4） | `/api/v1/library/health` + 巡检每轮算比例 | 分母＝已检测链路数；阈值 `playback.invalid_alert_ratio`（默认 1%）；超阈值 critical，回落 resolve |
+| W-4 库刷新（§6.1） | 新增 `internal/embyclient`：`POST /Library/Refresh` + `X-Emby-Token` 头 | 入库成功后触发；失败只降级、不改条目状态；密钥不落 URL/日志/错误文本 |
+| W-5 302 按 Host 派生（§5 遗留） | `internal/server/emby_play.go` 的 `playBaseForRequest` | 仅在**显式**配置 `playback.base_url` 时生效；`X-Forwarded-Host` → `r.Host` → 配置兜底；host 字符集受限 |
+| W-6 降级自动恢复（§4.3 遗留） | `internal/library` 的 `CanRecover` + `applyFetched` 成功路径 | 只恢复 `link_invalid`（降级→已入库）；`resource_deleted`（失效）仍是终态；`.strm` 任何情况不删 |
+
+**凭据红线**：BR-5 视图与 API 一律不输出 `strm_link.url` 原文——视图 SQL 根本不读该列，`direct` 模式只回「已回写直链（按播放器 UA 绑定）」。
+
+**新增决策**：
+
+- 302 Location 的「对外地址」按**当次请求 Host** 派生，而非固定配置值——单库双入口的最后一环（客户端连哪个入口就拿哪个入口的地址）。
+- Emby 库刷新由**中枢自研**（`internal/embyclient`）触发，与 guard 的只读巡检包彼此独立、零耦合。
+
+**上线验证（xibei16g）**：`/healthz` ok、`/api/v1/health` db=ok、三个新 API 返回真实数据（条目 182 / 分类 综艺 181·未分类 1 / 链路 ok=1）、未登录 401、`/library` 200（网关侧同样 200）、`/play/<pc>` → 302 → CDN Range 206；内网 Host → 内网 Location、公网 Host → 公网 Location；`pandanexus library --action index` 触发 Emby 刷新成功且 item id 7 仍可见；离线 `verify` 124 项全 PASS。
+
+**本轮新增待办**：`X-Forwarded-Host` 未做可信代理白名单（已限字符集）；降级条目不能直接重新入库（须先续签成功自动恢复）；两服务同时重启瞬间一次 `SQLITE_BUSY`（共库，3 秒自恢复）。
+

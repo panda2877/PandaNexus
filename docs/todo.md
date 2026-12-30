@@ -68,6 +68,7 @@
 - **BR-2 网盘资源转存与跨盘复制：已完结（2026-12-31）**。BR-2.1–BR-2.9 全部落地并真机验证：115/夸克接入（BR-2.1/2.2）、分享链接转存到 115 待整理目录（BR-2.3，真实 196GB 分享全链路跑通）、夸克→115 跨盘单文件/目录（BR-2.4，含空目录子任务）、幂等（BR-2.5，名+大小查重 skipped）、失败重试与退避不触发风控（BR-2.6）、网盘调用受控（BR-2.7，只读 1000ms/写 3000ms/只读并发 1/指数退避，V-4/V-6 实测余量 ≥16×/10×）、跨盘失败不阻塞其余任务（BR-2.8）、夜间执行窗口（BR-2.9，线上北京时间 02:00-08:00，`night_window_tz=Asia/Shanghai`，服务器系统时区已改 Asia/Shanghai）。无遗留待办；「到窗口结束硬停（每文件检查窗口）」经用户确认不做（m02153 前用户答复「不需要 8 点硬停」）。
 
 - **已完成**：BR-5 的 `.strm` 落地细化（直链生成归属、续期分支、双地址单库、Emby 配置、衔接与幂等、验收口径见 `docs/tech/br-05-library-playback.md`）
+- **已完成（2026-12-30，BR-5 W-1~W-6 落地并部署 xibei16g）**：① **W-1/W-2 库视图与条目搜索**（BR-5.6/5.7）：`/library` SSR 页 + `GET /api/v1/library/overview|search|health`，概览给总数/状态分布/分类分布/最近新增，搜索给可播地址（redirect 模式）+ 元数据/链路状态；直链视同凭据，**响应与页面均不出直链原文**（SQL 层就不读 `strm_link.url`）。② **W-3 失效比例可见与告警**（BR-5.4）：分母＝已检测链路数，超阈值落 `alert_state` critical（dedupe `library:invalid_ratio`），回落自动 resolve；阈值 `playback.invalid_alert_ratio`（默认 1%）**已接线到巡检**并接共享告警管理器（BR-7 AstrBot 配好后自动真发）。③ **W-4 入库触发 Emby 库刷新**：新增 `internal/embyclient`（`POST /Library/Refresh` + `X-Emby-Token` 头，密钥不落日志），入库成功后触发，失败只降级不改条目状态——**真机已跑通**（`pandanexus library --action index` → 「emby 刷新已触发」，Emby 侧 item id 7 仍可见）。④ **W-5 302 按请求 Host 派生**：显式配置 `playback.base_url` 后，302 Location 按当次请求 Host 派生（`X-Forwarded-Host` 优先）；**线上实测**：内网 Host → 内网 Location、公网 Host → 公网 Location、公网/内网起播链路无回归（CDN Range 206）。⑤ **W-6 降级自动恢复**：`link_invalid` 降级条目续签成功后自动回到「已入库」（`failure_kind` 清空、`check_result=ok`），`resource_deleted` 失效仍为终态。⑥ 离线断言 `pandanexus verify` 110 → **124 项全 PASS**（服务器上复跑同样 124 全 PASS）。部署：commit `fa46721`、干净 HEAD 交叉编译 linux/amd64、scp `.new` 原子替换、`pandanexus` + `pandanexus-gateway` 双服务重启；`/healthz` ok、`/api/v1/health` db=ok、三个新 API 实测有真实数据（条目 182、分类 综艺 181/未分类 1、链路 ok=1）、未登录 401、`/library` 200（网关侧同样 200）。**待办**：`X-Forwarded-Host` 未做可信代理白名单（已限字符集）、降级条目不能直接重新入库（须先续签成功自动恢复）、V-1 局域网端真实客户端起播与 M-7 剩余子项仍待内网
 - **已完成（本地）**：STRM 工程骨架 + `.strm` 渲染/原子写 + SQLite 三表 + P2 取链/续期主干（`docs/tech/strm-local-validation.md`）
 - **已完成（工具）**：V-1 / M-6 探测工具链 `pandanexus probe`（url/strm/emby/serve，含假 CDN 自检）——服务器恢复后照 `docs/tech/strm-verify-runbook.md` 实测
 - **已完成（部署）**：中枢 HTTP 服务 `pandanexus serve`（`/healthz`、`/api/v1/health`、`/api/v1/config` 脱敏、SSR 首页）+ 配置加载 `internal/config`；已部署到 `xibei16g`（systemd，`/opt/pandanexus`，仅绑 127.0.0.1:8080），步骤见 `deploy/README.md`
@@ -142,7 +143,7 @@
 - ✅ B-3.4 已确认：播放载荷不经过中枢（中枢只发 302；停中枢后已回写的直链 `.strm` 仍可 206）
 - ✅ B-3.5 回写直链分支真机验证（2026-12-28，重置 `multi_ua=0/player_ua=''/hits=0` 后用户用 SenPlayer 再播一次）：第二次请求 hits=2 → `mode=direct`、`.strm` 改写为 115 CDN 直链、`expires_at=2026-12-31T12:43:37Z`（≈3.2 天）、`multi_ua=0`；之后 `/play/<pickcode>`（UA `SenPlayer/6.4.3`）直返已存直链 302，**不再调 115**（`hits` 保持 2 不增长）
 - 验收：客户端起播成功、拖动可 seek、服务器侧无大流量
-- 遗留：接入地址目前是硬编码公网 `http://103.39.66.167:60725/emby`；局域网客户端若走内网 IP，302 仍会指向公网（后续可改为按请求 Host 派生 `play_base_url`）
+- ✅ 已覆盖（2026-12-30，W-5）：显式配置 `playback.base_url` 后，302 Location 按当次请求 Host 派生（`X-Forwarded-Host` 优先 → `r.Host` → 配置兜底；未显式配置时行为不变）。线上实测：内网 Host → 内网 Location、公网 Host → 公网 Location、`X-Forwarded-Host` 优先生效；`.strm` 内 redirect 地址仍为入库时写死的公网换链地址（改写属批量动作，另行评估）
 
 ### 步骤 4 — 失效与续期
 
@@ -152,7 +153,7 @@
 - ✅ B-4.4 入口层拆成独立常驻网关（`pandanexus gateway`，0.0.0.0:8080；中枢改 127.0.0.1:8081，`pandanexus-gateway.service` 独立 systemd unit）→ 中枢停机后 `/emby` 反代 200、拉流拦截 302、`/play` 换链 302 全正常（`/healthz` 502），NAT 入口同样生效
 - ✅ B-4.5 BR-R4 真客户端验证（2026-12-28）：SenPlayer 播放中 `systemctl stop pandanexus`（07:30:25Z 停，至 07:33:43Z 起回）→ 播放/拖动全程正常；期间网关 `active`、`/healthz`=502、`/emby/System/Info/Public`=200、`/play/<pickcode>` 仍 302 到 115 CDN；客户端未再找中枢（hits 19 为手测 curl 所致）
 - ✅ 验收记录已写入 `docs/tech/br-05-library-playback.md` §13
-- 遗留：降级/失效为终态（P3+ 自动恢复）；已接入周期调度（`patrol.Loop`：到期 Renew + 样本抽检，见 B-5.1）；`Refresh` 仍靠手动/API
+- 遗留（部分覆盖）：**降级(link_invalid) 已可自动恢复**（2026-12-30，W-6：续签成功后自动回到「已入库」，`failure_kind` 清空、`check_result=ok`）；**失效(resource_deleted) 仍为终态**（不可续期，不复活）；已接入周期调度（`patrol.Loop`：到期 Renew + 样本抽检 + 失效比例告警，见 B-5.1）；`Refresh` 仍靠手动/API；降级条目**不能直接重新入库**（`Index` 走 `CanTransition` 单向推进，须先续签成功自动恢复）
 
 ### 步骤 5 — 风控与观测
 
