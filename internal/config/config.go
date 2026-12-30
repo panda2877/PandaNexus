@@ -216,6 +216,9 @@ type Playback struct {
 	BaseURL          string `yaml:"base_url" json:"base_url"`                   // 302 换链端点对外前缀；空则取 server.base_url + "/play"
 	DefaultUA        string `yaml:"default_ua" json:"default_ua"`               // 入库/续期默认取链 UA；空则内置 Chrome UA
 	DisableWriteback bool   `yaml:"disable_writeback" json:"disable_writeback"` // true = 永不回写直链（只走 302 换链）
+	// InvalidAlertRatio 是直链失效比例告警阈值（0..1，默认 0.01 = 1%）。
+	// 巡检每轮算一次失效比例（分母 = 检测过的链路数），超过它落 critical 告警，回落后自动关闭（BR-5.4）。
+	InvalidAlertRatio float64 `yaml:"invalid_alert_ratio" json:"invalid_alert_ratio"`
 }
 
 type Organize struct {
@@ -284,11 +287,12 @@ type Transfer struct {
 // Default 返回缺省配置。
 func Default() Config {
 	return Config{
-		Server:  Server{Addr: "127.0.0.1:8080"},
-		Data:    Data{Dir: "/opt/pandanexus/data"},
-		Media:   Media{Root: "/opt/pandanexus/media"},
-		TMDB:    TMDB{Lang: "zh-CN", FallbackLang: "en-US"},
-		Netdisk: Netdisk{P115OrganizeCID: "0"},
+		Server:   Server{Addr: "127.0.0.1:8080"},
+		Data:     Data{Dir: "/opt/pandanexus/data"},
+		Media:    Media{Root: "/opt/pandanexus/media"},
+		TMDB:     TMDB{Lang: "zh-CN", FallbackLang: "en-US"},
+		Netdisk:  Netdisk{P115OrganizeCID: "0"},
+		Playback: Playback{InvalidAlertRatio: 0.01},
 		Organize: Organize{
 			Enabled: true, Threshold: 0.5, InboxDir: "待整理", ScanIntervalSec: 600, MaxSubdirDepth: 3,
 			Weights: OrganizeWeights{Exact: 1.0, Contains: 0.45, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.6},
@@ -512,6 +516,11 @@ func (c Config) Validate() error {
 		if _, err := time.LoadLocation(tz); err != nil {
 			return fmt.Errorf("config: transfer.night_window_tz 非法: %q", tz)
 		}
+	}
+	// 失效比例阈值必须是 0..1 的比例值（BR-5.4）。
+	// 不在 ApplyDefaults 里回填：显式写 0 表示「零容忍」，回填会破坏该语义。
+	if r := c.Playback.InvalidAlertRatio; r < 0 || r > 1 {
+		return fmt.Errorf("config: playback.invalid_alert_ratio 非法 %v（应为 0..1 的比例）", r)
 	}
 	return nil
 }

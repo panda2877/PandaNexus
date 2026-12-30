@@ -2,7 +2,9 @@ package patrol
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,5 +217,144 @@ func TestPatrol_LoopStopsOnCancel(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("Loop 未在 ctx 取消后退出")
+	}
+}
+
+// ratioEnv 是失效比例告警测试的环境：一组 redirect 链路（不触发续期）+ 假通知器。
+type ratioEnv struct {
+	st   *store.Store
+	fake *health.FakeNotifier
+	mgr  *health.Manager
+	now  time.Time
+}
+
+func newRatioEnv(t *testing.T, results ...string) *ratioEnv {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "ratio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env := &ratioEnv{st: st, now: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)}
+	env.fake = health.NewFakeNotifier("fake")
+	env.mgr = health.NewManager(st, []health.Notifier{env.fake})
+	for i, res := range results {
+		title := fmt.Sprintf("条目 %d", i+1)
+		id, err := st.InsertMediaItem(ctx, store.MediaItem{
+			Kind: "movie", Title: title, Year: 2025, Category: "科幻", State: library.StateIndexed,
+			P115FileID: fmt.Sprintf("f-r%d", i+1), P115Pickcode: fmt.Sprintf("pc-r%d", i+1),
+			StrmRelPath: fmt.Sprintf("电影/科幻/%s (2025)/%s (2025).strm", title, title),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.UpsertStrmLink(ctx, store.Link{
+			MediaItemID: id, Pickcode: fmt.Sprintf("pc-r%d", i+1), Mode: library.ModeRedirect,
+			URL: "https://cdn.example.invalid/x", URLHash: fmt.Sprintf("h-r%d", i),
+			CheckResult: res,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return env
+}
+
+// invalidProbe 模拟探测失败（直链失效）。
+func invalidProbe(_ context.Context, _, _ string) probe.LinkResult {
+	return probe.LinkResult{
+		Status: 403, FailureKind: strm.FailureLinkInvalid,
+		RequestedRange: "bytes=0-1023", ElapsedMS: 4,
+	}
+}
+
+// 失效比例超阈值 → 落 critical 告警（BR-5.4）。
+func TestPatrol_InvalidRatioRaisesCriticalAlert(t *testing.T) {
+	env := newRatioEnv(t, strm.FailureLinkInvalid, strm.FailureLinkInvalid)
+	pt := New(env.st, nil, nil, Config{
+		Sample: 10, Limiter: fastLimiter(), probeFn: invalidProbe,
+		Alerts: env.mgr, InvalidRatioThreshold: 0.01,
+		Now: func() time.Time { return env.now },
+	})
+	if _, err := pt.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	cur, err := env.st.GetAlertState(context.Background(), InvalidRatioAlertKey)
+	if err != nil {
+		t.Fatalf("未落失效比例告警: %v", err)
+	}
+	if cur.State != "open" || cur.Level != health.LevelCritical {
+		t.Fatalf("alert_state = %+v，期望 open/critical", cur)
+	}
+	if len(env.fake.Sent) != 1 {
+		t.Fatalf("通知数 = %d，期望 1", len(env.fake.Sent))
+	}
+	if env.fake.Sent[0].DedupeKey != InvalidRatioAlertKey || env.fake.Sent[0].Level != health.LevelCritical {
+		t.Errorf("通知内容 = %+v", env.fake.Sent[0])
+	}
+}
+
+// 失效比例正常 → 不告警。
+func TestPatrol_InvalidRatioNormalNoAlert(t *testing.T) {
+	env := newRatioEnv(t, "ok", "ok")
+	pt := New(env.st, nil, nil, Config{
+		Sample: 10, Limiter: fastLimiter(), probeFn: playableProbe,
+		Alerts: env.mgr, InvalidRatioThreshold: 0.01,
+		Now: func() time.Time { return env.now },
+	})
+	if _, err := pt.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if _, err := env.st.GetAlertState(context.Background(), InvalidRatioAlertKey); err == nil {
+		t.Fatal("比例正常不应落告警")
+	}
+	if len(env.fake.Sent) != 0 {
+		t.Fatalf("比例正常不应发通知：%+v", env.fake.Sent)
+	}
+}
+
+// 比例回落到阈值以下 → 告警被关闭（resolve）。
+func TestPatrol_InvalidRatioAlertResolvedAfterRecovery(t *testing.T) {
+	env := newRatioEnv(t, strm.FailureLinkInvalid)
+	fail := New(env.st, nil, nil, Config{
+		Sample: 10, Limiter: fastLimiter(), probeFn: invalidProbe,
+		Alerts: env.mgr, InvalidRatioThreshold: 0.01,
+		Now: func() time.Time { return env.now },
+	})
+	if _, err := fail.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	cur, err := env.st.GetAlertState(context.Background(), InvalidRatioAlertKey)
+	if err != nil || cur.State != "open" {
+		t.Fatalf("首轮应落 open 告警：%+v err=%v", cur, err)
+	}
+
+	// 第二轮：探测恢复 → 比例 0 → 关闭告警。
+	ok := New(env.st, nil, nil, Config{
+		Sample: 10, Limiter: fastLimiter(), probeFn: playableProbe,
+		Alerts: env.mgr, InvalidRatioThreshold: 0.01,
+		Now: func() time.Time { return env.now },
+	})
+	if _, err := ok.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	cur, err = env.st.GetAlertState(context.Background(), InvalidRatioAlertKey)
+	if err != nil {
+		t.Fatalf("读取告警失败: %v", err)
+	}
+	if cur.State != "resolved" {
+		t.Fatalf("回落后告警应 resolved：%+v", cur)
+	}
+	resolved := false
+	for _, m := range env.fake.Sent {
+		if m.DedupeKey == InvalidRatioAlertKey && strings.HasPrefix(m.Title, "[恢复]") {
+			resolved = true
+		}
+	}
+	if !resolved {
+		t.Errorf("未见恢复通知：%+v", env.fake.Sent)
 	}
 }
