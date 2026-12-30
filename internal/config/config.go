@@ -290,6 +290,10 @@ type Playback struct {
 	// InvalidAlertRatio 是直链失效比例告警阈值（0..1，默认 0.01 = 1%）。
 	// 巡检每轮算一次失效比例（分母 = 检测过的链路数），超过它落 critical 告警，回落后自动关闭（BR-5.4）。
 	InvalidAlertRatio float64 `yaml:"invalid_alert_ratio" json:"invalid_alert_ratio"`
+	// TrustedProxies 是可信反向代理白名单（CIDR 或单个 IP 列表；默认仅本机回环 127.0.0.1/32、::1/128）。
+	// 仅当直连对端 RemoteAddr 命中白名单时才采信 X-Forwarded-Host / X-Forwarded-Proto；
+	// 否则一律忽略转发头、回退 r.Host（BR-5 待办 #5）。显式写 [] 表示不信任任何代理。
+	TrustedProxies []string `yaml:"trusted_proxies" json:"trusted_proxies"`
 }
 
 type Organize struct {
@@ -364,7 +368,7 @@ func Default() Config {
 		Media:    Media{Root: "/opt/pandanexus/media"},
 		TMDB:     TMDB{Lang: "zh-CN", FallbackLang: "en-US"},
 		Netdisk:  Netdisk{P115OrganizeCID: "0"},
-		Playback: Playback{InvalidAlertRatio: 0.01},
+		Playback: Playback{InvalidAlertRatio: 0.01, TrustedProxies: DefaultTrustedProxies()},
 		Organize: Organize{
 			Enabled: true, Threshold: 0.5, InboxDir: "待整理", ScanIntervalSec: 600, MaxSubdirDepth: 3,
 			Weights: OrganizeWeights{Exact: 1.0, Contains: 0.45, Other: 0.2, YearMatch: 0.2, YearMismatch: -0.6},
@@ -641,7 +645,81 @@ func (c Config) Validate() error {
 	if r := c.Playback.InvalidAlertRatio; r < 0 || r > 1 {
 		return fmt.Errorf("config: playback.invalid_alert_ratio 非法 %v（应为 0..1 的比例）", r)
 	}
+	// 可信代理白名单：CIDR 或单个 IP，非法值启动即报错（不静默忽略）。
+	if _, err := ParseTrustedProxies(c.Playback.TrustedProxies); err != nil {
+		return err
+	}
 	return nil
+}
+
+// DefaultTrustedProxies 返回可信代理白名单缺省值：仅本机回环（同机 Caddy/入口反代）。
+// 公网直连客户端不命中回环，其伪造的 X-Forwarded-* 会被忽略；显式写 [] 可关闭全部信任。
+func DefaultTrustedProxies() []string {
+	return []string{"127.0.0.1/32", "::1/128"}
+}
+
+// ParseTrustedProxies 把可信代理白名单解析成网段列表（CIDR 或单个 IP；IPv4/IPv6；支持逗号分隔）。
+// 非法项返回错误（含字段名），空项忽略。
+func ParseTrustedProxies(list []string) ([]*net.IPNet, error) {
+	nets := make([]*net.IPNet, 0, len(list))
+	for _, raw := range list {
+		for _, part := range strings.Split(raw, ",") {
+			s := strings.TrimSpace(part)
+			if s == "" {
+				continue
+			}
+			if strings.Contains(s, "/") {
+				_, n, err := net.ParseCIDR(s)
+				if err != nil {
+					return nil, fmt.Errorf("config: playback.trusted_proxies 非法 CIDR %q: %w", s, err)
+				}
+				nets = append(nets, n)
+				continue
+			}
+			ip := net.ParseIP(s)
+			if ip == nil {
+				return nil, fmt.Errorf("config: playback.trusted_proxies 非法 IP %q（应为 IP 或 CIDR）", s)
+			}
+			if ip4 := ip.To4(); ip4 != nil {
+				nets = append(nets, &net.IPNet{IP: ip4, Mask: net.CIDRMask(32, 32)})
+				continue
+			}
+			nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(128, 128)})
+		}
+	}
+	return nets, nil
+}
+
+// ParseRemoteAddrIP 从 RemoteAddr（host:port / [ipv6]:port / 裸 IP）解析 IP，失败返回 nil。
+func ParseRemoteAddrIP(remoteAddr string) net.IP {
+	s := strings.TrimSpace(remoteAddr)
+	if s == "" {
+		return nil
+	}
+	host := s
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		host = h
+	} else if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		host = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	}
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
+	}
+	return net.ParseIP(host)
+}
+
+// IsTrustedProxyAddr 判断 remoteAddr 是否命中可信代理网段；非法地址一律 false。
+func IsTrustedProxyAddr(remoteAddr string, nets []*net.IPNet) bool {
+	ip := ParseRemoteAddrIP(remoteAddr)
+	if ip == nil {
+		return false
+	}
+	for _, n := range nets {
+		if n != nil && n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // validateNightWindow 校验 "HH:MM-HH:MM"（与 transfer.ParseNightWindow 同口径，配置包不依赖 transfer）。

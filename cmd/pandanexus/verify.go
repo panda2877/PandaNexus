@@ -1031,6 +1031,18 @@ func verifyBR5(ctx context.Context, st *store.Store, v *verifier, root string) {
 	badKey := embyclient.New(esrv.URL, "wrong-key")
 	refreshAuthErr := badKey.Refresh(ctx)
 	v.check("BR-5", "Emby 库刷新鉴权失败按错误返回（不静默）", refreshAuthErr != nil, fmt.Sprintf("err=%v", refreshAuthErr))
+
+	// BR-5 待办 #5：X-Forwarded-Host 可信代理白名单（默认仅回环、CIDR/IPv6 可配、非法配置启动即报错）。
+	defNets, perr := config.ParseTrustedProxies(config.Default().Playback.TrustedProxies)
+	v.check("BR-5", "可信代理白名单默认仅信任回环（IPv4/IPv6）",
+		perr == nil && config.IsTrustedProxyAddr("127.0.0.1:5555", defNets) && config.IsTrustedProxyAddr("[::1]:5555", defNets) && !config.IsTrustedProxyAddr("203.0.113.7:5555", defNets),
+		fmt.Sprintf("err=%v proxies=%v", perr, config.Default().Playback.TrustedProxies))
+	cfgNets, cerr := config.ParseTrustedProxies([]string{"10.0.0.0/8", "192.168.1.5", "2001:db8::/32, 172.16.0.9"})
+	v.check("BR-5", "可信代理白名单支持 CIDR / 单 IP / IPv6 / 逗号多值",
+		cerr == nil && config.IsTrustedProxyAddr("10.1.2.3:1", cfgNets) && config.IsTrustedProxyAddr("192.168.1.5:1", cfgNets) && config.IsTrustedProxyAddr("[2001:db8::5]:1", cfgNets) && config.IsTrustedProxyAddr("172.16.0.9:1", cfgNets) && !config.IsTrustedProxyAddr("192.168.1.6:1", cfgNets),
+		fmt.Sprintf("err=%v", cerr))
+	_, badCIDRErr := config.ParseTrustedProxies([]string{"10.0.0.0/33"})
+	v.check("BR-5", "可信代理白名单非法 CIDR 报错（不静默忽略）", badCIDRErr != nil, fmt.Sprintf("err=%v", badCIDRErr))
 }
 
 // verifyBR5Library 覆盖 BR-5.6 / BR-5.7 / BR-5.4：库视图、按名称搜索、失效比例。

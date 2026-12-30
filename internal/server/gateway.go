@@ -69,7 +69,41 @@ func (g *Gateway) Handler() http.Handler {
 }
 
 func (g *Gateway) handleFallback(w http.ResponseWriter, r *http.Request) {
+	g.sanitizeForwardedHeaders(r)
 	g.proxy.ServeHTTP(w, r)
+}
+
+// sanitizeForwardedHeaders 在网关反代到中枢前重建转发头（BR-5 待办 #5）。
+// 中枢只监听回环，看到的是网关这一跳；若原样透传客户端伪造的
+// X-Forwarded-Host/Proto，中枢会因「来源=回环可信代理」而误采信。
+//
+// 口径：
+//   - 入站对端命中 playback.trusted_proxies → 保留可信代理给出的 host/proto/XFF 链；
+//   - 否则视为不可信直连 → 用 r.Host + 实际入站协议覆盖 X-Forwarded-Host/Proto，
+//     并丢弃客户端自带的 X-Forwarded-For（由 ReverseProxy 追加真实 RemoteAddr）。
+func (g *Gateway) sanitizeForwardedHeaders(r *http.Request) {
+	if r == nil {
+		return
+	}
+	trusted := trustForwardedHeaders(r, g.cfg.Playback.TrustedProxies)
+	host, proto, _ := parseForwardedHost(r, g.cfg.Playback.TrustedProxies)
+	if host == "" {
+		host = normalizeHost(r.Host)
+	}
+	if host != "" {
+		r.Header.Set("X-Forwarded-Host", host)
+	}
+	if proto == "" {
+		if r.TLS != nil {
+			proto = "https"
+		} else {
+			proto = "http"
+		}
+	}
+	r.Header.Set("X-Forwarded-Proto", proto)
+	if !trusted {
+		r.Header.Del("X-Forwarded-For")
+	}
 }
 
 // Run 启动网关并优雅关闭。

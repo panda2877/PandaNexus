@@ -417,3 +417,75 @@ func TestServerAccessURLs(t *testing.T) {
 		t.Errorf("空回退 base_url 失败: lan=%q wan=%q", c3.Server.LanBase(), c3.Server.WanBase())
 	}
 }
+
+// TestTrustedProxiesDefaultAndParse 覆盖 BR-5 待办 #5：playback.trusted_proxies 缺省仅回环，
+// 支持 CIDR / 单个 IP / IPv6 / 逗号分隔，非法值报错（启动即失败）。
+func TestTrustedProxiesDefaultAndParse(t *testing.T) {
+	c := Default()
+	nets, err := ParseTrustedProxies(c.Playback.TrustedProxies)
+	if err != nil {
+		t.Fatalf("default parse: %v", err)
+	}
+	if !IsTrustedProxyAddr("127.0.0.1:5555", nets) || !IsTrustedProxyAddr("[::1]:5555", nets) {
+		t.Fatalf("默认白名单应信任回环: %v", c.Playback.TrustedProxies)
+	}
+	if IsTrustedProxyAddr("203.0.113.7:5555", nets) || IsTrustedProxyAddr("10.0.0.2:5555", nets) {
+		t.Fatalf("默认白名单不应信任非回环: %v", c.Playback.TrustedProxies)
+	}
+
+	// 合法配置：CIDR、单个 IPv4/IPv6、逗号分隔项。
+	dir := t.TempDir()
+	p := filepath.Join(dir, "trusted.yaml")
+	body := "playback:\n  trusted_proxies:\n    - 10.0.0.0/8\n    - 192.168.1.5\n    - \"2001:db8::/32, 172.16.0.9\"\n"
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cc, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load trusted: %v", err)
+	}
+	nets, err = ParseTrustedProxies(cc.Playback.TrustedProxies)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	for _, addr := range []string{"10.1.2.3:1", "192.168.1.5:1", "[2001:db8::5]:1", "172.16.0.9:1"} {
+		if !IsTrustedProxyAddr(addr, nets) {
+			t.Errorf("应命中白名单: %s", addr)
+		}
+	}
+	if IsTrustedProxyAddr("192.168.1.6:1", nets) {
+		t.Errorf("不应命中白名单: 192.168.1.6")
+	}
+
+	// 显式空列表 → 不信任任何代理（不被默认值回填）。
+	pEmpty := filepath.Join(dir, "empty-list.yaml")
+	if err := os.WriteFile(pEmpty, []byte("playback:\n  trusted_proxies: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ce, err := Load(pEmpty)
+	if err != nil {
+		t.Fatalf("Load empty trusted: %v", err)
+	}
+	if len(ce.Playback.TrustedProxies) != 0 {
+		t.Fatalf("显式 [] 应保持为空，得到 %v", ce.Playback.TrustedProxies)
+	}
+	nets, err = ParseTrustedProxies(ce.Playback.TrustedProxies)
+	if err != nil || len(nets) != 0 {
+		t.Fatalf("空列表解析: nets=%v err=%v", nets, err)
+	}
+
+	// 非法 CIDR / 非法 IP → Load 报错且指明字段。
+	for name, body := range map[string]string{
+		"bad-cidr":  "playback:\n  trusted_proxies:\n    - 10.0.0.0/33\n",
+		"bad-ip":    "playback:\n  trusted_proxies:\n    - not-an-ip\n",
+		"bad-entry": "playback:\n  trusted_proxies:\n    - 10.0.0.0/8\n    - 1.2.3.4/99\n",
+	} {
+		pp := filepath.Join(dir, name+".yaml")
+		if err := os.WriteFile(pp, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(pp); err == nil || !strings.Contains(err.Error(), "playback.trusted_proxies") {
+			t.Errorf("%s: want playback.trusted_proxies error, got %v", name, err)
+		}
+	}
+}
