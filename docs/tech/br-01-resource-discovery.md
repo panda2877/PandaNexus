@@ -128,7 +128,7 @@
 | PanHub: pansearch（pansearch.me，2026-12-28 补测） | `www.pansearch.me` DNS 解析失败（Could not resolve host），`pansearch.me` 直连 10s 超时；2026-12-30 经 mihomo 出口 TLS 握手被对端拒（decode error 562） | **保留清单、默认停用**（`panhub` site=pansearch 适配器已实现；站点恢复后可直接启用） |
 | PanHub: ouge / wanou（woog.nxog.eu.org，2026-12-28 补测） | 200（约 3.0s）；`/api.php/provide/vod?ac=detail&wd=<kw>` 返回 `code=1,total=4`，`vod_down_from`/`vod_down_url` 成对可解析（夸克/百度等） | **启用**（两者为同一上游，`panhub` site=ouge/wanou 共用解析，聚合去重） |
 | tg-channel：t.me/s/<频道> 预览页（2026-12-29/30 补测） | 直连与 xibei16g 经出口代理均可达（durov 198 条 / telegram 225 条 widgets 证明预览机制可用）；失败原因是具体频道未开放预览（302→落地页无内容）。开放预览的：QuarkShare / yunpanxunlei（默认启用）；未开放：quanku123 / Aliyundrive_Share（停用示例，适配器对落地页明确报错） | 预置 4 条（2 启用 2 停用）；用户可在 `/sources` 自配任意频道 |
-| tg-channel：公共 RSSHub 实例（2026-12-29 补测） | `rsshub.app` 直连超时；`rsshub.rssforever.com` 可达但返回 503（上游报「Unable to fetch message feed from this channel」，同样是它到 t.me 出网不通）；`rss.shab.fun` DNS 失败 | 同上，默认停用；配代理（`proxy.url`）或自建 RSSHub 后可启用 |
+| tg-channel：公共 RSSHub 实例（2026-12-29 补测） | `rsshub.app` 直连超时；`rsshub.rssforever.com` 可达但返回 503（上游报「Unable to fetch message feed from this channel」，同样是它到 t.me 出网不通）；`rss.shab.fun` DNS 失败 | 不再需要（2026-12-30 实测 t.me/s 预览页经出口代理可用，已直连抓取并启用开放预览的频道） |
 | 上游仓库：PanHub、Prowlarr/Indexers | 200（GitHub 可达） | 作为上游订阅目标 |
 
 ## 风险
