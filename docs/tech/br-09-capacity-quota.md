@@ -62,7 +62,7 @@
 - **配额 TTL 跨重启生效**（`internal/capacity/capacity.go`）：TTL 判定从内存 map 改为读取快照表 `capacity_snapshot` 中该 target 最近一条的 `captured_at`（`LatestCapacity`），进程重启不打断 30 分钟缓存节奏；内存 `lastQuota` 仅作 store 不可用/写库失败时的兜底。`Snapshot` 串行化，避免并发重复调网盘。
 - **宿主盘告警**：`checkDiskThreshold` 走 `health.Manager.Raise/Resolve`，去重键 `capacity:host_disk`；同一告警 open 时级别变化（warning↔critical）会先关闭再按新级别重报，回落到阈值下自动 resolve。
 - **配额适配器**（`internal/capacity/quota_115.go` / `quota_quark.go` + `internal/netdisk/p115_space.go` / `quark_quota.go` / `quota_parse.go`）：
-  - 真实适配器已实现，但由 **`capacity.quota_probe` 按供应商开关**控制（默认两家均 `false`）：写法 `quota_probe: {p115: false, quark: true}`（也接受旧的单布尔 `quota_probe: true|false`，同开/同关两家）；某家 `false` 时 `serve.go` 给该家注入 `capacity.DisabledQuota(...)`（恒无信号源桩，不发任何 HTTP 请求），对应目标恒记 `no_signal`；`true` 才组装 `capacity.P115Quota` / `capacity.QuarkQuota`。理由：配额端点与字段均为推断，按 BR-R1 风控优先不在生产发未验证请求。
+  - 真实适配器已实现，但由 **`capacity.quota_probe` 按供应商开关**控制（默认两家均 `false`）：写法 `quota_probe: {p115: false, quark: true}`（也接受旧的单布尔 `quota_probe: true|false`，同开/同关两家）；某家 `false` 时 `serve.go` 给该家注入 `capacity.DisabledQuota(...)`（恒无信号源桩，不发任何 HTTP 请求），对应目标恒记 `no_signal`；`true` 才组装 `capacity.P115Quota` / `capacity.QuarkQuota`。理由：配额查询计入 BR-R1 风控预算，未验证或不探测时不发任何请求（两家端点与字段已于 2026-12-30 真机确认，生产已开启）。
   - **真机实测（2026-12-30，xibei16g）**：夸克 `GET /member` 与 115 `GET /user/space` 宽容解析**均已命中真实字段**：
     - 夸克：`total=6,597,069,766,656` / `used=1,243,159,128,744` / `free=5,353,910,637,912`（≈6 TiB 总 / 1.13 TiB 已用）；
     - 115：`total=73,010,231,902,208` / `used=3,024,969,253,519` / `free=69,985,262,648,689`（≈66.4 TiB 总 / 2.75 TiB 已用）；115 凭据在加密凭据库（`credential.name='p115'`，状态 `ok`），非 config 明文。
@@ -163,7 +163,7 @@ capacity:
   不得把 0 当成真实容量；`total<=0` 不参与阈值告警与恢复判定。
 - `Snapshot` 全程持 `Service.mu` 串行：并发触发不会两次击穿到网盘。
 
-### 配额适配器现状与待 M-11 真机验证
+### 配额适配器现状（M-11 已关闭：两家均真机验证）
 
 | 目标 | 调用 | 凭据 | 节流 | 端点 / 字段 |
 |---|---|---|---|---|
