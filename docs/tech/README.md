@@ -149,12 +149,12 @@
 | BR-4 | 元数据刮削与人工修正 | [br-04-metadata-scraping.md](br-04-metadata-scraping.md) | 🟩 已定 + 已落地（真机刮削成功、命中率 99.45%、出网自愈联动已演练；**可选落地项** logo/剧照/演员头像已开启并真机落地、**缺失记录按 kind 分类**（not_found/fetch_error/write_error/unknown）、**刮削后显式触发 Emby 库刷新**闭环已验证、**剧集级文件按剧聚合写一次**（写盘内容指纹缓存，全量重刮实测 `write_hits=1611`/`write_misses=202`，读盘次数较改前降约 89%）） | 仅台账内条目参与刮削：磁盘遗留目录需先补录（W-13） |
 | BR-5 | 媒体库与播放入口 | [br-05-library-playback.md](br-05-library-playback.md)、[br-05-workplan.md](br-05-workplan.md) | 🟩 已定 + 已落地（库视图/条目搜索/失效比例/库刷新/Host 派生 302 + 可信代理白名单/降级自动恢复 W-1~W-6 + 入库自动化 W-13 + 比例证据 BR-A5/A9 + Emby 双库幂等 ensure + direct→redirect 批量重置，均已上线实测；线上媒体库 182 条全部 redirect、Emby Series 1 + Episode 181 + Movie 1） | — （原 V-1 局域网端起播 / M-7 内网核查经用户 2026-12-30 定关闭；分集致系列级图片重复写已在 BR-4 侧用聚合写盘解决） |
 | BR-6 | 客户端接入 | [br-06-client-onboarding.md](br-06-client-onboarding.md) | 🟩 已定 + 已落地并部署验证（xibei16g，commit `14dd8b1`；`/onboard` 页面、二维码、配置片段、SenPlayer/PC/通用指引） | 验收以 xibei16g 公网入口为准，不要求盒子实测 |
-| BR-7 | 健康与告警 | [br-07-health-alerting.md](br-07-health-alerting.md) | 🟩 已定 + 已落地（出网管理 BR-7.13：控制口/目标站探活/换节点自愈，已真机演练；**周期巡检器** alive 60s/function 5min/deep 10min + 12 个真实探测项 + 退避；**静默故障告警接线**（115 限流/跨盘失败/待整理滞留）；**`/health` 应用单元视图**与 `GET /api/v1/health/units`；通知通道：AstrBot 适配器已实现） | **通知通道按用户 2026-12-30 决定先搁置**：保持 `enabled: false`，告警暂只落库与页面可见，不外发 |
+| BR-7 | 健康与告警 | [br-07-health-alerting.md](br-07-health-alerting.md) | 🟩 已定 + 已落地并部署验证（commit `ef5e64a`）（出网管理 BR-7.13：控制口/目标站探活/换节点自愈，已真机演练；**周期巡检器** alive 60s/function 5min/deep 10min + 12 个真实探测项 + 退避；**静默故障告警接线**（115 限流/跨盘失败/待整理滞留）；**`/health` 应用单元视图**与 `GET /api/v1/health/units`；**外部 watchdog** 已上机并演练；通知通道：AstrBot 适配器已实现） | **通知通道按用户 2026-12-30 决定先搁置**：保持 `enabled: false`，告警暂只落库与页面可见，不外发；巡检负载与 115 异常分支待线上观察 |
 | BR-8 | 不变量守护 | [br-08-invariant-guard.md](br-08-invariant-guard.md)、[br-08-emby-api-probe.md](br-08-emby-api-probe.md) | 🟩 已定 + 已落地（真实 Emby Inspector 按实测字段路径判定、周期校验、初始化写入审计；上线即抓到并修复两处真实破坏） | 运行期转码证据面（TranscodingInfo 样本）待一次真实播放 |
 | BR-9 | 容量与配额 | [br-09-capacity-quota.md](br-09-capacity-quota.md) | 🟩 已定 + 已落地（容量快照覆盖 115/夸克/宿主盘/索引体积、配额 TTL 缓存、超阈值告警） | 盒子磁盘容量与配额接口能力待实测（M-10/M-11） |
 | BR-10 | 统一入口与认证 | [br-10-entry-auth.md](br-10-entry-auth.md) | 🟩 已定 + 已落地（单账号登录、会话、失败锁定、暴露面清单、登录日志；入口 60725 → gateway 8080 → 中枢 8081） | 账号交付方式待定（M-13） |
 | BR-11 | 报告、留存与配置快照 | [br-11-reporting-snapshot.md](br-11-reporting-snapshot.md) | 🟩 已定 + 已落地（原始层 gzip 分档与按日回看、健康摘要导出、配置快照脱敏 + SHA + 差异） | 报告总量上限待实测后调（I-5） |
-| BR-12 | 迁移与切换 | [br-12-migration.md](br-12-migration.md) | 🟩 已定 + 快照可保存/回档（迁移前配置快照经 verify 验证） | 迁移窗口、演练环境、代理订阅地址、V-3 观看记录迁移待定 |
+| BR-12 | 迁移与切换 | [br-12-migration.md](br-12-migration.md) | ⏸ **挂起**（2026-12-31 用户定：当前阶段只在 xibei16g 公网部署、不迁盒子）；方案已定稿，快照/回档经 verify 验证 | 恢复时再推：迁移窗口、演练环境、代理订阅地址、V-3 观看记录迁移 |
 
 ### 议题归属对照
 

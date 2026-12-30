@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟨 待执行（方案已定稿、核心链路已落地并在 xibei16g 实测通过；本表列出**剩余**工作项） |
+| 状态 | 🟩 已收尾（2026-12-31：全部工作项完成；原 P5 内网/迁移相关项经用户定关闭，BR-12 迁移类事项挂起） |
 | 依据 | [br-05-library-playback.md](br-05-library-playback.md)（业务约束 / §1 方案 / §13 演练记录）、[docs/todo.md](../todo.md) BR-5 段 |
 | 口径 | 文档口径以 `docs/requirements/`（业务）与 `docs/tech/`（技术）为准；每轮改动落地后回填对应文档与 `docs/todo.md` |
 | 铁律 | 任何改动完成后交叉编译 linux/amd64 部署 **xibei16g** 验证（healthz / api/v1/health / 页面与 API 实测）；部署对象必须是**干净 HEAD 的已提交内容** |
@@ -18,12 +18,29 @@
 | W-4 Emby 库刷新 | ✅ 已落地（真机验证） | 新增 `internal/embyclient`（`POST /Library/Refresh` + `X-Emby-Token` 头）；服务器上 `pandanexus library --action index` → 「emby 刷新已触发」，Emby 侧 item id 7 仍可见 |
 | W-5 302 按 Host 派生 | ✅ 已落地（线上实测） | 内网 Host → 内网 Location；公网 Host → 公网 Location；`X-Forwarded-Host` 优先；播放链路无回归（CDN Range 206） |
 | W-6 降级自动恢复 | ✅ 已落地 | `CanRecover` + `applyFetched` 成功路径：降级 → 已入库（`failure_kind` 清空、`check_result=ok`）；失效条目不复活 |
-| W-7 V-1 局域网端 | ⏳ 待验 | 需在局域网内用真实客户端起播（当前只验了公网端） |
-| W-8 M-7 剩余子项 | ⏳ 待内网 | 神医助手子项已确认「未安装」→ 不适用；MP 插件清单 / 现状 `.strm` 生成方仍待内网 |
+| W-7 V-1 局域网端 | ❌ 已关闭（2026-12-30 用户定） | 当前阶段只公网部署、不迁盒子 → 局域网端起播不作验收项；公网端已验（302 原样 + Range 206 + 不代理/不转码） |
+| W-8 M-7 剩余子项 | ❌ 已关闭（2026-12-30 用户定） | 神医助手已确认「未安装」→ 不适用；MP 插件清单 / 现状 `.strm` 生成方不再追踪 |
 | W-9 V-2 凭据链 | ✅ 已有可用 key | 2026-12-30 确认：Emby API Key 已归位可用（4 种传法 200） |
 | W-10~W-12 文档对齐 | ✅ 已完成 | commit `d0e9d64` |
 
-**阶段状态**：P0 ✅ / P1 ✅ / P2 ✅ / P3 ✅（含 W-9 真机）/ P4 ✅（代码 + 线上实测，W-7 局域网端留 P5）/ P5 ⏳ 待内网与真实客户端。
+**阶段状态**：P0 ✅ / P1 ✅ / P2 ✅ / P3 ✅（含 W-9 真机）/ P4 ✅ / P5 ✅（比例证据已产出；内网与迁移相关工作项挂起，见下节）。
+
+### 收尾批次（2026-12-31，6 个子代理 worktree 并行）
+
+| 原 §16 待办 | 落地 | 合并提交 | 线上证据 |
+|---|---|---|---|
+| #3 BR-A5/A9 比例证据 | `internal/playbackdrill` + `library --action baseline-scan\|degrade-drill`，报告落 `report` 表（`docs/tech/br-05-playback-drill.md`） | `34dc6d5` → `bb6c586` | 基线 182/182 ok（100%）；停中枢降级演练 3/3 通过（100%） |
+| #4 失效阈值 1% | `playback.invalid_alert_ratio=0.01` 复核保持 | `4e9db6e` | 线上基线 182 条全 ok |
+| #5 XFH 可信代理白名单 | `playback.trusted_proxies`（默认回环）+ gateway 重建转发头（`docs/tech/br-05-trusted-proxies.md`） | `8786a6b` | verify PASS=152；公网 302 与内网派生均正常 |
+| #6 降级条目重入库 | `state.CanIndex`：降级(`link_invalid`) 直接放行并清空 `failure_kind`；失效仍终态 | `53c3ffa` | 临时库：降级条目 index 成功、失效条目拒绝且零副作用 |
+| #7 Emby 双库重建能力 | `pandanexus emby --action ensure-libraries [--dry-run]`（`docs/tech/emby-libraries.md`） | `8e3b5e4` | dry-run / real 均 `existing 电影` + `existing 电视剧` |
+| #8 direct 老条目归一 | `library --action reset-direct [--pickcode PC]` | `3ea8203` | 182 条全部 redirect（含扬名立万），重复执行幂等 |
+
+**部署记录**：commit `bb6c586`（干净 HEAD → `git archive` → 交叉编译 linux/amd64 → scp `.new` 原子替换 → 双服务重启；重启瞬间一次 `SQLITE_BUSY` 3 秒自恢复）→ `/healthz` ok、`/api/v1/health` db=ok；随后 BR-7 流程以 `ef5e64a` 重新部署（包含本批提交）。
+
+## 挂起项（2026-12-31 用户定）
+
+BR-5 自身无未闭合项。以下与「迁回 8G 盒子」绑定的工作在用户主动提出迁移前**一律挂起**，不影响当前公网部署：BR-12 迁移与切换（窗口/演练环境/V-3 观看记录迁移）、M-10 盒子磁盘容量、M-11 配额接口、M-12 入口端口、M-13 账号创建与凭据交付、U-2/U-3/U-4/U-5/U-9（内网配置采集、代理订阅、迁移窗口、演练环境、订阅续费）、BR-4 台账外遗留目录补录。恢复条件：用户明确声明切换部署目标。
 
 **部署记录**：commit `fa46721`（干净 HEAD → `git archive` → 交叉编译 linux/amd64 → scp `.new` 原子替换 → `pandanexus` 与 `pandanexus-gateway` 双服务重启）。
 线上实测：`/healthz` ok、`/api/v1/health` db=ok、三个新 API 返回真实数据、未登录 401、`/library` 200（网关侧同样 200）、CDN Range 206；
