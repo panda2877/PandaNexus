@@ -210,33 +210,6 @@ func runServe(args []string) error {
 		log.Printf("serve: 整理扫描已启用（待整理目录 %q（cid 兜底 %s，实际以 /netdisk 页面选择的 app_setting 为准），递归深度 %d，间隔 %ds，阈值 %.2f）",
 			cfg.Organize.InboxDir, cfg.Netdisk.P115OrganizeCID, cfg.Organize.MaxSubdirDepth, cfg.Organize.ScanIntervalSec, cfg.Organize.Threshold)
 	}
-	// BR-9 容量与配额采集：宿主盘/索引体积每轮都采，网盘配额按 quota_ttl 缓存（BR-R1：窗口内不重复调，
-	// 失败也计窗口）；115 复用 server 的共享节流/冷却/风控回调，夸克无共享冷却器（仅 no_signal + 日志）。
-	if cfg.Capacity.Enabled {
-		inCooldown, wait, onRateLimit := srv.P115QuotaThrottle()
-		capSvc := capacity.NewService(st,
-			&capacity.P115Quota{
-				Client:      netdisk.NewP115(),
-				Cookie:      func(ctx context.Context) string { return srv.NetdiskCookie(ctx, "p115") },
-				InCooldown:  inCooldown,
-				Wait:        wait,
-				OnRateLimit: onRateLimit,
-			},
-			&capacity.QuarkQuota{
-				Client: netdisk.NewQuark(),
-				Cookie: func(ctx context.Context) string { return srv.NetdiskCookie(ctx, "quark") },
-			},
-			srv.Alerts(), cfg.Media.Root,
-			capacity.Config{
-				QuotaTTL:        cfg.Capacity.QuotaTTL,
-				WarnPercent:     cfg.Capacity.DiskWarnPercent,
-				CriticalPercent: cfg.Capacity.DiskCriticalPercent,
-			},
-		)
-		go capSvc.Loop(ctx, cfg.Capacity.Interval)
-		log.Printf("serve: 容量采集已启用（每 %s 一轮，配额缓存 %s，阈值 warning ≥%.0f%% / critical ≥%.0f%%）",
-			cfg.Capacity.Interval, cfg.Capacity.QuotaTTL, cfg.Capacity.DiskWarnPercent, cfg.Capacity.DiskCriticalPercent)
-	}
 	listen := cfg.Server.Addr
 	if *addr != "" {
 		listen = *addr
