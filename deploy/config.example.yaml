@@ -65,6 +65,7 @@ emby:
   base_url: ""                # 如 http://192.168.1.180:8096
   api_key: ""
   library_refresh: true
+  prewarm: true               # BR-5.8：入库后主动预热 Emby 探测（首次 ~3.4s 前移到入库后）；需 library_refresh=true
 
 tmdb:
   api_key: ""             # BR-4 刮削主源凭据（v3 api_key 或 v4 Read Token；eyJ 开头按 Bearer 处理）

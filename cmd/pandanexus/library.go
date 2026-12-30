@@ -152,6 +152,10 @@ func runLibrary(args []string) error {
 		fmt.Printf("入库完成: item=%d state=%s written=%v url_changed=%v expire_at=%v\n",
 			item.ID, res.State, res.Written, res.URLChanged, res.ExpireAt)
 		triggerEmbyRefresh(ctx, cfg, item)
+		// BR-5.8 方案 A：入库后让 Emby 提前探一次（降级/失效条目不预热）。
+		if m2, gerr := st.GetMediaItem(ctx, item.ID); gerr == nil && m2.State == library.StateIndexed {
+			triggerEmbyPrewarm(ctx, cfg, []store.MediaItem{m2})
+		}
 	case "reset":
 		if rerr := svc.ResetToRedirect(ctx, item.ID); rerr != nil {
 			return rerr
@@ -164,6 +168,9 @@ func runLibrary(args []string) error {
 		}
 		fmt.Printf("刷新完成: action=%s state=%s written=%v url_changed=%v failure=%q expire_at=%v\n",
 			res.Action, res.State, res.Written, res.URLChanged, res.FailureKind, res.ExpireAt)
+		if m2, gerr := st.GetMediaItem(ctx, item.ID); gerr == nil && m2.State == library.StateIndexed {
+			triggerEmbyPrewarm(ctx, cfg, []store.MediaItem{m2})
+		}
 	case "play":
 		useUA := *ua
 		if useUA == "" {
@@ -445,6 +452,7 @@ func runIndexBatch(ctx context.Context, cfg config.Config, st *store.Store, svc 
 		gap = time.Second
 	}
 	var ok, failed int
+	var indexed []store.MediaItem
 	interrupted := false
 	for i, m := range items {
 		if ctx.Err() != nil {
@@ -457,6 +465,8 @@ func runIndexBatch(ctx context.Context, cfg config.Config, st *store.Store, svc 
 			fmt.Printf("入库失败 item=%d: %v\n", m.ID, ierr)
 		} else {
 			ok++
+			m.State = library.StateIndexed
+			indexed = append(indexed, m)
 			fmt.Printf("入库完成 item=%d state=%s written=%v\n", m.ID, res.State, res.Written)
 		}
 		if i < len(items)-1 {
@@ -472,6 +482,10 @@ func runIndexBatch(ctx context.Context, cfg config.Config, st *store.Store, svc 
 	fmt.Printf("批量入库汇总: 成功=%d 跳过=%d 失败=%d\n", ok, missingPC+missingPath, failed)
 	// 合并触发一次 Emby 扫库（逐条刷库成本太高）。
 	triggerEmbyRefreshBatch(ctx, cfg)
+	// 再逐条预热探测（BR-5.8 方案 A）：已入库条目首次探测 ~3.4s，串行限速。
+	if len(indexed) > 0 && !interrupted {
+		triggerEmbyPrewarm(ctx, cfg, indexed)
+	}
 	return nil
 }
 

@@ -69,6 +69,8 @@ type Server struct {
 	// Emby 入口层直链拦截：emby item id → pickcode 的短缓存（BR-5 §1 方案 1+2 落地）。
 	embyMu   sync.Mutex
 	embyPick map[string]embyPickEntry
+	// embyPrewarmMu 串行住 BR-5.8 入库后预热探测（每条首次 ~3.4s，不并发探 115）。
+	embyPrewarmMu sync.Mutex
 
 	// BR-1 来源最近检查时间（内存态，按来源名）。
 	sourceMu      sync.Mutex

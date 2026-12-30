@@ -107,7 +107,7 @@
 - 由 BR-2 的 `p115` 适配器新增能力 **`get_play_url(file_id)`**：用 115 Cookie 换该文件的播放直链（具体端点与所需文件标识——文件 id 还是 pickcode——由 M-2 / M-6 实测确认，适配器封装，业务层不感知）。
 - 触发：BR-3 整理完成事件（媒体实体已落到 115 目标目录）→ BR-5 入库任务取直链 → 写 `.strm`。
 - **不依赖 MoviePilot**：不复用 MP 插件、不依赖其数据库/任务体系；MP 随迁线下线。
-- **不依赖神医助手（StrmAssistant.dll），且 2026-12-31 用户拍板不引入**：接入目标里中枢生成 `.strm` 与续期均自研，不受 Emby 插件存废影响。服务器本未安装（`/Plugins` + 插件目录 + 日志三重确认）；其元数据/代理增强与 BR-4 自研 TMDB 刮削 + INV-1 重叠，且它是 Harmony 注入式第三方 DLL（随 Emby 版本漂移、自带自动更新、可能改动刮削/转码字段干扰 BR-8 不变量守护），延续本方案「不把播放依赖挂到第三方 Emby 插件」的关键决策（并符合 BR-R7 不制造新单点的取向）。唯一仍有价值的「媒体信息预提取 / 首次起播等待」由中枢自研承接，登记为 **BR-5.8（P2，待排）**，见 §17。
+- **不依赖神医助手（StrmAssistant.dll），且 2026-12-31 用户拍板不引入**：接入目标里中枢生成 `.strm` 与续期均自研，不受 Emby 插件存废影响。服务器本未安装（`/Plugins` + 插件目录 + 日志三重确认）；其元数据/代理增强与 BR-4 自研 TMDB 刮削 + INV-1 重叠，且它是 Harmony 注入式第三方 DLL（随 Emby 版本漂移、自带自动更新、可能改动刮削/转码字段干扰 BR-8 不变量守护），延续本方案「不把播放依赖挂到第三方 Emby 插件」的关键决策（并符合 BR-R7 不制造新单点的取向）。唯一仍有价值的「媒体信息预提取 / 首次起播等待」由中枢自研承接为 **BR-5.8**，2026-12-31 实测后定为方案 A（入库后由中枢主动预热 Emby 探测，已落地），见 §17。
 - 115 接口调用统一走 BR-2 全局限速与单写 worker；不走盒子 Clash 代理（115 是境内服务，现状代理也只给 TMDB 刮削用——待 M-7 顺带确认现状 115 请求是否直连，如现状走了代理则按实测配置）。
 
 #### 3.2 与现状的迁移路径（BR-12 衔接）
@@ -296,7 +296,7 @@ BR-2 转存/跨盘复制 done
 | 元数据落地 | 115 / 本地库目录 | **本地库目录，与 `.strm` 同目录** | 避免 Emby 扫 115 触发风控 |
 | 播放状态来源 | 网关流量 / Emby 会话 API | **Emby 会话 API** | 流量不经盒子，无法靠流量判断 |
 | 失败写入 | 写空文件占位 / 失败不写 | **失败不写空/半截 `.strm`，临时文件 + 原子 rename** | 与 BR-4 同口径，避免把失败伪装成可播条目 |
-| 神医助手（StrmAssistant） | 安装 / 不安装 | **不引入（2026-12-31 用户拍板）** | 服务器本未安装；播放/续期已自研；元数据增强与 BR-4 + INV-1 重叠；Harmony 注入 DLL 携版本漂移/自动更新/改 Emby 配置的风险（延续「不挂第三方 Emby 插件」决策、符合 BR-R7、BR-8）；残余价值「起播探测预提取」转由中枢自研（BR-5.8，P2） |
+| 神医助手（StrmAssistant） | 安装 / 不安装 | **不引入（2026-12-31 用户拍板）** | 服务器本未安装；播放/续期已自研；元数据增强与 BR-4 + INV-1 重叠；Harmony 注入 DLL 携版本漂移/自动更新/改 Emby 配置的风险（延续「不挂第三方 Emby 插件」决策、符合 BR-R7、BR-8）；残余价值「起播等待」转由中枢自研（BR-5.8 方案 A：入库后预热 Emby 探测，2026-12-31 已落地） |
 
 ## 未决问题
 
@@ -393,13 +393,33 @@ BR-2 转存/跨盘复制 done
 
 > 2026-12-30 晚 6 个子代理（worktree 隔离）并行完成 #3~#8，合并提交 `53c3ffa`(#6) / `4e9db6e`(#4) / `8786a6b`(#5) / `8e3b5e4`(#7) / `3ea8203`(#8) / `bb6c586`(#3)，`verify` PASS=152。部署 `bb6c586` 后真机验收：基线扫描 182/182 ok；降级演练（停中枢）3/3 通过；`ensure-libraries` 双库 existing；`reset-direct` 后 182 条全 redirect；临时库验证 #6 降级重入库成功/失效拒绝且零副作用。详见 `docs/todo.md` §五。
 
-### 17. BR-5.8 起播媒体信息预提取（P2，待排，2026-12-31 登记）
+### 17. BR-5.8 起播媒体信息预热（2026-12-31 实测→方案 A 落地）
 
-**背景**：不引入神医助手后，唯一仍成立的痛点是 Emby 对 `.strm` 的媒体信息探测——首次扫库/起播时 Emby 的 ffprobe 会经 `/play/<pickcode>` 302 跟随到 115 拉字节探测（影响首次起播等待，也构成对 115 的额外交互）。
+**背景**：不引入神医助手后，唯一仍成立的痛点是 Emby 4.10 对 `.strm` 的首次探测——首次取播放信息时 Emby 的 ffprobe 会经 `/play/<pickcode>` 302 跟随到 115 拉字节探测，耗时约 3.4s。
 
-**目标**：入库时由中枢预探测一次并持久化媒体信息（时长/分辨率/编码/码率/音轨等），供首次起播与后续处理复用，不依赖第三方 Emby 插件。
+**2026-12-31 真机 spike 实测（xibei16g，Emby 4.10.3.0，临时条目后已删）**：
 
-**待定实现形态（开工前需实测）**：
-- 探测侧：中枢入库时对 115 直链做一次 ffprobe（经 `p115` 取链 + 限速，遵守 BR-R1），结果落库（媒体信息表）并写 nfo 的 `<fileinfo>/<streamdetails>`（是否被 Emby 4.10 读取待实测）；
-- 消费侧：验证 Emby 是否接受 nfo 里的媒体信息从而跳过远程探测，以及不同客户端/库刷新下的重复探测次数；若不可行，退化为「中枢先探一次并留档」用于起播前预取/展示，不承诺消除 Emby 探测；
-- 红线：不引入神医助手或其他 Harmony 注入式插件；不代理播放载荷（BR-5.2 不变）；探测频次受限速约束（BR-R1）；不改 INV-1/INV-2 语义。
+| 观察点 | 结果 |
+|---|---|
+| nfo 元数据（Title/Overview/Year） | ✅ 正常读取 |
+| nfo `<fileinfo>/<streamdetails>` | ❌ **Emby 完全不读**（扫库后 `MediaStreams=[]`、`RunTimeTicks=None`，与假 nfo 内容无关） |
+| 扫库阶段是否探测 | ❌ 不探测；探测是**首次 `POST /Items/{id}/PlaybackInfo`（首次起播）时才发生** |
+| 首次取播放信息 | Emby 沿 302 到 115 探测真实信息，**耗时 3.36s** |
+| 第二次及以后 | **0.015s / 0.036s / 0.040s** → 结果永久缓存在 Emby 库 DB，**不重复探测** |
+
+**结论对原方案的修正**：
+- 原主路径「写 nfo 让 Emby 跳过探测」**实测不成立**（Emby 不消费 nfo streamdetails）；
+- 原目标「减少重复探测」**也不成立**（每条整生命周期只探一次，之后永久缓存）；
+- 唯一真实痛点 = **每条新条目首次起播多等 ~3.4s（一次性）**。
+
+**落地形态（方案 A，2026-12-31 用户拍板）**：入库后由中枢主动向 Emby 发一次 `PlaybackInfo` 触发探测，把 3.4s 从用户首次起播前移到入库后（用户首次起播变 ~15ms 级）。中枢不需安装 ffprobe、不写媒体信息表、不代理播放载荷；每条仍是 1 次 115 探测，只是提前。
+
+**实现**：
+- `internal/embyclient/prewarm.go`：`ItemPath(mount, rel)`（`strm_rel_path` → Emby item `Path`，默认挂载 `/media`）与 `PrewarmPath(ctx, itemPath, PrewarmOptions{UserID, Wait, Interval})`：`GET /Users` 取用户 → 轮询 `GET /Users/{id}/Items?Recursive=true&IncludeItemTypes=Movie,Episode&Fields=Path&Path=<itemPath>` 等扫库建出 item（默认等 20s、间隔 1s）→ `POST /Items/{id}/PlaybackInfo`（body `{"UserId":...}`，单次超时 45s）；错误信息打码 API Key；错误前缀「预热超时」「没有可用用户」。
+- `internal/store/library_prewarm.go`：`ListIndexedItemsForPrewarm(ctx, limit)` → 只选 `state='已入库' AND strm_rel_path <> ''` 的条目（降级/失效/未入库不预热）。
+- 触发点：① CLI `library --action index`（入库成功后，仅 `state=已入库`）；② CLI `library --action refresh`（刷新后仍为 `已入库`）；③ CLI `library --action index-batch`（全部入库完成后一次性）；④ 服务端自动入库钩子 `Server.onScrapedIndexed`（扫库后异步预热，串行锁 `embyPrewarmMu`，90s 超时，失败只记日志不影响条目）。
+- CLI：`pandanexus emby --action prewarm [--pickcode PC] [--limit N] [--wait 20s] [--interval 1s] [--media-mount /media]`（存量回填/单条验证）；`pandanexus emby --action ensure-libraries` 保留。
+- 配置：`emby.prewarm`（默认 `true`；需同时 `emby.library_refresh=true` 且 `emby.base_url` 非空才生效），`deploy/config.example.yaml` 已补示例。串行预热避免自动入库连续触发时并发探测 115（BR-R1）。
+- 红线不变：不引入神医助手或其他 Harmony 注入式插件；不代理播放载荷（BR-5.2）；不改 INV-1/INV-2 语义；预热失败只降级不阻塞入库。
+- 相关代码位置：`cmd/pandanexus/library.go`、`cmd/pandanexus/emby.go`、`internal/server/embyrefresh.go`、`internal/server/metadata.go`、`internal/server/server.go`（`embyPrewarmMu`）。
+- 存量 182 条回填：部署后跑一次 `pandanexus emby --config /opt/pandanexus/config.yaml --action prewarm --limit 200`。

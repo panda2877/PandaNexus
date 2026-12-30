@@ -222,6 +222,11 @@ type Emby struct {
 	BaseURL        string `yaml:"base_url" json:"base_url"`
 	APIKey         string `yaml:"api_key" json:"api_key"`
 	LibraryRefresh bool   `yaml:"library_refresh" json:"library_refresh"`
+	// Prewarm 是 BR-5.8 方案 A「入库后起播探测预热」开关：入库/扫库后由中枢主动调一次
+	// Emby PlaybackInfo，让 Emby 提前完成对该 .strm 的媒体探测并缓存（首次探测 ~3.4s 实测，
+	// 之后 15ms）。默认 true（Emby 4.10 不读 nfo 里的 streamdetails，只能在扫库后预热）。
+	// 实际生效还要求 library_refresh=true 且配了 base_url；显式写 false 可关闭。
+	Prewarm bool `yaml:"prewarm" json:"prewarm"`
 	// MediaMount 是 Emby 容器内挂载 media.root 的前缀（Emby 返回的 item Path 以它开头）。
 	// 默认 "/media"；用于把 Emby 的 item.Path 映射回中枢的 strm_rel_path。
 	MediaMount string `yaml:"media_mount" json:"media_mount"`
@@ -396,6 +401,7 @@ func Default() Config {
 		Server:   Server{Addr: "127.0.0.1:8080"},
 		Data:     Data{Dir: "/opt/pandanexus/data"},
 		Media:    Media{Root: "/opt/pandanexus/media"},
+		Emby:     Emby{Prewarm: true},
 		TMDB:     TMDB{Lang: "zh-CN", FallbackLang: "en-US"},
 		Netdisk:  Netdisk{P115OrganizeCID: "0"},
 		Playback: Playback{InvalidAlertRatio: 0.01, TrustedProxies: DefaultTrustedProxies()},

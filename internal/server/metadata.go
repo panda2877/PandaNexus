@@ -157,6 +157,7 @@ func (s *Server) onOrganized(ctx context.Context, res organize.Result) {
 // 批量场景下是灾难——这类条目先跑 --action backfill-pickcode 补录 pickcode。
 func (s *Server) onScrapedIndexed(refreshHook func(ctx context.Context) error) func(ctx context.Context, mediaItemID int64) error {
 	return func(ctx context.Context, mediaItemID int64) error {
+		var strmRel string
 		if s.library == nil {
 			log.Printf("library: 未绑定 115 凭据，刮削落定不自动入库 item=%d", mediaItemID)
 			return nil
@@ -170,6 +171,7 @@ func (s *Server) onScrapedIndexed(refreshHook func(ctx context.Context) error) f
 				log.Printf("library: 条目没有 pickcode，跳过自动入库 item=%d（先跑 --action backfill-pickcode 补录）", mediaItemID)
 				return nil
 			}
+			strmRel = mi.StrmRelPath
 		}
 		res, err := s.library.Index(ctx, mediaItemID, 0)
 		if err != nil {
@@ -182,6 +184,13 @@ func (s *Server) onScrapedIndexed(refreshHook func(ctx context.Context) error) f
 				log.Printf("library: 自动入库后触发 Emby 库刷新失败（不影响已写入的 .strm）: %v", rerr)
 			}
 		}
+		if strmRel == "" && s.st != nil {
+			if mi, merr := s.st.GetMediaItem(ctx, mediaItemID); merr == nil {
+				strmRel = mi.StrmRelPath
+			}
+		}
+		// BR-5.8 方案 A：扫库后异步预热 Emby 探测（失败只记日志）。
+		s.embyPrewarmItem(mediaItemID, strmRel)
 		return nil
 	}
 }
