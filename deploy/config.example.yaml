@@ -80,6 +80,14 @@ netdisk:
   quark_cookie: ""
   p115_organize_cid: "0"      # 兑底，建议在 /netdisk 页面选择目录后存入 app_setting（云离线 wp_path_id 与 BR-3 待整理目录）；"0" = 115 默认离线目录
 
+notifier:                     # BR-7 通知通道（适配器形态，可并列多个通道）
+  astrbot:                    # AstrBot 4.30 Open API：消息直投微信/QQ 会话，不经 LLM、不耗 token
+    enabled: false            # 填好 api_key 与 umo 后再打开
+    base_url: "http://127.0.0.1:16185"  # AstrBot 面板地址（容器内 6185；宿主只绑 127.0.0.1）
+    api_key: ""               # Open API Key（scope 选 im）；留空则从凭据库读（健康页可绑定）
+    umo: ""                   # 目标会话 <平台>:<会话ID>，如 weixin_oc:xxxx
+    timeout_sec: 15
+
 organize:
   # 115 请求沿用 transfer.min_read_gap_ms / transfer.min_write_gap_ms 节流（读 1s / 写 3s + 抖动），
   # 并与 BR-2 共享 account_cooldown 风控冷却阶梯（60s/5m/15m/30m）。

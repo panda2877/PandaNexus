@@ -104,6 +104,44 @@ ssh xibei16g 'curl -sS -x http://127.0.0.1:7890 -o /dev/null -w "%{http_code}\n"
 | `deploy/mihomo/mihomo.service` | systemd unit（非 root 运行、NoNewPrivileges、只写 proxy 目录） |
 | `deploy/mihomo/install.sh` | 安装脚本（写 600 配置、装 unit、开机自启、打印接线提示） |
 
+## 通知通道（BR-7，AstrBot）
+
+中枢的告警通过**通知通道适配器**推送；当前实现的是 **AstrBot 通道**（同服务器上的 AstrBot 4.30，
+面板 `127.0.0.1:16185`，已连微信个人号与 QQ 官方机器人）。AstrBot 的 Open API 会把消息
+**直接投递到平台会话，不经过 LLM、不耗 token**。
+
+启用步骤：
+
+```bash
+# 1) 在 AstrBot 面板（http://127.0.0.1:16185，用户名 astrbot）→ API 密钥 → 新建，
+#    scope 勾 im → 复制 key（key 不进仓库、不进日志）
+# 2) 绑定 key 到中枢（存凭据库，AES-GCM 加密；页面或 CLI 二选一）
+curl -sS -b pn_session=$COOKIE -X POST http://127.0.0.1:8081/api/v1/notify/astrbot/key \
+  -H 'Content-Type: application/json' -d '{"api_key":"<KEY>"}'
+#    或： sudo -u pandanexus /opt/pandanexus/bin/pandanexus notify set-key
+#    或： 健康页「通知通道」卡片 → 粘贴 key → 「绑定 Key（存凭据库）」
+# 3) 找目标会话 umo：先在微信里给 bot 发一句话（平台要求对方先发过消息），
+#    再看 AstrBot 会话列表里该会话的 umo（格式 <平台名>:<会话ID>，如 weixin_oc:xxxx）
+sudo -u pandanexus /opt/pandanexus/bin/pandanexus notify bots   # 列出已连接的平台 id
+# 4) 在 config.yaml 填 umo 并打开开关（api_key 留空即走凭据库）
+#      notifier:
+#        astrbot:
+#          enabled: true
+#          base_url: "http://127.0.0.1:16185"
+#          umo: "weixin_oc:xxxx"
+#    然后 systemctl restart pandanexus
+# 5) 验证（能收到即链路通）
+sudo -u pandanexus /opt/pandanexus/bin/pandanexus notify test
+#    或：健康页「发送测试消息」按钮 / POST /api/v1/notify/test
+```
+
+要点：
+
+- 缺 `api_key` 或 `umo` 时通道**跳过并记日志**，不报错、不空投（启动日志里能看到原因）。
+- 告警去重、失败重试、`notify_log` 留痕、恢复通知（BR-7.7/7.8/7.10）都由中枢的 `health.Manager` 统一处理，
+  astrbot 只是一个投递通道。
+- 通道地址只在本机（`127.0.0.1`），不经公网。
+
 ## 配置项说明
 
 见 `deploy/config.example.yaml` 注释；密钥类（Cookie / API Key / 代理地址）由中枢侧按 `***` 脱敏，不落日志、不回显。

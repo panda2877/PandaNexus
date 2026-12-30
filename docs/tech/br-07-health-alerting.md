@@ -34,6 +34,31 @@
 - **预留扩展**：`kind = agent` 也走同一接口——错误推给本机或同网段的 agent，由 agent 决策后转发给用户（用户想法；不阻塞当前实现，只要求接口上留位）。
 - 推送失败：重试 3 次带退避，失败记 `notify_log`；**推送自身失败要可见**（BR-7.10，在健康页显示「通知通道不可用」）。
 
+#### 已落地：AstrBot 通道（2026-12-30，U-7 的第一个实现）
+
+用户决定：**先不接飞书/微信服务号，改用同服务器上已有的 AstrBot**（4.30.5，容器 `astrbot`，
+面板 `127.0.0.1:16185`，已连微信个人号 `weixin_personal_avab` 与 QQ 官方机器人 `default_1906836264`）。
+
+AstrBot 4.30 的 Open API 提供了现成的机器对机器通道：
+
+| 接口 | 用途 |
+|---|---|
+| `POST /api/im/message` | 投递消息到目标会话（`{"umo","message","type"}`）——**直接走平台发送，不经过 LLM、不耗 token** |
+| `GET /api/im/bots` | 列出已连接的 IM 平台 id |
+| `POST /api-keys` | 建带 scope 的 Open API Key（本通道只需 `im`） |
+
+中枢侧实现（`internal/health/astrbot.go`）：
+
+- 适配器实现既有 `Notifier` 接口（`Name()` / `Send()`），与 BR-7 的去重、恢复通知、重试留痕完全复用。
+- Key 存放两选一：`config.yaml` 的 `notifier.astrbot.api_key`，或**凭据库**（`credential` 表，AES-GCM，
+  健康页「绑定 Key」按钮 / `pandanexus notify set-key`）。优先读凭据库。
+- `umo` = `<平台名>:<会话ID>`（AstrBot 内部 `MessageSesion.from_str` 的格式），需先在微信里给 bot
+  发过一条消息才有该会话。
+- 缺 Key 或缺 umo 时**跳过并记日志**，不报错、不静默直投。
+
+配置项：`notifier.astrbot.{enabled, base_url, api_key, umo, timeout_sec}`（见 `deploy/config.example.yaml`）。
+CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（列平台）/ `pandanexus notify set-key`（写凭据库）。
+
 ### 2. 中枢外部的 watchdog（决策：B）
 
 - 中枢内置巡检 + **frp 公网服务器上的轻量探活**（systemd timer / cron，周期 1–2 分钟）。
@@ -94,7 +119,7 @@
 
 ## 未决问题
 
-- [ ] 短期先接飞书还是微信服务号（实现时按配置选）
+- [ ] 短期先接飞书还是微信服务号（实现时按配置选）→ **已定：先用同服务器的 AstrBot 通道**（见 §1「已落地」）；飞书/服务号作为后续并列通道
 - [ ] 巡检周期与请求预算数值（实测后定，T-5.2）
 - [ ] agent 转发的具体形态（远期，仅接口留位）
 

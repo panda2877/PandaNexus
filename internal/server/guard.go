@@ -42,8 +42,11 @@ func (s *Server) prepareGuard() {
 		insp.ProxyProbeURL = base + "/configuration"
 	}
 
-	// 告警：写 alert_state / notify_log；通知渠道（U-7）定了之后再挂 notifier。
-	alerter := health.NewManager(s.st, nil)
+	// 告警：写 alert_state / notify_log；通知通道由 prepareNotifiers 统一构造（见 notify.go）。
+	alerter := s.alerts
+	if alerter == nil {
+		alerter = health.NewManager(s.st, nil)
+	}
 	s.guard = guard.NewService(s.st, insp, alerter, s.guardEntryBase(), embyBase)
 }
 

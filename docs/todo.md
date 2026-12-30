@@ -15,7 +15,7 @@
 | U-4 | 定迁移窗口具体时间 | BR-12 | 低峰时段，可接受 1–2 小时停机 |
 | U-5 | 定非生产演练环境 | BR-12 | 用哪台机器 / 是否复用旧环境快照 |
 | U-6 | 分类规则口径细谈 | BR-3 | 重新校准分类规则（已约后续单独讨论）。**代码已做成可配置**：`organize_rule` 表 + `DefaultRules()` 种子 + `organize.rules_file`，口径定了只改种子/配置文件，不动代码；**预研草稿已产出（2026-12-30）**：`docs/tech/br-03-classify-rules-draft.md`（130 条画像 + 3 档处置 + 规则 JSON 草稿 + 权重建议 + 6 个待拍板口径问题） |
-| U-7 | 定告警渠道 | BR-7 | 飞书机器人 / 微信服务号，先选一个 |
+| U-7 | 定告警渠道 | BR-7 | 飞书机器人 / 微信服务号，先选一个 | **已定：先用同服务器的 AstrBot 通道**（4.30 Open API，消息直投微信/QQ，不经 LLM、不耗 token）；代码/配置/文档已就绪，待填 Open API Key（scope=im）与 umo 后启用 |
 | U-8 | 定可选刮削落地项 | BR-4 | logo / 演员头像 / 剧照是否开启（默认关） |
 
 ## 二、需要连内网实测才能拍板
@@ -104,9 +104,9 @@
 
 > 用户 2026-12-27 拍板：先不管盒子，在服务器（xibei16g）上把 `.strm` 直链写入 + 客户端直连网盘播放这条链路实测通。
 > 链路：115 文件（fileID）→ 中枢取直链 → 写 `.strm` 到 media root → 播放端读 `.strm` → 302/直连 115 CDN → 客户端拉流（不经过中枢）。
-> 现状：`internal/library`（Index/Renew/Refresh 状态机）、`internal/strm`（原子写）、`internal/probe`（url/strm/emby 探测）已用假适配器验证通过；
-> **缺**：`internal/linkprovider` 只有 `FakeProvider`，115 真实取链实现（p115.get_play_url）未写（待 M-2/M-6）；
-> 服务器上还没有 Emby（`emby.base_url` 为空）。
+> 现状（2026-12-30 更正，原文已过期）：115 真实取链已实现（`internal/linkprovider/p115.go`）、服务器已装 Emby 4.10.3、`/play/<pc>` 302 换链 + UA 学习回写已真机跑通（见 br-05 §13），
+> 剩余缺口（库视图 BR-5.6/5.7、失效比例可见 BR-5.4、库刷新触发、Host 派生 302、降级自动恢复、V-1 局域网端、M-7 剩余子项）见
+> **实施计划** [tech/br-05-workplan.md](tech/br-05-workplan.md)（工作项 W-1~W-12、分阶段 P0–P5）。
 
 ### 步骤 0 — 输入（需要用户提供）
 

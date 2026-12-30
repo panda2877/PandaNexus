@@ -206,7 +206,23 @@ func init() {
 </div>`)
 
 	addPage("health", `<h1>健康与状态</h1>
-<p class="sub">巡检探测、告警、不变量与容量快照，数据来自库里最近记录。</p>
+<p class="sub">巡检探测、告警、不变量、通知通道与容量快照，数据来自库里最近记录。</p>
+{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">通知通道（BR-7）</h3>
+  {{if .Notify}}
+  <table><tr><th>通道</th><th>启用</th><th>就绪</th><th>地址</th><th>目标会话 umo</th><th>Key 来源</th></tr>
+  {{range .Notify}}<tr><td>{{.Name}}</td><td>{{if .Enabled}}<span class="ok">是</span>{{else}}否{{end}}</td><td>{{if .Ready}}<span class="ok">是</span>{{else}}<span class="warn">否</span>{{end}}</td><td><code>{{.BaseURL}}</code></td><td><code>{{.UMO}}</code></td><td>{{.KeySource}}</td></tr>{{end}}
+  </table>
+  {{else}}<p class="sub">没有通知通道。</p>{{end}}
+  <form class="inline" method="post" action="/notify/astrbot/key">
+    <input type="text" name="api_key" placeholder="AstrBot Open API Key（scope=im）" size="30">
+    <button>绑定 Key（存凭据库）</button>
+  </form>
+  <form class="inline" method="post" action="/notify/test"><button>发送测试消息</button></form>
+  <p class="sub">AstrBot 通道用法：面板「API 密钥」建一把 scope=im 的 Key → 绑定到上面输入框 → 在 config.yaml 填 notifier.astrbot.umo（&lt;平台&gt;:&lt;会话ID&gt;）与 enabled=true → 重启中枢。</p>
+</div>
 <div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">最近探测</h3>
   {{if .Probes}}
@@ -512,6 +528,9 @@ func (s *Server) handleTransferRetry(w http.ResponseWriter, r *http.Request) {
 }
 
 type healthView struct {
+	Msg        string
+	Err        string
+	Notify     []notifyChannelJSON
 	Probes     probeRow
 	Alerts     []alertRow
 	Invariants []invRow
@@ -548,7 +567,8 @@ type expoItem = struct {
 }
 
 func (s *Server) handleHealthPage(w http.ResponseWriter, r *http.Request) {
-	v := healthView{}
+	v := healthView{Msg: r.URL.Query().Get("msg"), Err: r.URL.Query().Get("err")}
+	v.Notify = s.notifyChannels(r.Context())
 	if s.st != nil {
 		ctx := r.Context()
 		if recs, err := s.st.LatestProbeRecords(ctx, 60); err == nil {

@@ -31,6 +31,23 @@ type Config struct {
 	Upstream Upstream `yaml:"upstream" json:"upstream"`
 	Metadata Metadata `yaml:"metadata" json:"metadata"`
 	Guard    Guard    `yaml:"guard" json:"guard"`
+	Notifier Notifier `yaml:"notifier" json:"notifier"`
+}
+
+// Notifier 是外部通知通道配置（BR-7 §1）。
+type Notifier struct {
+	AstrBot AstrBot `yaml:"astrbot" json:"astrbot"`
+}
+
+// AstrBot 是走 AstrBot Open API 的通知通道（4.30 起提供 POST /api/im/message，
+// 消息直接投递到平台会话，不经过 LLM）。鉴权用带 scope=im 的 Open API Key。
+// APIKey 留空时中枢从凭据库读（credential 表，AES-GCM 加密）。
+type AstrBot struct {
+	Enabled    bool   `yaml:"enabled" json:"enabled"`
+	BaseURL    string `yaml:"base_url" json:"base_url"`
+	APIKey     string `yaml:"api_key" json:"api_key"`
+	UMO        string `yaml:"umo" json:"umo"`
+	TimeoutSec int    `yaml:"timeout_sec" json:"timeout_sec"`
 }
 
 // Search 是 BR-1 资源发现的来源清单配置（可插拔，支持多源）。
@@ -292,6 +309,9 @@ func Default() Config {
 			FailThreshold: 3, MaxImageMB: 10, ResumeIntervalSec: 300, BatchLimit: 200,
 		},
 		Guard: Guard{Enabled: true, IntervalSec: 300},
+		Notifier: Notifier{AstrBot: AstrBot{
+			Enabled: false, BaseURL: "http://127.0.0.1:16185", TimeoutSec: 15,
+		}},
 		Upstream: Upstream{
 			Enabled: true, IntervalHours: 24,
 			Feeds: DefaultUpstreamFeeds(),
@@ -425,6 +445,12 @@ func (c *Config) ApplyDefaults() {
 	if c.Guard.IntervalSec <= 0 {
 		c.Guard.IntervalSec = d.Guard.IntervalSec
 	}
+	if strings.TrimSpace(c.Notifier.AstrBot.BaseURL) == "" {
+		c.Notifier.AstrBot.BaseURL = d.Notifier.AstrBot.BaseURL
+	}
+	if c.Notifier.AstrBot.TimeoutSec <= 0 {
+		c.Notifier.AstrBot.TimeoutSec = d.Notifier.AstrBot.TimeoutSec
+	}
 	if len(c.Search.Sources) == 0 {
 		c.Search.Sources = d.Search.Sources
 	}
@@ -554,6 +580,9 @@ func (c Config) Redacted() Config {
 	}
 	if out.Netdisk.QuarkCookie != "" {
 		out.Netdisk.QuarkCookie = "***"
+	}
+	if out.Notifier.AstrBot.APIKey != "" {
+		out.Notifier.AstrBot.APIKey = "***"
 	}
 	return out
 }

@@ -126,6 +126,17 @@ func (c *CredStore) GetCookie(ctx context.Context, name string) (string, error) 
 	return c.kr.Decrypt(row.Ciphertext, row.Nonce)
 }
 
+// SetSecret 加密保存一段通用机密（不限于 Cookie）。
+// 与 SetCookie 同一张表与同一套 AES-GCM，只是语义不同：例如 AstrBot Open API Key。
+func (c *CredStore) SetSecret(ctx context.Context, name, secret string) error {
+	return c.SetCookie(ctx, name, secret)
+}
+
+// GetSecret 读取并解密通用机密。
+func (c *CredStore) GetSecret(ctx context.Context, name string) (string, error) {
+	return c.GetCookie(ctx, name)
+}
+
 // Status 返回凭据状态（ok | auth_invalid | rate_limited）。
 func (c *CredStore) Status(ctx context.Context, name string) (string, error) {
 	row, err := c.st.GetCredential(ctx, name)

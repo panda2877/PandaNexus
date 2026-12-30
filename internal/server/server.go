@@ -13,6 +13,7 @@ import (
 	"pandanexus/internal/auth"
 	"pandanexus/internal/config"
 	"pandanexus/internal/guard"
+	"pandanexus/internal/health"
 	"pandanexus/internal/library"
 	"pandanexus/internal/metadata"
 	"pandanexus/internal/netdisk"
@@ -44,6 +45,9 @@ type Server struct {
 	metadata *metadata.Service
 	// BR-8 不变量守护（见 guard.go prepareGuard）。
 	guard *guard.Service
+	// BR-7 通知通道（见 notify.go prepareNotifiers）与共享的告警管理器。
+	notifiers []health.Notifier
+	alerts    *health.Manager
 
 	// 网盘绑定（BR-2/BR-5）：凭据存储 + 115 扫码客户端 + 待确认二维码。
 	cred *transfer.CredStore
@@ -77,6 +81,7 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 		mux: http.NewServeMux(),
 	}
 	s.prepareWeb()
+	s.prepareNotifiers()
 	s.prepareMetadata()
 	s.prepareOrganize()
 	s.prepareGuard()
@@ -142,6 +147,9 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 
 	// BR-8 不变量守护：REST API。
 	s.registerGuardRoutes()
+
+	// BR-7 通知通道：REST API。
+	s.registerNotifyRoutes()
 
 	// 网盘绑定（BR-2 §2 / BR-5）：115 扫码登录。
 	s.mux.HandleFunc("GET /netdisk", s.withAuth(s.handleNetdiskPage))

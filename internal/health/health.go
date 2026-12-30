@@ -173,6 +173,33 @@ func (m *Manager) Raise(ctx context.Context, a Alert) (bool, error) {
 	return m.notify(ctx, Message{Level: a.Level, DedupeKey: a.Key, Title: a.Title, Detail: a.Detail})
 }
 
+// Broadcast 把一条消息推给所有已配置通道，返回成功投递的通道数（BR-7 §1）。
+// 用于「测试消息」与不需要去重/落库的自定义推送。
+func (m *Manager) Broadcast(ctx context.Context, msg Message) (int, error) {
+	ok := 0
+	var lastErr error
+	for _, n := range m.notifiers {
+		if err := n.Send(ctx, msg); err != nil {
+			lastErr = err
+			continue
+		}
+		ok++
+	}
+	if ok == 0 && lastErr != nil {
+		return 0, lastErr
+	}
+	return ok, nil
+}
+
+// Notifiers 返回已配置的通道名（界面展示用）。
+func (m *Manager) Notifiers() []string {
+	out := make([]string, 0, len(m.notifiers))
+	for _, n := range m.notifiers {
+		out = append(out, n.Name())
+	}
+	return out
+}
+
 // Resolve 标记告警恢复：critical 与 warning 恢复时也通知（BR-7.7）。
 func (m *Manager) Resolve(ctx context.Context, dedupeKey, title, detail string) (bool, error) {
 	if m.st == nil {
