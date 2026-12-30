@@ -79,6 +79,7 @@ const layoutHead = `<!doctype html>
     <a href="/metadata" class="{{if eq .Nav "metadata"}}cur{{end}}">刮削</a>
     <a href="/library" class="{{if eq .Nav "library"}}cur{{end}}">媒体库</a>
     <a href="/health" class="{{if eq .Nav "health"}}cur{{end}}">健康</a>
+    <a href="/capacity" class="{{if eq .Nav "capacity"}}cur{{end}}">容量</a>
     <a href="/onboard" class="{{if eq .Nav "onboard"}}cur{{end}}">客户端接入</a>
     <a href="/reports" class="{{if eq .Nav "reports"}}cur{{end}}">报告</a>
   </nav>
@@ -258,9 +259,10 @@ func init() {
 <div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">容量（BR-9）</h3>
   {{if .Capacity}}
-  <table><tr><th>目标</th><th>已用</th><th>总量</th><th>剩余</th><th>信号</th><th>采集</th></tr>
-  {{range .Capacity}}<tr><td>{{.Target}}</td><td>{{.Used}}</td><td>{{.Total}}</td><td>{{.Free}}</td><td>{{.Signal}}</td><td class="sub">{{.CapturedAt}}</td></tr>{{end}}
+  <table><tr><th>目标</th><th>已用</th><th>总量</th><th>剩余</th><th>来源</th><th>信号</th><th>采集</th></tr>
+  {{range .Capacity}}{{if .NoSignal}}<tr><td>{{.Label}}</td><td colspan="3"><span class="warn">无信号源</span>{{if .Detail}} <span class="sub">{{.Detail}}</span>{{end}}</td><td><code>{{if .Source}}{{.Source}}{{else}}—{{end}}</code></td><td><span class="warn">无信号源</span></td><td class="sub">{{if .CapturedAtLocal}}{{.CapturedAtLocal}}{{else}}—{{end}}</td></tr>{{else}}<tr><td>{{.Label}}</td><td>{{.UsedHuman}}</td><td>{{.TotalHuman}}</td><td>{{.FreeHuman}}</td><td><code>{{if .Source}}{{.Source}}{{else}}—{{end}}</code></td><td><span class="ok">{{.Signal}}</span></td><td class="sub">{{if .CapturedAtLocal}}{{.CapturedAtLocal}}{{else}}—{{end}}</td></tr>{{end}}{{end}}
   </table>{{else}}<p class="sub">暂无容量快照。</p>{{end}}
+  <p class="sub">详情页：<a href="/capacity">/capacity</a> · 结构化数据：<a href="/api/v1/capacity">/api/v1/capacity</a></p>
 </div>
 <div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">暴露面（BR-10.5）</h3>
@@ -587,10 +589,7 @@ type invItem = struct {
 }
 
 type capRow = capItem
-type capItem = struct {
-	Target, Signal, CapturedAt string
-	Used, Total, Free          int64
-}
+type capItem = CapacityJSON
 
 type expoRow = expoItem
 type expoItem = struct {
@@ -619,11 +618,7 @@ func (s *Server) handleHealthPage(w http.ResponseWriter, r *http.Request) {
 				v.Invariants = append(v.Invariants, invItem{Invariant: c.Invariant, Verdict: c.Verdict, FieldPath: c.FieldPath, Value: c.Value, ReadAt: c.ReadAt})
 			}
 		}
-		if caps, err := s.st.LatestCapacity(ctx); err == nil {
-			for _, c := range caps {
-				v.Capacity = append(v.Capacity, capItem{Target: c.Target, Signal: c.Signal, CapturedAt: c.CapturedAt, Used: c.Used, Total: c.Total, Free: c.Free})
-			}
-		}
+		v.Capacity = s.capacityViews(ctx)
 		if ex, err := s.st.ListExposureItems(ctx); err == nil {
 			for _, e := range ex {
 				v.Exposures = append(v.Exposures, expoItem{Service: e.Service, Addr: e.Addr, AuthState: e.AuthState, RiskLevel: e.RiskLevel, PublicVisible: e.PublicVisible})
