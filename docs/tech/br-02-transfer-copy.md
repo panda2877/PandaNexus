@@ -86,7 +86,7 @@
 - **风控响应 → 立即停该账号所有任务**（任务落 `rate_limited`，凭据标 `rate_limited`），并在 `account_cooldown` 表持久化冷却：
   阶梯 **60s → 5min → 15min → 30min** 升级，冷却未到期该账号所有任务跳过（不消耗 attempts），到期自动恢复 `ok`；
   下一次成功任务清除升级档位；人工 `UnblockAccount`/重新绑定也清除。进程重启不清零。
-- **夜间执行窗口（`transfer.night_window` + `transfer.night_window_tz`，可选，默认空=不限制）**：`HH:MM-HH:MM`（支持跨午夜如 `23:00-06:00`），按 `night_window_tz`（IANA 名，如 `Asia/Shanghai`；空=服务器本地时区；**服务器为 UTC 时必须指定**）判定；窗口外 worker 不启动新任务（任务留 `pending`，到点自动开始），已启动的任务跑完当前文件后下一轮不再启动新任务；页面 `/transfers` 显示窗口与暂停状态，启动日志打印窗口。实现：`internal/transfer/window.go`（`ParseNightWindow` / `ParseNightWindowIn` / `NightWindow.Contains`，`cmd/pandanexus/main.go` 内嵌 `time/tzdata`），`Service.InNightWindow()`，校验在 `internal/config/config.go:Validate`。
+- **夜间执行窗口（`transfer.night_window` + `transfer.night_window_tz`，可选，默认空=不限制）**：`HH:MM-HH:MM`（支持跨午夜如 `23:00-06:00`），按 `night_window_tz`（IANA 名，如 `Asia/Shanghai`；空=服务器本地时区；**服务器为 UTC 时必须指定**）判定；窗口外 worker 不启动新任务（任务留 `pending`，到点自动开始）；**窗口只在任务开始前检查**——已启动的任务不中途打断、会跑完（跨出窗口边界后不再启动下一个任务）；页面 `/transfers` 显示窗口与暂停状态，启动日志打印窗口与判定时区。xibei16g 系统时区已设 `Asia/Shanghai`，线上配置 `night_window: "02:00-08:00"` + `night_window_tz: "Asia/Shanghai"`（北京时间 02:00-08:00 执行，其余时间暂停启动新任务）。实现：`internal/transfer/window.go`（`ParseNightWindow` / `ParseNightWindowIn` / `NightWindow.Contains`，`cmd/pandanexus/main.go` 内嵌 `time/tzdata`），`Service.InNightWindow()`，校验在 `internal/config/config.go:Validate`。
 - 数值已由 V-4 / V-6 实测回填（见「M-4 / V-4 / V-6 限速实测」）——默认值保守保留余量。
 
 ### 7. 任务状态机
@@ -157,7 +157,7 @@ pending → resolving → transferring → verifying → done
 | 115 适配器：`Mkdir`（`EnsureDir` 幂等建含父目录）+ `UploadFileMultipart`（4.0 分片/秒传，>5GiB） | ✅ 真实实现（2026-12-29 已真机验证；目录型跨盘依赖） | `internal/transfer/p115_adapter.go`、`internal/netdisk/p115_upload4.go` |
 | 目录型跨盘（空目录子任务：`ShareFile.IsDir` → `Mkdir`，`FilePath` 尾斜杠标记，不下载/不查重） | ✅（2026-12-31，单测 `TestCrossPanEmptyDirSubtask`） | `internal/transfer/adapters.go`、`quark_adapter.go: walkShare`、`service.go: runCrossPan` |
 | 夸克适配器：转存 / 直链 / 删除 | ✅ 真实实现（M-3 已实测回填） | `internal/transfer/quark_adapter.go` |
-| 配置项 `transfer.*`（退避/重试/写间隔/只读间隔/只读并发/分片/中转目录/轮询/夜间窗口 `night_window`）与 `netdisk.p115_organize_cid`（115 待整理目录 cid，云离线 `wp_path_id` 单一事实源，默认 `"0"`） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
+| 配置项 `transfer.*`（退避/重试/写间隔/只读间隔/只读并发/分片/中转目录/轮询/夜间窗口 `night_window` + `night_window_tz`）与 `netdisk.p115_organize_cid`（115 待整理目录 cid，云离线 `wp_path_id` 单一事实源，默认 `"0"`） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
 | serve 常驻 worker 接线 | ✅ | `cmd/pandanexus/serve.go`、`internal/server/web.go: prepareWeb` |
 | 页面：转存任务（类型选择、尝试次数、耗时、子任务进度/原因） | ✅ | `internal/server/web.go` |
 | 页面：夸克 Cookie 绑定/解绑/状态 | ✅ | `internal/server/netdisk.go`（`POST /netdisk/quark/cookie`、`/netdisk/quark/unbind`） |
