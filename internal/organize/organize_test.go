@@ -430,3 +430,19 @@ func TestOrganizeSkippedWhenTargetExists(t *testing.T) {
 		t.Errorf("skipped 时源文件应保持原位: %v", err)
 	}
 }
+
+func TestMatchEpisodeByName_PrefixCandidate(t *testing.T) {
+	eps := []Episode{
+		{Number: 4, Name: "一枝红杏（二）：行苟且红杏出墙来"},
+		{Number: 5, Name: "吴大人买橘子（一）一念入魔千金散 万事到"},
+		{Number: 6, Name: "吴大人买橘子（二）别样心思藏玄机"},
+	}
+	// 有两个 吴大人买橘子 分集时不应命中（唯一性约束）
+	if n := matchEpisodeByName(eps[:3], episodeNameCandidates(Parsed{Segment: "吴大人买橘子：半遮面佳人勾心魂"}, "待整理/S04/x.mp4", "坑王驾到")); n != 0 {
+		t.Fatalf("多集命中应返回 0，得到 %d", n)
+	}
+	// 仅剩 E5 唯一命中时应命中 5
+	if n := matchEpisodeByName([]Episode{eps[1], {Number: 4, Name: "一枝红杏（二）：行苟且红杏出墙来"}}, episodeNameCandidates(Parsed{Segment: "吴大人买橘子：半遮面佳人勾心魂"}, "待整理/S04/x.mp4", "坑王驾到")); n != 5 {
+		t.Fatalf("前缀候选唯一命中应返回 5，得到 %d", n)
+	}
+}

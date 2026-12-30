@@ -224,8 +224,16 @@ func episodeNameCandidates(parsed Parsed, srcPath, seriesTitle string) []string 
 	var raw []string
 	add := func(s string) {
 		s = strings.TrimSpace(s)
-		if s != "" {
-			raw = append(raw, s)
+		if s == "" {
+			return
+		}
+		raw = append(raw, s)
+		// 段子名/文件名带副标题时（如「吴大人买橘子：半遮面佳人勾心魂」），
+		// 额外把分隔符前的主段名作为候选，靠 matchEpisodeByName 的「唯一命中」约束命中分集。
+		if i := strings.IndexAny(s, "：:，,;；"); i > 0 {
+			if p := strings.TrimSpace(s[:i]); len([]rune(p)) >= 4 {
+				raw = append(raw, p)
+			}
 		}
 	}
 	add(parsed.Segment)
