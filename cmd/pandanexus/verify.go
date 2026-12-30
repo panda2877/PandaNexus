@@ -2307,6 +2307,115 @@ func verifyBR11(ctx context.Context, st *store.Store, v *verifier) {
 	snaps, _ := st.LatestConfigSnapshots(ctx, 2)
 	diffs, _ := report.DiffSnapshots(a.ContentJSON, snaps[0].ContentJSON)
 	v.check("BR-11", "快照差异可对比", len(diffs) > 0, fmt.Sprintf("diffs=%v", diffs))
+
+	// 留存配置与清理：独立临时库 + 临时目录验证（不影响主 verify 库）。
+	vBR11Retention(ctx, v)
+}
+
+// vBR11Retention 覆盖 BR-11 留存配置生效、过期清理同步删文件与 DB 行、retention_policy 落库、
+// 总量上限按最旧档清理。用独立临时库与临时目录，避免污染主 verify 库。
+func vBR11Retention(ctx context.Context, v *verifier) {
+	cfg := config.Default()
+	v.check("BR-11", "留存配置默认值（raw 7d / 摘要 90d / 总量 200MB）且通过校验",
+		cfg.Report.RawRetentionDays == 7 && cfg.Report.SummaryRetentionDays == 90 && cfg.Report.MaxTotalBytes == 200<<20 && cfg.Validate() == nil,
+		fmt.Sprintf("report=%+v", cfg.Report))
+	rawDur, sumDur, maxBytes := cfg.Report.RetentionDurations()
+	v.check("BR-11", "留存配置映射为保留时长（7d / 90d / 200MB）",
+		rawDur == 7*24*time.Hour && sumDur == 90*24*time.Hour && maxBytes == 200<<20,
+		fmt.Sprintf("raw=%v sum=%v max=%d", rawDur, sumDur, maxBytes))
+
+	rdir, _ := os.MkdirTemp("", "pandanexus-verify-br11-retention-*")
+	defer os.RemoveAll(rdir)
+	rst, oerr := store.Open(filepath.Join(rdir, "br11-retention.db"))
+	if oerr != nil {
+		v.check("BR-11", "留存校验独立临时库可打开", false, fmt.Sprintf("err=%v", oerr))
+		return
+	}
+	defer rst.Close()
+	if merr := rst.Migrate(ctx); merr != nil {
+		v.check("BR-11", "留存校验独立临时库可迁移", false, fmt.Sprintf("err=%v", merr))
+		return
+	}
+	rsvc := report.NewService(rst, report.Config{
+		Dir: rdir, RawRetention: rawDur, SumRetention: sumDur, MaxBytes: maxBytes,
+	})
+	now := time.Now().UTC()
+	dayRawOld := now.AddDate(0, 0, -10).Format("20060102")  // raw 过期（>7d），摘要未过期（<90d）
+	daySumOld := now.AddDate(0, 0, -120).Format("20060102") // 两层都过期
+	seed := func(day string) error {
+		rp := filepath.Join(rdir, "raw", day+".jsonl.gz")
+		dp := filepath.Join(rdir, "derived", day+".json")
+		if err := os.MkdirAll(filepath.Dir(rp), 0o755); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dp), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(rp, []byte("raw-"+day), 0o644); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dp, []byte("derived-"+day), 0o644); err != nil {
+			return err
+		}
+		id := "r-" + day
+		startedAt := day[0:4] + "-" + day[4:6] + "-" + day[6:8] + "T12:00:00Z"
+		if err := rst.InsertReport(ctx, store.Report{ID: id, StartedAt: startedAt, OK: true, SummaryJSON: "{}"}); err != nil {
+			return err
+		}
+		if err := rst.InsertReportArtifact(ctx, id, day, "raw", rp, int64(len("raw-"+day))); err != nil {
+			return err
+		}
+		return rst.InsertReportArtifact(ctx, id, day, "derived", dp, int64(len("derived-"+day)))
+	}
+	serr := seed(dayRawOld)
+	if serr == nil {
+		serr = seed(daySumOld)
+	}
+	if serr != nil {
+		v.check("BR-11", "留存校验种子数据写入", false, fmt.Sprintf("err=%v", serr))
+		return
+	}
+	enfErr := rsvc.EnforceRetention(ctx)
+	artCount := func(day, kind string) int {
+		arts, _ := rst.ListReportArtifacts(ctx, day, kind, 100)
+		return len(arts)
+	}
+	hasReport := func(id string) bool {
+		reps, _ := rst.ListReports(ctx, 100)
+		for _, r := range reps {
+			if r.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	rawOldRawGone := !fileExists(filepath.Join(rdir, "raw", dayRawOld+".jsonl.gz"))
+	rawOldDerivedKept := fileExists(filepath.Join(rdir, "derived", dayRawOld+".json"))
+	sumOldGone := !fileExists(filepath.Join(rdir, "raw", daySumOld+".jsonl.gz")) && !fileExists(filepath.Join(rdir, "derived", daySumOld+".json"))
+	rowsOK := artCount(dayRawOld, "raw") == 0 && artCount(dayRawOld, "derived") == 1 && hasReport("r-"+dayRawOld) &&
+		artCount(daySumOld, "raw") == 0 && artCount(daySumOld, "derived") == 0 && !hasReport("r-"+daySumOld)
+	v.check("BR-11", "过期清理：删过期文件并同步删 report/report_artifact 对应行（按层）",
+		enfErr == nil && rawOldRawGone && rawOldDerivedKept && sumOldGone && rowsOK,
+		fmt.Sprintf("err=%v rawGone=%v derivedKept=%v sumGone=%v rows=%v", enfErr, rawOldRawGone, rawOldDerivedKept, sumOldGone, rowsOK))
+
+	pol, perr := rst.GetRetentionPolicy(ctx, "report")
+	v.check("BR-11", "retention_policy 落当前生效策略（raw 7d / 摘要 90d / 200MB）",
+		perr == nil && pol.RawDays == 7 && pol.SummaryDays == 90 && pol.MaxBytes == 200<<20,
+		fmt.Sprintf("err=%v policy=%+v", perr, pol))
+
+	// 总量上限：把上限压到 1 字节且关闭时间清理 → 删最旧档直到无档，同步清 DB 行。
+	capSvc := report.NewService(rst, report.Config{Dir: rdir, RawRetention: -1, SumRetention: -1, MaxBytes: 1})
+	cerr := capSvc.EnforceRetention(ctx)
+	leftFiles := 0
+	for _, d := range []string{dayRawOld, daySumOld} {
+		if fileExists(filepath.Join(rdir, "raw", d+".jsonl.gz")) || fileExists(filepath.Join(rdir, "derived", d+".json")) {
+			leftFiles++
+		}
+	}
+	capRowsOK := artCount(dayRawOld, "derived") == 0 && !hasReport("r-"+dayRawOld)
+	v.check("BR-11", "总量上限超限时删最旧档文件并同步删 DB 行",
+		cerr == nil && leftFiles == 0 && capRowsOK,
+		fmt.Sprintf("err=%v leftDays=%d rows=%v", cerr, leftFiles, capRowsOK))
 }
 
 // ---------- BR-12 ----------

@@ -669,3 +669,96 @@ func TestCapacityConfigDefaults(t *testing.T) {
 		t.Errorf("部分配置回填不对: %+v", c3.Capacity)
 	}
 }
+
+// TestReportConfigDefaultsAndLoad BR-11：report 段默认 raw 7 天 / 摘要 90 天 / 总量 200MB；
+// 未配置保持默认；显式 0/负数表示不清理、不限总量（不被 ApplyDefaults 回填）；
+// RetentionDurations 把 <=0 映射为 -1（report.Config 里 0 是「用默认」）。
+func TestReportConfigDefaultsAndLoad(t *testing.T) {
+	d := Default().Report
+	if d.RawRetentionDays != 7 || d.SummaryRetentionDays != 90 || d.MaxTotalBytes != 200<<20 {
+		t.Fatalf("Default().Report = %+v，期望 raw=7 summary=90 max=209715200", d)
+	}
+	if d.MaxTotalBytes != 209715200 {
+		t.Fatalf("Default().Report.MaxTotalBytes = %d want 209715200", d.MaxTotalBytes)
+	}
+	// 默认配置必须通过 Validate。
+	if err := Default().Validate(); err != nil {
+		t.Fatalf("Default().Validate(): %v", err)
+	}
+	// 默认 RetentionDurations 映射：7d / 90d / 200MB。
+	raw, sum, maxB := d.RetentionDurations()
+	if raw != 7*24*time.Hour || sum != 90*24*time.Hour || maxB != 209715200 {
+		t.Fatalf("默认 RetentionDurations = %v/%v/%d", raw, sum, maxB)
+	}
+
+	dir := t.TempDir()
+	// 未配置 report 段 → 保持默认值。
+	pUnset := filepath.Join(dir, "unset.yaml")
+	if err := os.WriteFile(pUnset, []byte("server:\n  addr: 127.0.0.1:8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cu, err := Load(pUnset)
+	if err != nil {
+		t.Fatalf("Load unset: %v", err)
+	}
+	if cu.Report != d {
+		t.Errorf("未配置 report 段时应为默认值: %+v", cu.Report)
+	}
+
+	// 显式配置（含 0 表示不清理 / 不限）。
+	pZero := filepath.Join(dir, "zero.yaml")
+	if err := os.WriteFile(pZero, []byte("report:\n  raw_retention_days: 0\n  summary_retention_days: -1\n  max_total_bytes: 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cz, err := Load(pZero)
+	if err != nil {
+		t.Fatalf("Load zero: %v", err)
+	}
+	if cz.Report.RawRetentionDays != 0 || cz.Report.SummaryRetentionDays != -1 || cz.Report.MaxTotalBytes != 0 {
+		t.Errorf("显式 0/负数被回填了: %+v", cz.Report)
+	}
+	zr, zs, zm := cz.Report.RetentionDurations()
+	if zr != -1 || zs != -1 || zm != -1 {
+		t.Errorf("显式关闭应映射为 -1，得到 %v/%v/%d", zr, zs, zm)
+	}
+
+	// 显式覆盖（10 / 30 / 1MB）。
+	pCust := filepath.Join(dir, "custom.yaml")
+	if err := os.WriteFile(pCust, []byte("report:\n  raw_retention_days: 10\n  summary_retention_days: 30\n  max_total_bytes: 1048576\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cc, err := Load(pCust)
+	if err != nil {
+		t.Fatalf("Load custom: %v", err)
+	}
+	if cc.Report.RawRetentionDays != 10 || cc.Report.SummaryRetentionDays != 30 || cc.Report.MaxTotalBytes != 1048576 {
+		t.Errorf("覆盖未生效: %+v", cc.Report)
+	}
+	cr, cs, cm := cc.Report.RetentionDurations()
+	if cr != 10*24*time.Hour || cs != 30*24*time.Hour || cm != 1048576 {
+		t.Errorf("RetentionDurations 覆盖映射不对: %v/%v/%d", cr, cs, cm)
+	}
+}
+
+// TestReportValidate：两层都启用时 raw 保留天数不得大于摘要层；任一层不清理（<=0）时不约束。
+func TestReportValidate(t *testing.T) {
+	c := Default()
+	c.Report.RawRetentionDays = 30
+	c.Report.SummaryRetentionDays = 7
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "report.raw_retention_days") {
+		t.Errorf("want report.raw_retention_days error, got %v", err)
+	}
+	// 任一层 <=0（不清理）→ 不做对比约束。
+	c2 := Default()
+	c2.Report.SummaryRetentionDays = 0
+	if err := c2.Validate(); err != nil {
+		t.Errorf("摘要层不清理时不应报错: %v", err)
+	}
+	// raw 与摘要相等允许。
+	c3 := Default()
+	c3.Report.RawRetentionDays = 30
+	c3.Report.SummaryRetentionDays = 30
+	if err := c3.Validate(); err != nil {
+		t.Errorf("raw == summary 应允许: %v", err)
+	}
+}

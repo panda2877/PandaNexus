@@ -747,7 +747,10 @@ func (s *Server) prepareWeb() {
 		s.auth = auth.NewService(s.st, auth.Config{})
 	}
 	if s.report == nil {
-		s.report = report.NewService(s.st, report.Config{Dir: s.cfg.Data.Dir})
+		rawRet, sumRet, maxBytes := s.cfg.Report.RetentionDurations()
+		s.report = report.NewService(s.st, report.Config{
+			Dir: s.cfg.Data.Dir, RawRetention: rawRet, SumRetention: sumRet, MaxBytes: maxBytes,
+		})
 	}
 	if s.cred == nil && s.st != nil {
 		if kr, err := transfer.LoadOrCreateKeyring(filepath.Join(s.cfg.Data.Dir, "keyring")); err == nil {
