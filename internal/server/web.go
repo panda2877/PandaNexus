@@ -267,22 +267,42 @@ func init() {
   {{if .Info.QRPayload}}
   {{if .QRDataURI}}<img src="{{.QRDataURI}}" alt="二维码" width="180" height="180" style="background:#fff;padding:6px;border-radius:8px">{{end}}
   {{end}}
-  <div class="sub">推荐接入地址</div>
+  <div class="sub">推荐接入地址（公网入口）</div>
   <div class="big" style="word-break:break-all">{{.Info.RecommendedBaseURL}}</div>
-  {{if .Info.WanURL}}<div class="sub">家外：{{.Info.WanURL}}</div>{{end}}
+  <div class="sub" style="margin-top:8px">局域网：<code>{{.Info.LANURL}}</code></div>
+  <div class="sub">家外：<code>{{.Info.WanURL}}</code></div>
+  <div class="sub">二维码内容：<code>{{.Info.QRPayload}}</code></div>
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">与原生地址的差异</h3>
+  <p class="sub" style="margin:0 0 6px">{{.Info.DiffNote}}</p>
+  <p class="sub" style="margin:0">原生 Emby（不对外推荐）：<code>{{.Info.NativeEmbyURL}}</code></p>
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">认证方式</h3>
+  <p class="sub" style="margin:0">{{.Info.AuthNote}}</p>
+</div>
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">地址硬要求</h3>
+  <ul class="sub" style="margin:0;padding-left:18px">{{range .Info.CommonNotes}}<li>{{.}}</li>{{end}}</ul>
 </div>
 <div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">各设备步骤</h3>
   {{range .Info.Profiles}}
-  <p><strong>{{.Device}} · {{.Client}}</strong></p>
+  <p><strong>{{.Device}} · {{.Client}}</strong>{{if .Note}} <span class="sub">{{.Note}}</span>{{end}}</p>
   <ol class="sub">{{range .Steps}}<li>{{.}}</li>{{end}}</ol>
   {{end}}
+  <h3 style="margin:12px 0 8px;font-size:15px">客户端矩阵</h3>
+  <table>{{range $i, $row := .Info.Matrix}}{{if eq $i 0}}<tr>{{range $row}}<th>{{.}}</th>{{end}}</tr>{{else}}<tr>{{range $row}}<td>{{.}}</td>{{end}}</tr>{{end}}{{end}}</table>
 </div>
 <div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">可复制配置</h3>
   <pre style="margin:0;font-size:12px;white-space:pre-wrap">{{.Snippet}}</pre>
 </div>
-<p class="sub">{{.Info.DiffNote}} {{.Info.AuthNote}}</p>`)
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">5 分钟自测清单</h3>
+  <ol class="sub" style="margin:0;padding-left:18px">{{range .Info.Checklist}}<li>{{.}}</li>{{end}}</ol>
+</div>`)
 
 	addPage("reports", `<h1>报告</h1>
 <p class="sub">按日健康摘要与巡检报告（BR-11）。</p>
@@ -774,15 +794,14 @@ func (s *Server) prepareWeb() {
 		})
 	}
 	if s.onboard.RecommendedBaseURL == "" {
-		entry := strings.TrimRight(s.cfg.Server.BaseURL, "/")
-		if entry == "" {
-			entry = "http://" + s.cfg.Server.Addr
-		}
+		entry := s.cfg.Server.EntryBaseURL()
+		lan := s.cfg.Server.LanBase()
+		wan := s.cfg.Server.WanBase()
 		native := strings.TrimRight(s.cfg.Emby.BaseURL, "/")
 		if native == "" {
 			native = "http://127.0.0.1:8096"
 		}
-		s.onboard = onboard.Build(entry, entry, entry, native)
+		s.onboard = onboard.Build(entry, lan, wan, native)
 	}
 }
 

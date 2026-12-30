@@ -133,8 +133,35 @@ type Gateway struct {
 }
 
 type Server struct {
-	Addr    string `yaml:"addr" json:"addr"`         // 监听地址，如 127.0.0.1:8080
-	BaseURL string `yaml:"base_url" json:"base_url"` // 对外基地址（公网/内网），可空
+	Addr       string `yaml:"addr" json:"addr"`                 // 监听地址，如 127.0.0.1:8080
+	BaseURL    string `yaml:"base_url" json:"base_url"`         // 对外基地址（公网/内网），可空
+	LanBaseURL string `yaml:"lan_base_url" json:"lan_base_url"` // 局域网接入基地址（BR-6，供客户端接入页展示）；留空回退 base_url
+	WanBaseURL string `yaml:"wan_base_url" json:"wan_base_url"` // 家外/公网接入基地址（BR-6，供客户端接入页展示）；留空回退 base_url
+}
+
+// EntryBaseURL 返回中枢入口基地址：base_url，空则回退 http://+addr（去尾斜杠）。
+func (s Server) EntryBaseURL() string {
+	entry := strings.TrimRight(s.BaseURL, "/")
+	if entry == "" {
+		entry = "http://" + s.Addr
+	}
+	return entry
+}
+
+// LanBase 返回局域网接入基地址：lan_base_url，空则回退入口地址。
+func (s Server) LanBase() string {
+	if v := strings.TrimRight(s.LanBaseURL, "/"); v != "" {
+		return v
+	}
+	return s.EntryBaseURL()
+}
+
+// WanBase 返回家外接入基地址：wan_base_url，空则回退入口地址。
+func (s Server) WanBase() string {
+	if v := strings.TrimRight(s.WanBaseURL, "/"); v != "" {
+		return v
+	}
+	return s.EntryBaseURL()
 }
 
 type Data struct {

@@ -357,3 +357,63 @@ func TestNightWindowTZValidation(t *testing.T) {
 		t.Error("非法时区应报错")
 	}
 }
+
+// TestServerAccessURLs BR-6：lan_base_url / wan_base_url 默认空、显式值、空回退 base_url。
+func TestServerAccessURLs(t *testing.T) {
+	// 默认配置：两个字段为空，回退到 base_url；base_url 也空时回退 http://+addr。
+	c := Default()
+	if c.Server.LanBaseURL != "" || c.Server.WanBaseURL != "" {
+		t.Fatalf("默认 lan/wan 应为空: %+v", c.Server)
+	}
+	c.Server.Addr = "127.0.0.1:8080"
+	if got := c.Server.LanBase(); got != "http://127.0.0.1:8080" {
+		t.Errorf("默认 lan 回退 addr = %q", got)
+	}
+	if got := c.Server.WanBase(); got != "http://127.0.0.1:8080" {
+		t.Errorf("默认 wan 回退 addr = %q", got)
+	}
+	c.Server.BaseURL = "https://central.example.com/"
+	if got := c.Server.LanBase(); got != "https://central.example.com" {
+		t.Errorf("lan 回退 base_url = %q", got)
+	}
+	if got := c.Server.WanBase(); got != "https://central.example.com" {
+		t.Errorf("wan 回退 base_url = %q", got)
+	}
+
+	// 显式配置：从 YAML 读取并生效，不回退。
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	body := "server:\n  base_url: http://103.39.66.167:60725\n  lan_base_url: http://172.16.0.13:8080\n  wan_base_url: http://103.39.66.167:60725/\n"
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c2.Server.LanBaseURL != "http://172.16.0.13:8080" || c2.Server.WanBaseURL != "http://103.39.66.167:60725/" {
+		t.Errorf("显式值未读取: %+v", c2.Server)
+	}
+	if got := c2.Server.LanBase(); got != "http://172.16.0.13:8080" {
+		t.Errorf("显式 lan = %q", got)
+	}
+	if got := c2.Server.WanBase(); got != "http://103.39.66.167:60725" {
+		t.Errorf("显式 wan（去尾斜杠）= %q", got)
+	}
+	if got := c2.Server.EntryBaseURL(); got != "http://103.39.66.167:60725" {
+		t.Errorf("entry = %q", got)
+	}
+
+	// 仅配 base_url：lan/wan 回退 base_url。
+	p2 := filepath.Join(dir, "config2.yaml")
+	if err := os.WriteFile(p2, []byte("server:\n  base_url: http://example.test:8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c3, err := Load(p2)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c3.Server.LanBase() != "http://example.test:8080" || c3.Server.WanBase() != "http://example.test:8080" {
+		t.Errorf("空回退 base_url 失败: lan=%q wan=%q", c3.Server.LanBase(), c3.Server.WanBase())
+	}
+}

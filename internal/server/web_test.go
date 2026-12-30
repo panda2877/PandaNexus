@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"pandanexus/internal/onboard"
 )
 
 func TestLoginFlow(t *testing.T) {
@@ -131,4 +133,34 @@ func (s *Server) testLoginCookie(t *testing.T) *http.Cookie {
 		t.Fatalf("login failed %d", rec.Code)
 	}
 	return rec.Result().Cookies()[0]
+}
+
+// TestOnboardPageContent BR-6：接入页展示推荐/LAN/WAN 地址、认证说明、硬要求、自测清单与二维码。
+func TestOnboardPageContent(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.cfg.Server.BaseURL = "http://103.39.66.167:60725"
+	s.cfg.Server.LanBaseURL = "http://172.16.0.13:8080"
+	s.cfg.Server.WanBaseURL = "http://103.39.66.167:60725"
+	s.onboard = onboard.Info{}
+	s.prepareWeb()
+	do := login(t, s)
+	rec := do(http.MethodGet, "/onboard")
+	if rec.Code != 200 {
+		t.Fatalf("code=%d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"http://103.39.66.167:60725/emby",
+		"http://172.16.0.13:8080/emby",
+		"局域网", "家外",
+		"认证方式", "Emby",
+		"地址硬要求", "不要写 :8096",
+		"5 分钟自测清单", "System/Info/Public",
+		"data:image/png;base64,",
+		"SenPlayer", "可复制配置",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("onboard page missing %q", want)
+		}
+	}
 }
