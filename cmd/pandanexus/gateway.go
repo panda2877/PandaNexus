@@ -60,6 +60,9 @@ func runGateway(args []string) error {
 	if listen == "" {
 		listen = cfg.Server.Addr
 	}
+	if listen == "" {
+		listen = "127.0.0.1:8080"
+	}
 	log.Printf("pandanexus gateway %s 启动：监听 %s，中枢 %s", version, listen, hubURL)
 	return g.Run(ctx, listen)
 }

@@ -1252,8 +1252,12 @@ func (s *Store) InsertLoginLog(ctx context.Context, l LoginLog) error {
 	if l.OK {
 		ok = 1
 	}
+	createdAt := l.CreatedAt
+	if createdAt == "" {
+		createdAt = nowRFC()
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO login_log (username, ip, ua, ok, created_at) VALUES (?, ?, ?, ?, ?)`,
-		l.Username, l.IP, l.UA, ok, nowRFC())
+		l.Username, l.IP, l.UA, ok, createdAt)
 	return err
 }
 
@@ -1264,6 +1268,31 @@ func (s *Store) CountRecentLoginFailures(ctx context.Context, username, ip strin
 SELECT COUNT(*) FROM login_log WHERE ok = 0 AND created_at >= ? AND (username = ? OR ip = ?)`,
 		since.UTC().Format(time.RFC3339Nano), username, ip).Scan(&n)
 	return n, err
+}
+
+// LatestLoginFailureAt 返回某 IP 或账号最近一次登录失败时间（指数退避锁定起点）。
+func (s *Store) LatestLoginFailureAt(ctx context.Context, username, ip string) (time.Time, bool, error) {
+	var ts string
+	// 按自增 id 取最近一条，避免 RFC3339 有无小数秒混用时的字典序歧义。
+	err := s.db.QueryRowContext(ctx, `
+SELECT created_at FROM login_log WHERE ok = 0 AND (username = ? OR ip = ?) ORDER BY id DESC LIMIT 1`,
+		username, ip).Scan(&ts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		// 兼容非纳秒格式。
+		t2, err2 := time.Parse(time.RFC3339, ts)
+		if err2 != nil {
+			return time.Time{}, false, err
+		}
+		t = t2
+	}
+	return t, true, nil
 }
 
 func (s *Store) ListLoginLogs(ctx context.Context, limit int) ([]LoginLog, error) {

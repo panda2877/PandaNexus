@@ -108,8 +108,14 @@ func (g *Gateway) sanitizeForwardedHeaders(r *http.Request) {
 
 // Run 启动网关并优雅关闭。
 func (g *Gateway) Run(ctx context.Context, addr string) error {
-	if addr == "" {
-		addr = g.cfg.Server.Addr
+	if strings.TrimSpace(addr) == "" {
+		addr = strings.TrimSpace(g.cfg.Gateway.Addr)
+	}
+	if strings.TrimSpace(addr) == "" {
+		addr = strings.TrimSpace(g.cfg.Server.Addr)
+	}
+	if strings.TrimSpace(addr) == "" {
+		addr = "127.0.0.1:8080"
 	}
 	httpSrv := &http.Server{
 		Addr:              addr,

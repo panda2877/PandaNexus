@@ -2127,6 +2127,110 @@ func verifyBR10(ctx context.Context, st *store.Store, v *verifier) {
 	v.check("BR-10", "暴露面清单含入口与 Emby 协议路径", entryPublic)
 	logs, _ := st.ListLoginLogs(ctx, 20)
 	v.check("BR-10", "登录成败均留日志", len(logs) >= 4, fmt.Sprintf("logs=%d", len(logs)))
+
+	// exposed entry 地址：优先 gateway.addr（线上 0.0.0.0:8080），不取中枢内部 server.addr。
+	cfg := config.Default()
+	cfg.Server.Addr = "127.0.0.1:8081"
+	cfg.Gateway.Addr = "0.0.0.0:8080"
+	cfg.Emby.BaseURL = "http://127.0.0.1:8096"
+	vSRV := server.New(cfg, st, "verify")
+	_ = vSRV.SeedExposures(ctx)
+	elist, _ := st.ListExposureItems(ctx)
+	entryOK, viaOK, embyLocalOK, sshHidden := false, false, false, false
+	for _, e := range elist {
+		switch e.Service {
+		case "pandanexus entry":
+			entryOK = e.Addr == "0.0.0.0:8080" && e.PublicVisible
+		case "emby (via entry /emby)":
+			viaOK = e.PublicVisible
+		case "emby native":
+			embyLocalOK = e.Addr == "127.0.0.1:8096" && !e.PublicVisible
+		case "ssh":
+			sshHidden = !e.PublicVisible
+		}
+	}
+	v.check("BR-10", "暴露面入口取 gateway.addr 且标公网可见", entryOK && viaOK, fmt.Sprintf("entry=%v via=%v", entryOK, viaOK))
+	v.check("BR-10", "Emby 原生与 SSH 标不公网可见", embyLocalOK && sshHidden, fmt.Sprintf("emby=%v ssh=%v", embyLocalOK, sshHidden))
+
+	cfg.Gateway.Addr = ""
+	vSRV2 := server.New(cfg, st, "verify")
+	_ = vSRV2.SeedExposures(ctx)
+	elist, _ = st.ListExposureItems(ctx)
+	fallbackOK := false
+	for _, e := range elist {
+		if e.Service == "pandanexus entry" {
+			fallbackOK = e.Addr == "127.0.0.1:8081" && !e.PublicVisible
+		}
+	}
+	v.check("BR-10", "gateway.addr 为空回退 server.addr 且回环不标公网", fallbackOK)
+	_ = vSRV.SeedExposures(ctx)
+
+	// 指数退避：独立临时库 + 可控时钟，三次失败首档 15 分钟；期满再失败进 30 分钟档。
+	bdir, _ := os.MkdirTemp("", "pandanexus-verify-br10-*")
+	defer os.RemoveAll(bdir)
+	bst, berr := store.Open(filepath.Join(bdir, "t.db"))
+	if berr != nil {
+		v.check("BR-10", "指数退避验证库准备", false, berr.Error())
+	} else {
+		defer bst.Close()
+		_ = bst.Migrate(ctx)
+		bnow := time.Now().UTC()
+		bsvc := auth.NewService(bst, auth.Config{
+			SessionTTL: time.Hour, LockWindow: 15 * time.Minute, MaxFails: 3,
+			Now: func() time.Time { return bnow },
+		})
+		_ = bsvc.CreateAccount(ctx, "panda", "Password123")
+		for i := 0; i < 3; i++ {
+			_, _ = bsvc.Authenticate(ctx, "panda", "wrong", "10.9.9.9", "ua")
+		}
+		bnow = bnow.Add(16 * time.Minute)
+		_, _ = bsvc.Authenticate(ctx, "panda", "wrong", "10.9.9.9", "ua")
+		bnow = bnow.Add(20 * time.Minute)
+		_, be1 := bsvc.Authenticate(ctx, "panda", "Password123", "10.9.9.9", "ua")
+		v.check("BR-10", "锁定期满再失败进入指数退避档（30 分钟）", be1 == auth.ErrTooManyAttempts, fmt.Sprintf("err=%v", be1))
+		bnow = bnow.Add(61 * time.Minute)
+		btok, be2 := bsvc.Authenticate(ctx, "panda", "Password123", "10.9.9.9", "ua")
+		v.check("BR-10", "退避到期后正确口令可登录", be2 == nil && btok != "", fmt.Sprintf("err=%v", be2))
+	}
+
+	// 登录 IP 与 BR-5 可信代理口径一致：不可信直连忽略伪造 XFF。
+	fakeReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=panda&password=x"))
+	fakeReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	fakeReq.RemoteAddr = "203.0.113.50:54321"
+	fakeReq.Header.Set("X-Forwarded-For", "1.2.3.4")
+	vSRV.Handler().ServeHTTP(httptest.NewRecorder(), fakeReq)
+	latest, _ := st.ListLoginLogs(ctx, 1)
+	v.check("BR-10", "不可信直连伪造 X-Forwarded-For 不被采信", len(latest) == 1 && latest[0].IP == "203.0.113.50", fmt.Sprintf("latest=%+v", latest))
+
+	trustReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=panda&password=x"))
+	trustReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	trustReq.RemoteAddr = "127.0.0.1:55555"
+	trustReq.Header.Set("X-Forwarded-For", "198.51.100.77")
+	vSRV.Handler().ServeHTTP(httptest.NewRecorder(), trustReq)
+	latest, _ = st.ListLoginLogs(ctx, 1)
+	v.check("BR-10", "可信代理 X-Forwarded-For 被采信为客户端 IP", len(latest) == 1 && latest[0].IP == "198.51.100.77", fmt.Sprintf("latest=%+v", latest))
+
+	// 暴露面人工维护 API（需会话）。
+	_ = st.CreateSession(ctx, store.Session{Token: "verify-br10-exposure", Username: "panda", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	expCookie := &http.Cookie{Name: "pn_session", Value: "verify-br10-exposure"}
+	getExposures := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/exposures", nil)
+		r.AddCookie(expCookie)
+		rr := httptest.NewRecorder()
+		vSRV.Handler().ServeHTTP(rr, r)
+		return rr
+	}
+	expRec := getExposures()
+	v.check("BR-10", "GET /api/v1/exposures 返回暴露面清单与 gateway 入口",
+		expRec.Code == http.StatusOK && strings.Contains(expRec.Body.String(), "0.0.0.0:8080"), fmt.Sprintf("code=%d", expRec.Code))
+	upReq := httptest.NewRequest(http.MethodPost, "/api/v1/exposures", strings.NewReader(`{"service":"verify manual","addr":"127.0.0.1:9999","public_visible":true,"auth_state":"token","risk_level":"high"}`))
+	upReq.Header.Set("Content-Type", "application/json")
+	upReq.AddCookie(expCookie)
+	upRec := httptest.NewRecorder()
+	vSRV.Handler().ServeHTTP(upRec, upReq)
+	xget := getExposures()
+	v.check("BR-10", "POST /api/v1/exposures 人工维护条目可落库并回读",
+		upRec.Code == http.StatusOK && strings.Contains(xget.Body.String(), "verify manual"), fmt.Sprintf("post=%d", upRec.Code))
 }
 
 // ---------- BR-11 ----------
