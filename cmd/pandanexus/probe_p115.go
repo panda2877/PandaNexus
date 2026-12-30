@@ -39,12 +39,13 @@ func runProbeP115(args []string) error {
 	shareLive := fs.Bool("share-live", false, "分享侧实测（M-2）：建探针目录/上传测试文件 → share/send 创建分享并打印链接（不自动清理）")
 	shareSnap := fs.String("share-snap", "", "分享侧只读实测（M-2）：打印该分享的 share/snap 原始响应与解析结果（-cid 指定目录）")
 	shareCancel := fs.String("share-cancel", "", "取消指定 share_code 的自建测试分享（share/updateshare action=cancel）")
+	doSpace := fs.Bool("space", false, "配额实测（M-11）：调 115 空间配额接口并打印 total/used/free")
 	rate := fs.Bool("rate", false, "限速/风控实测（M-4/V-4/V-6）：只读 1/2/4 req/s + 写入建目录/删除，触发风控即中止")
 	rateBurst := fs.Bool("rate-burst", false, "配合 --rate：追加高频档（只读 8/16 req/s、零间隔连发×20、写 300/100ms）用于真机触发 V-6 风控响应（用户已同意）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if !*doList && *pick == "" && *writeShare == "" && *writeUpload <= 0 && *upload4 <= 0 && *rmPath == "" && !*rate && !*shareLive && *shareSnap == "" && *shareCancel == "" {
+	if !*doList && !*doSpace && *pick == "" && *writeShare == "" && *writeUpload <= 0 && *upload4 <= 0 && *rmPath == "" && !*rate && !*shareLive && *shareSnap == "" && *shareCancel == "" {
 		return errors.New("probe p115: 至少给 --ls / --pickcode / --write-share / --write-upload / --share-live / --share-snap / --rate 之一")
 	}
 
@@ -79,6 +80,15 @@ func runProbeP115(args []string) error {
 		p.UA = ""
 	} else if *uaFlag != "" {
 		p.UA = *uaFlag
+	}
+	if *doSpace {
+		info, err := p.Space(ctx, cookie)
+		if err != nil {
+			return fmt.Errorf("配额: %w", err)
+		}
+		fmt.Printf("配额: total=%d used=%d free=%d (%.2f GiB / %.2f GiB / %.2f GiB)\n",
+			info.Total, info.Used, info.Free,
+			float64(info.Total)/(1<<30), float64(info.Used)/(1<<30), float64(info.Free)/(1<<30))
 	}
 	if *doList {
 		entries, err := p.ListDir(ctx, cookie, *cid)
