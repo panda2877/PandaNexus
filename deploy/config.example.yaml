@@ -80,6 +80,12 @@ netdisk:
   quark_cookie: ""
   p115_organize_cid: "0"      # 兑底，建议在 /netdisk 页面选择目录后存入 app_setting（云离线 wp_path_id 与 BR-3 待整理目录）；"0" = 115 默认离线目录
 
+playback:                    # BR-5 播放入口（302 换链地址与失效告警阈值）
+  base_url: ""                # 302 换链端点对外前缀（如 http://127.0.0.1:8080/play）；留空取 server.base_url + "/play"
+  default_ua: ""              # 入库/续期取链用的 UA；留空用内置 Chrome UA
+  disable_writeback: false    # true = 永不回写直链（.strm 恒为 302 换链地址）
+  invalid_alert_ratio: 0.01   # 直链失效比例告警阈值（0..1）：巡检算出的失效比例超过它落 critical 告警，回落后自动关闭
+
 notifier:                     # BR-7 通知通道（适配器形态，可并列多个通道）
   astrbot:                    # AstrBot 4.30 Open API：消息直投微信/QQ 会话，不经 LLM、不耗 token
     enabled: false            # 填好 api_key 与 umo 后再打开

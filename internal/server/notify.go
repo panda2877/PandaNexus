@@ -21,6 +21,10 @@ import (
 // astrBotSecretName 是 AstrBot Open API Key 在凭据库里的凭据名。
 const astrBotSecretName = "astrbot_api_key"
 
+// Alerts 返回共享的告警管理器（BR-7 通知通道已启用时带通道，否则只落 alert_state）。
+// BR-5 的失效比例告警复用它，用户配好 AstrBot 后无需再改代码即可收到通知。
+func (s *Server) Alerts() *health.Manager { return s.alerts }
+
 // prepareNotifiers 构造启用的通知通道（缺 Key 或缺 umo 时跳过并记日志，不报错）。
 // 无论是否启用，都会建好共享的告警管理器（s.alerts），供 guard/BR-7 复用。
 func (s *Server) prepareNotifiers() {

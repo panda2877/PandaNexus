@@ -53,7 +53,8 @@ var stateOrder = map[string]int{
 // CanTransition 判断状态机迁移是否允许：
 //   - 主链只允许逐级单向推进：待识别 → 已识别 → 已整理 → 已刮削 → 已入库；
 //   - 进入 已入库 后只允许转 降级（link_invalid）/ 失效（resource_deleted），不允许回退到中间态；
-//   - 降级 / 失效 为终态（P2 不做自动恢复，恢复策略留 P3+）。
+//   - 降级 / 失效 在本函数里是终态：失效不可恢复；降级只能经 CanRecover（link_invalid 续签成功后）
+//     回到 已入库，不走本函数的主链规则。
 func CanTransition(from, to string) error {
 	if from == to {
 		return fmt.Errorf("library: 状态未变化 (%s)", from)
@@ -74,6 +75,28 @@ func CanTransition(from, to string) error {
 	}
 	if toIdx != fromIdx+1 {
 		return fmt.Errorf("library: 非法状态迁移 %s → %s（主链只允许逐级单向推进）", from, to)
+	}
+	return nil
+}
+
+// CanRecover 判断「恢复类」状态迁移是否允许（BR-5 W-6）：
+//   - 只允许 降级 → 已入库，且失败种类必须是 link_invalid（直链失效，续签成功后可恢复）；
+//   - 失效（resource_deleted）是终态，不可恢复；unknown 不触发恢复。
+//
+// 与 CanTransition 分开：本函数不参与主链推进规则，既有调用方语义不变。
+func CanRecover(from, to, failureKind string) error {
+	if from == to {
+		return fmt.Errorf("library: 状态未变化 (%s)", from)
+	}
+	if from != StateDegraded {
+		return fmt.Errorf("library: 非法状态迁移 %s → %s（只有 降级 可恢复）", from, to)
+	}
+	if to != StateIndexed {
+		return fmt.Errorf("library: 非法状态迁移 %s → %s（恢复只允许回到 已入库）", from, to)
+	}
+	if failureKind != strm.FailureLinkInvalid {
+		return fmt.Errorf("library: 非法状态迁移 %s → %s（失败种类 %q 不可恢复，只有 %s 可恢复）",
+			from, to, failureKind, strm.FailureLinkInvalid)
 	}
 	return nil
 }
