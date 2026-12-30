@@ -138,7 +138,7 @@ func runServe(args []string) error {
 		}
 	}
 	// BR-9 容量与配额采集：宿主盘/索引体积每轮都采，网盘配额按 quota_ttl 缓存（BR-R1：窗口内不重复调，
-	// 失败也计窗口）；115 复用 server 的共享节流/冷却/风控回调，夸克无共享冷却器（仅 no_signal + 日志）。
+	// 失败也计窗口）；115 与夸克各自复用 server 的共享节流/冷却/风控回调（冷却中不请求、命中风控升档告警）。
 	// capacity.quota_probe 按供应商门控（默认全关）：false 的一方不发任何网盘请求。
 	// 端点与字段均为推断、未经 M-11 真机核对；夸克已实测命中，可单独开。
 	if cfg.Capacity.Enabled {
@@ -156,9 +156,13 @@ func runServe(args []string) error {
 			p115Probe = capacity.DisabledQuota("115 配额探测未启用（capacity.quota_probe.p115=false，端点与字段待 M-11 真机实测）")
 		}
 		if cfg.Capacity.QuotaProbe.Quark {
+			inCooldown, wait, onRateLimit := srv.QuarkQuotaThrottle()
 			quarkProbe = &capacity.QuarkQuota{
-				Client: netdisk.NewQuark(),
-				Cookie: func(ctx context.Context) string { return srv.NetdiskCookie(ctx, "quark") },
+				Client:      netdisk.NewQuark(),
+				Cookie:      func(ctx context.Context) string { return srv.NetdiskCookie(ctx, "quark") },
+				InCooldown:  inCooldown,
+				Wait:        wait,
+				OnRateLimit: onRateLimit,
 			}
 		} else {
 			quarkProbe = capacity.DisabledQuota("夸克配额探测未启用（capacity.quota_probe.quark=false）")

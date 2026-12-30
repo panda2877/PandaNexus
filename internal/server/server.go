@@ -80,6 +80,10 @@ type Server struct {
 	p115PacerMu   sync.Mutex
 	p115PacerInst *organize.Pacer
 
+	// 夸克共享节流器（配额探测 + 健康探测共用同一实例，见 quark_throttle.go）。
+	quarkPacerMu   sync.Mutex
+	quarkPacerInst *organize.Pacer
+
 	// BR-1 §8 上游来源变更提示同步状态（内存态，展示用）。
 	upstreamMu       sync.Mutex
 	upstreamLastSync time.Time

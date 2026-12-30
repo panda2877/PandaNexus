@@ -317,8 +317,16 @@ func (s *Server) quarkProbe(timeout time.Duration) health.Prober {
 		if cookie == "" {
 			return health.ProbeResult{Result: health.ResultNoSignal, Detail: "未绑定夸克凭据"}
 		}
+		// BR-R1：夸克处于风控冷却中时不发请求（与 BR-9 配额探测共享 account_cooldown("quark")）。
+		if s.quarkInCooldown(ctx) {
+			return health.ProbeResult{Result: health.ResultNoSignal, Detail: "夸克账号处于风控冷却中，跳过探测"}
+		}
 		cctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
+		// 与配额探测共享同一节流器（quarkPacer，读间隔 + 抖动）：两个入口的 /member 请求不重叠。
+		if err := s.quarkPacer().Wait(cctx, false); err != nil {
+			return health.ProbeResult{Result: health.ResultFailed, Detail: "夸克探测节流等待失败：" + err.Error()}
+		}
 		hc := &http.Client{Timeout: timeout}
 		ok, msg, err := quarkProbeFn(cctx, hc, cookie)
 		if err != nil {
