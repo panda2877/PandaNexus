@@ -50,7 +50,9 @@
 |---|---|
 | 电影 | `poster.jpg`、`fanart.jpg`、`movie.nfo` |
 | 剧集 | `tvshow.nfo`、`poster.jpg`、`fanart.jpg`、`season01-poster.jpg`、每集 `S01E01.nfo` |
-| 可选（默认关） | logo、演员头像、剧照 |
+| 可选（BR-4.7，默认关） | logo（`clearlogo.<ext>`）、剧照（`fanart_2.jpg` 起）、演员头像（`person/<演员名>.<ext>`） |
+
+> 落盘后必须由中枢显式触发 Emby 库刷新（BR-4.8）：INV-1 已关闭 Emby 实时监视器，不刷新 Emby 读不到新写的 nfo 与图片。刷新失败不影响已落盘文件。
 
 ### 4. 触发与限速
 
@@ -68,6 +70,7 @@
 ### 6. 缺失标记（BR-4.4）
 
 - 刮削失败、未命中、字段缺失 → 写 `metadata_missing` 记录（条目、原因、时间），界面与报告可见。
+- 记录带 `kind` 类型：`not_found` / `fetch_error` / `write_error` / `unknown`，区分「源真断供」与「取数或落盘失败」。
 
 ### 7. 人工修正与字段级锁定（BR-4.5，决策）
 

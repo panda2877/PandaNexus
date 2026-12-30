@@ -146,10 +146,10 @@
 | BR-1 | 资源发现 | [br-01-resource-discovery.md](br-01-resource-discovery.md) | 🟩 已定 | 基线来源清单待取 |
 | BR-2 | 转存与跨盘复制 | [br-02-transfer-copy.md](br-02-transfer-copy.md) | 🟩 已定 | 接口与限速待实测 |
 | BR-3 | 整理与分类 | [br-03-organize-classify.md](br-03-organize-classify.md) | 🟩 已定 | 分类规则口径待后续校准 |
-| BR-4 | 元数据刮削与人工修正 | [br-04-metadata-scraping.md](br-04-metadata-scraping.md) | 🟩 已定 + 已落地（真机刮削成功、命中率 99.45%、出网自愈联动已演练） | — |
+| BR-4 | 元数据刮削与人工修正 | [br-04-metadata-scraping.md](br-04-metadata-scraping.md) | 🟩 已定 + 已落地（真机刮削成功、命中率 99.45%、出网自愈联动已演练；**可选落地项** logo/剧照/演员头像已开启并真机落地、**缺失记录按 kind 分类**（not_found/fetch_error/write_error/unknown）、**刮削后显式触发 Emby 库刷新**闭环已验证） | 仅台账内条目参与刮削：磁盘遗留目录需先补录（W-13） |
 | BR-5 | 媒体库与播放入口 | [br-05-library-playback.md](br-05-library-playback.md)、[br-05-workplan.md](br-05-workplan.md) | 🟩 已定 + 已落地（库视图/条目搜索/失效比例/库刷新/Host 派生 302/降级自动恢复 W-1~W-6 + 入库自动化 W-13 已上线实测；线上媒体库 182 条、Emby Series 1 + Episode 181 + Movie 1） | 剩余：V-1 局域网端真实客户端起播、M-7 剩余子项（MP 插件清单 / 现状 `.strm` 生成方）、分集每集一 media_item 致系列级图片重复写（BR-4 口径） |
 | BR-6 | 客户端接入 | [br-06-client-onboarding.md](br-06-client-onboarding.md) | 🟩 已定 + 已落地并部署验证（xibei16g，commit `14dd8b1`；`/onboard` 页面、二维码、配置片段、SenPlayer/PC/通用指引） | 验收以 xibei16g 公网入口为准，不要求盒子实测 |
-| BR-7 | 健康与告警 | [br-07-health-alerting.md](br-07-health-alerting.md) | 🟩 已定 + 已落地（出网管理：控制口/探活/换节点自愈；通知通道：AstrBot 适配器已就绪待填 key） | 告警渠道推送待用户填 AstrBot key |
+| BR-7 | 健康与告警 | [br-07-health-alerting.md](br-07-health-alerting.md) | 🟩 已定 + 已落地（出网管理 BR-7.13：控制口/目标站探活/换节点自愈，已真机演练；通知通道：AstrBot 适配器已实现） | **通知通道按用户 2026-12-30 决定先搁置**：保持 `enabled: false`，告警暂只落库与页面可见，不外发 |
 | BR-8 | 不变量守护 | [br-08-invariant-guard.md](br-08-invariant-guard.md)、[br-08-emby-api-probe.md](br-08-emby-api-probe.md) | 🟩 已定 + 已落地（真实 Emby Inspector、周期校验、两处真实破坏已修并审计） | 运行期转码证据面（TranscodingInfo 样本）待一次真实播放 |
 | BR-9 | 容量与配额 | [br-09-capacity-quota.md](br-09-capacity-quota.md) | 🟩 已定 | 宿主容量待实测 |
 | BR-10 | 统一入口与认证 | [br-10-entry-auth.md](br-10-entry-auth.md) | 🟩 已定 | 端口号待定 |

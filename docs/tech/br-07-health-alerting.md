@@ -59,7 +59,7 @@ AstrBot 4.30 的 Open API 提供了现成的机器对机器通道：
 配置项：`notifier.astrbot.{enabled, base_url, api_key, umo, timeout_sec}`（见 `deploy/config.example.yaml`）。
 CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（列平台）/ `pandanexus notify set-key`（写凭据库）。
 
-### 2. 出网管理（2026-12-30 落地，BR-4 配套）
+### 2. 出网管理（2026-12-30 落地，对应需求 BR-7.13，BR-4 配套）
 
 中枢自己管代理节点，不再只当「被动用代理」的一方：
 

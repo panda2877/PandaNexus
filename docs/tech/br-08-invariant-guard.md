@@ -89,6 +89,8 @@
 
 ## 实现落地（2026-12-30）
 
+> **凭据口径**：中枢用的 Emby key 取自 Emby 自己的令牌表（`authentication.db` → `Tokens_2` 里 `AppName=PandaNexus` 且 `IsActive=1` 的那一行），**中枢自取自持，不向用户索取**、不进仓库、不打日志；Emby 一律回 `Access token is invalid or expired` 时先查这张令牌表（曾把 TMDB Token 误填进 `emby.api_key` 导致该症状）。核验：`GET /System/Info` 200，或服务器上 `pandanexus guard check` 四项全 ok。
+
 ### 代码位置
 
 | 内容 | 位置 |
