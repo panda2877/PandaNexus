@@ -152,7 +152,7 @@ pending → resolving → transferring → verifying → done
 | 跨盘复制（夸克转存 → 子任务 → 分片下载 → 管道整文件上传 115 → 校验大小 → 清理中转目录；下载进度落库） | ✅ | `internal/transfer/service.go: runCrossPan/transferFile` |
 | HTTP 分片下载器（Range 分片、不支持 Range 视为失败） | ✅ | `internal/transfer/download.go` |
 | 115 适配器：`List`（路径逐级解析 cid）、`VerifyUpload`（目录列表比对大小） | ✅ 真实实现 | `internal/transfer/p115_adapter.go` |
-| 115 适配器：`ShareFiles` / `SaveShare`（share/receive） / `UploadFile`（极简上传 ≤5GiB） / `Delete` | ✅ 真实实现（M-2 已实测回填；`SaveShare` 待真分享链接实测） | 同上 + `internal/netdisk/p115_share.go`、`p115_upload.go` |
+| 115 适配器：`ShareFiles` / `SaveShare`（share/receive） / `UploadFile`（极简上传 ≤5GiB） / `Delete` | ✅ 真实实现（M-2 已实测回填；`ShareFiles`/`SaveShare` 于 2026-12-30 用自建分享真机闭环） | 同上 + `internal/netdisk/p115_share.go`、`p115_upload.go` |
 | 夸克适配器：转存 / 直链 / 删除 | ✅ 真实实现（M-3 已实测回填） | `internal/transfer/quark_adapter.go` |
 | 配置项 `transfer.*`（退避/重试/写间隔/只读间隔/只读并发/分片/中转目录/轮询）与 `netdisk.p115_organize_cid`（115 待整理目录 cid，云离线 `wp_path_id` 单一事实源，默认 `"0"`） | ✅ | `internal/config/config.go`、`deploy/config.example.yaml`、`internal/transfer/config.go` |
 | serve 常驻 worker 接线 | ✅ | `cmd/pandanexus/serve.go`、`internal/server/web.go: prepareWeb` |
@@ -180,8 +180,10 @@ pending → resolving → transferring → verifying → done
 |---|---|---|
 | 列目录 / 查大小 | `GET webapi.115.com/files?aid=1&cid=…&show_dir=1&limit=1150` | ✅ 既有（`p115_files.go`） |
 | 建目录 | `POST webapi.115.com/files/add`（`pid` + `cname`）→ `cid` | ✅ `EnsureDir`（`p115_share.go`） |
-| 取分享清单 | `GET webapi.115.com/share/snap`（`share_code`+`receive_code`+`cid`/`offset`/`limit`+`last_password`） | ✅ `ShareListAll` 逐 cid 翻页，返回 `fid/cid/n/s/pc`（目录取 `cid`、文件取 `fid`） |
-| 转存（share receive） | `POST webapi.115.com/share/receive`（form：`share_code`+`receive_code`+`file_id`+`cid`+`last_password`） | ✅ 已落代码并经跨盘真机链路间接验证（见下） |
+| 分享创建（share send） | `POST webapi.115.com/share/send`（form：`file_ids`+`is_asc`+`order`+`ignore_warn`；带 Cookie/`Referer: https://115.com/`/`X-Requested-With`/`Origin`） | ✅ 真机实测（2026-12-30）：返回 `share_code`/`receive_code`/`share_url`/`share_command`/`share_title`/`file_count`/`folder_count`/`total_size`；默认 15 天 |
+| 取消分享 | `POST webapi.115.com/share/updateshare`（form：`share_code`+`action=cancel`） | ✅ 真机实测（2026-12-30）：`{state:true,errno:0}`；取消后 `share/snap` 的 `share_state` 变 `4` |
+| 取分享清单 | `GET webapi.115.com/share/snap`（`share_code`+`receive_code`+`cid`/`offset`/`limit`+`last_password`） | ✅ `ShareListAll` 逐 cid 翻页，返回 `fid/cid/n/s/pc`（目录取 `cid`、文件取 `fid`）；2026-12-30 真机发现条目 `cid` 可为数字 `0`，已修（`flexString`） |
+| 转存（share receive） | `POST webapi.115.com/share/receive`（form：`share_code`+`receive_code`+`file_id`+`cid`+`last_password`） | ✅ 已落代码并经跨盘真机链路间接验证；2026-12-30 用自建分享 `--write-share` 真机转存「目录+文件」2 项并通过 |
 | 删除（含目录） | `POST webapi.115.com/rb/delete`（form `pid`+`fid[i]`） | ✅ `DeleteFiles`（幂等；回收站） |
 | 上传（极简路径） | `GET …/uploadinfo`（ECS/DP）→ `POST iv-cdn…sampleinitupload`（`checkpolicy=1/1/1`、`cid`、`filename`、`fileid=sha1`）→ `POST oss-cn-shenzhen…`（multipart POST，`key`/`OSSAccessKeyId`/`policy`/`signature`/`callback`/`file`）→ 回调登记 | ✅ 4MB 文件真机上传成功（3.29s，`file_id`/`pick_code` 回填，核对大小一致，删除探针目录） |
 
@@ -196,6 +198,24 @@ pending → resolving → transferring → verifying → done
 - ~~仍待办：>5GiB 单文件（115 4.0 分片/秒传路径）~~ → 2026-12-29 已实现并真机验证（10MiB / 700MiB / 6GiB 闭环通过，见附录）。
 - ~~仍待办：限速/风控数值（V-4/V-6）压测~~ → 2026-12-29 已实测（`probe p115 --rate`，见下「M-4 限速实测」）；V-6 仅确认分类规则不真机触发。
 - ~~仍待办：中转目录清理为「删整个 `/pandanexus-transfer`」~~ → 2026-12-29 已改为**每任务独立中转子目录** `<QuarkTempDir>/task-<taskID>`：`SaveShare` 转存到该子目录、`DownloadURL` 拼 `task-<id>/` 前缀取链、批次成功只 `Delete` 自己的子目录（`service.go` 的 `taskTempRel` / `runCrossPan` / `transferFile`）；`probe quark --e2e` 改用 `probe-<ts>` 子目录，不再误删中转根目录。
+
+### M-2 收尾：115 分享创建 / share snap 真机实测（2026-12-30，xibei16g）
+
+> 探针：`probe p115 --share-live`（建探针目录/上传 2 个小文件/创建分享）、`--share-snap <链接>`（只读）、`--share-cancel <share_code>`；测试产物均为探针自建，不触碰用户真实文件。
+
+| 能力 | 请求 / 响应关键字段（实测） | 结果 |
+|---|---|---|
+| 分享创建 | `POST https://webapi.115.com/share/send`，form `file_ids=<fid>,<cid>&is_asc=1&order=file_name&ignore_warn=1` → `data`: `share_code="swli5sf365v"`、`receive_code="bdb7"`、`share_url="https://115cdn.com/s/swli5sf365v"`、`share_command="/swli5sf365v-bdb7/"`、`share_title="sub等2个文件(夹)"`、`file_count=1`、`folder_count=1`、`total_size=3072`、`share_ex_duration="15天"`、`share_ex_time=1799890411`（创建时间 1798594411，即默认 15 天） | ✅ `state:true, errno:0` |
+| 取分享清单（根层） | `GET /share/snap?share_code=…&receive_code=…&cid=0&offset=0&limit=110&format=json` → `data.count=2`、`data.list[]` 含目录 `n=sub,cid="3595…",pid="0",fc=0,s=1024` 与文件 `n=probe-a.bin,fid="3595…",cid=0,fc=1,s=2048`；`data.shareinfo{share_title,share_state=1,receive_code,expire_time,file_size=3072,snap_id,receive_count}`、`data.share_state=1` | ✅ 2/2 项解析正确（修 bug 后） |
+| 取分享清单（子目录） | `cid=<sub_cid>` → `data.list[]` 1 项 `n=probe-b.bin,fid="3595…",s=1024` | ✅ 文件 `ParentCID` 正确回填子目录 cid |
+| 分享转存（复用自建分享） | `probe p115 --write-share`：解析根层 2 项 → 逐项 `share/receive` 转存到探针目录 → 列目录核对（目录 `sub` size=0 + 文件 `probe-a.bin` size=2048）→ 删探针目录 | ✅ 2 项均转存成功，随后清理干净 |
+| 取消分享 | `POST /share/updateshare`（`share_code`+`action=cancel`）→ `{state:true,errno:0,error:""}` | ✅ 取消后 `share/snap` 的 `share_state` 由 `1` 变 `4`（`receive_count=2`） |
+| 限速表现 | 全程串行、约 20 次请求（2 次小文件上传 + share/send + 3 次 snap + 2 次 receive + 删除/取消等），单次请求耗时约 60–400ms（清理删目录约 2.2s）；未做任何高速率试探 | ✅ 无限流/风控信号 |
+
+- **发现的代码 bug（已修 + 单测）**：`internal/netdisk/p115_share.go` 的 `ShareSnap` 条目结构把 `fid/cid/pid` 声明为 `string`，但真机 `share/snap` 根层**文件项的 `cid` 是 JSON 数字 `0`**（目录项 `cid` 才是字符串）→ `json.Unmarshal` 整条失败后被 `continue` 静默跳过：实测修复前根层 2 项只解析出 `sub` 1 项（根下文件丢失，`--write-share` 也会漏转存）。修复：新增 `flexString` 宽容解析字符串/数字用于 `fid/cid/pid/pc`；`fc` 仅在字段确实存在且为 0 时才判目录；补单测 `TestShareSnapNumericFields`（fake httptest，数字 `cid:0` 文件项 + 字符串 cid 目录项）。
+- **与代码实现的差异 / 注意点**：`ShareSnap` 只返回条目列表，不校验 `data.share_state`；实测已取消分享（`share_state=4`）对**分享者本人**调用 `share/snap` 仍返回 `state:true,errno:0` 且列出条目（`ShareReceive` 才会失败）。消费方若需判断分享有效性，应额外检查 `share_state==1`（当前转存流程依赖后续 `share/receive` 报错，不阻塞）。
+- 响应里 `share_url` 域名为 `115cdn.com`（非 `115.com`），`ParseP115Share` 已兼容两者。
+- 清理：测试分享已 `--share-cancel`，探针目录 `/pandanexus-probe-share-20261230-013329` 与 `--write-share` 的 `/pandanexus-probe-20261230-013711` 均已删除，根目录确认无 `pandanexus-probe` 残留。
 
 ### M-4 / V-4 / V-6 限速实测（2026-12-29，xibei16g，`probe p115 --rate`）
 
@@ -217,7 +237,7 @@ pending → resolving → transferring → verifying → done
 
 ### 仍未完成（阻塞在实测/用户侧）
 
-- ~~**M-2 剩余**：115 分享详情 / 转存（share receive）接口、上传端点、删除接口~~ → 2026-12-28 已实测回填并跨盘真机跑通。
+- ~~**M-2 剩余**：115 分享详情 / 转存（share receive）接口、上传端点、删除接口~~ → 2026-12-28 已实测回填并跨盘真机跑通；~~分享创建 / share snap 收尾~~ → 2026-12-30 已实测回填（含 `cid:0` 数字字段解析修复）。
 - ~~**M-3**：夸克转存 / 下载直链（含有效期）/ 删除接口~~ → 2026-12-28 已实测回填（`quark_adapter.go`）。
 - ~~**M-4 / V-4**：限速数值（写间隔、退避序列、分片大小、只读并发）~~ → 2026-12-29 已实测（保守默认值保留余量）。**V-6 仅部分**：风控响应分类未真机验证（未试探边界）。
 - **可选**：目录型跨盘（当前按 `ShareFiles` 返回的文件清单逐个处理，目录为扁平路径，无独立目录子任务）；夜间窗口。
