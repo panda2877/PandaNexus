@@ -214,6 +214,23 @@ type Metadata struct {
 	// EmbyRefreshMinGapSec 是刮削落盘后触发 Emby 库刷新的最小间隔（秒），默认 300。
 	// INV-1 已关闭 Emby 实时监视器，新写的 nfo/图片需显式刷新才被 Emby 读到（BR-4.2）。
 	EmbyRefreshMinGapSec int `yaml:"emby_refresh_min_gap_sec" json:"emby_refresh_min_gap_sec"`
+	// Assets 是「可选落地项」开关（BR-4 §3 落地清单里「可选（默认关）」那一行）。
+	Assets MetadataAssets `yaml:"assets" json:"assets"`
+}
+
+// MetadataAssets 控制附加图片（logo / 剧照 / 演员头像）是否落地。
+// 默认全部关闭——既有部署行为不变；开启后按 Emby 本地图片命名约定落地：
+//
+//	logo     → clearlogo.png（Emby 识别 clearlogo.*）
+//	剧照     → fanart_2.jpg、fanart_3.jpg…（不覆盖主背景 fanart.jpg）
+//	演员头像 → person/<演员名>.jpg（Emby 自动读取同目录 person/ 下的本地头像）
+type MetadataAssets struct {
+	Enabled         bool `yaml:"enabled" json:"enabled"`                   // 总开关：关闭时完全不取附加图片
+	Logo            bool `yaml:"logo" json:"logo"`                         // 是否落地 clearlogo
+	Stills          bool `yaml:"stills" json:"stills"`                     // 是否落地剧照
+	PersonHeadshots bool `yaml:"person_headshots" json:"person_headshots"` // 是否落地演员头像
+	MaxStills       int  `yaml:"max_stills" json:"max_stills"`             // 单条目最多几张剧照，默认 3
+	MaxHeadshots    int  `yaml:"max_headshots" json:"max_headshots"`       // 单条目最多几个演员头像，默认 5
 }
 
 type Netdisk struct {
@@ -328,6 +345,8 @@ func Default() Config {
 			MinGapMS: 800, Jitter: 0.5, BackoffBaseMS: 20000, BackoffMaxMS: 600000,
 			FailThreshold: 3, MaxImageMB: 10, ResumeIntervalSec: 300, BatchLimit: 200,
 			EmbyRefreshMinGapSec: 300,
+			// 附加图片默认全部关闭（BR-4 §3 可选落地项）；只给数量上限的缺省值。
+			Assets: MetadataAssets{MaxStills: 3, MaxHeadshots: 5},
 		},
 		Guard: Guard{Enabled: true, IntervalSec: 300},
 		Notifier: Notifier{AstrBot: AstrBot{
@@ -471,6 +490,14 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Metadata.EmbyRefreshMinGapSec <= 0 {
 		c.Metadata.EmbyRefreshMinGapSec = d.Metadata.EmbyRefreshMinGapSec
+	}
+	// 附加图片的数量上限：未配置（或写了 0/负数）用缺省值；
+	// 开关本身不回填——默认就是关闭（保持既有部署行为不变）。
+	if c.Metadata.Assets.MaxStills <= 0 {
+		c.Metadata.Assets.MaxStills = d.Metadata.Assets.MaxStills
+	}
+	if c.Metadata.Assets.MaxHeadshots <= 0 {
+		c.Metadata.Assets.MaxHeadshots = d.Metadata.Assets.MaxHeadshots
 	}
 	if c.Guard.IntervalSec <= 0 {
 		c.Guard.IntervalSec = d.Guard.IntervalSec

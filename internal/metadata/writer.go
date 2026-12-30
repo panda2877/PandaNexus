@@ -3,6 +3,7 @@ package metadata
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,6 +19,10 @@ var ErrEmptyCard = errors.New("metadata: 卡片标题为空，拒绝写入空元
 type WriteResult struct {
 	Written []string // 本次实际写入（内容有变化）的文件
 	Skipped []string // 内容相同、跳过的文件
+	// AssetErrors 是附加图片（logo / 剧照 / 演员头像）落地失败的记录。
+	// 附加图片失败**不影响** nfo / poster / fanart 的落地（BR-4 §3 可选落地项的降级口径）：
+	// 刮削仍算成功，这里只留失败痕迹供统计与排查。
+	AssetErrors []string
 }
 
 // FilesFor 返回默认落地文件清单（BR-4 §3 落地清单）。
@@ -131,6 +136,32 @@ func Write(root, dirRel, episodeDir string, c Card, locked map[string]string) (W
 			res.Written = append(res.Written, label)
 		} else {
 			res.Skipped = append(res.Skipped, label)
+		}
+	}
+
+	// 可选落地项（BR-4 §3）：logo / 剧照 / 演员头像。
+	// 与 nfo / poster / fanart 落在同一目录（复用上面的目录计算，不另算一套）；
+	// 单张失败只记日志与统计，不让整次刮削失败。
+	for _, a := range c.Assets() {
+		target := dir
+		if a.Dir != "" {
+			target = filepath.Join(dir, filepath.FromSlash(a.Dir))
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				log.Printf("metadata: 附加图片目录创建失败 %s: %v", a.label(), err)
+				res.AssetErrors = append(res.AssetErrors, a.label()+": "+err.Error())
+				continue
+			}
+		}
+		changed, err := writeAtomicFile(target, a.Name, a.Data)
+		if err != nil {
+			log.Printf("metadata: 附加图片落地失败 %s: %v", a.label(), err)
+			res.AssetErrors = append(res.AssetErrors, a.label()+": "+err.Error())
+			continue
+		}
+		if changed {
+			res.Written = append(res.Written, a.label())
+		} else {
+			res.Skipped = append(res.Skipped, a.label())
 		}
 	}
 	return res, nil

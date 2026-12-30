@@ -33,6 +33,11 @@ type Card struct {
 	Country       string
 	Poster        []byte
 	Fanart        []byte
+	// 可选落地项（BR-4 §3「可选（默认关）」那一行）：logo / 剧照 / 演员头像。
+	// 抓取阶段（tmdb.go）挂载，落地阶段（writer.go）写盘；默认关闭时始终为空。
+	Logo         Asset   // clearlogo（Name 为空 = 没有）
+	Stills       []Asset // 剧照：fanart_2.jpg、fanart_3.jpg…（不覆盖主背景 fanart.jpg）
+	PersonImages []Asset // 演员头像：person/<演员名>.jpg
 	// 剧集分集信息（Kind=series 时用）
 	Season          int
 	Episode         int

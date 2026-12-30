@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -21,8 +22,15 @@ const (
 	defaultTMDBImageBase = "https://image.tmdb.org/t/p"
 	defaultPosterSize    = "w500"
 	defaultFanartSize    = "w1280"
+	// 剧照与 logo 用 w500（TMDB 的 logo 合法尺寸：w92/w154/w185/w300/w500/original）；
+	// 演员头像用 w185（TMDB profile 的标准尺寸）。
+	defaultStillsSize    = "w500"
+	defaultHeadshotSize  = "w185"
 	defaultFailThreshold = 3
 	defaultMaxImageBytes = 10 << 20
+	// 附加图片的数量缺省上限（配置未给时的兜底）。
+	defaultMaxStills    = 3
+	defaultMaxHeadshots = 5
 )
 
 // TMDBConfig 是真实 TMDB 刮削器配置（BR-4 §1/§2）。
@@ -39,7 +47,12 @@ type TMDBConfig struct {
 	MaxImageBytes int64
 	PosterSize    string
 	FanartSize    string
-	TimeoutSec    int
+	// StillsSize / HeadshotSize 是剧照与演员头像的取图尺寸（缺省 w500 / w185）。
+	StillsSize   string
+	HeadshotSize string
+	// Assets 是「可选落地项」开关（BR-4 §3）：logo / 剧照 / 演员头像，默认全部关闭。
+	Assets     AssetsConfig
+	TimeoutSec int
 }
 
 // TMDBScraper 是真实 TMDB 刮削器：按 tmdb_id 取条目详情与图片字节。
@@ -47,6 +60,10 @@ type TMDBConfig struct {
 type TMDBScraper struct {
 	cfg    TMDBConfig
 	bearer bool
+
+	// assets 是附加图片（logo/剧照/演员头像）的短期缓存：
+	// 同一 tmdb_id 的 zh/en 两次抓取（语言回退）与剧集分集连刮只取一次图。
+	assets *assetsCache
 
 	mu    sync.Mutex
 	fails int // 连续失败计数（成功即清零）
@@ -81,6 +98,18 @@ func NewTMDBScraper(cfg TMDBConfig) *TMDBScraper {
 	if cfg.FanartSize == "" {
 		cfg.FanartSize = defaultFanartSize
 	}
+	if cfg.StillsSize == "" {
+		cfg.StillsSize = defaultStillsSize
+	}
+	if cfg.HeadshotSize == "" {
+		cfg.HeadshotSize = defaultHeadshotSize
+	}
+	if cfg.Assets.MaxStills <= 0 {
+		cfg.Assets.MaxStills = defaultMaxStills
+	}
+	if cfg.Assets.MaxHeadshots <= 0 {
+		cfg.Assets.MaxHeadshots = defaultMaxHeadshots
+	}
 	if cfg.Client == nil {
 		timeout := 20 * time.Second
 		if cfg.TimeoutSec > 0 {
@@ -88,7 +117,12 @@ func NewTMDBScraper(cfg TMDBConfig) *TMDBScraper {
 		}
 		cfg.Client = &http.Client{Timeout: timeout}
 	}
-	return &TMDBScraper{cfg: cfg, bearer: strings.HasPrefix(cfg.APIKey, "eyJ")}
+	// 附加图片开关：enabled 是总开关，子开关只选种类。
+	// 子开关开了但总开关没开 → 提醒一次，避免「配了却没落地」的静默坑。
+	if !cfg.Assets.Enabled && (cfg.Assets.Logo || cfg.Assets.Stills || cfg.Assets.PersonHeadshots) {
+		log.Printf("metadata: assets 已开子项（logo/stills/person_headshots）但 assets.enabled 为 false，附加图片不会落地")
+	}
+	return &TMDBScraper{cfg: cfg, bearer: strings.HasPrefix(cfg.APIKey, "eyJ"), assets: newAssetsCache()}
 }
 
 // Langs 返回首选语言与回退语言。
@@ -118,8 +152,10 @@ func (s *TMDBScraper) Fetch(ctx context.Context, q Query) (Card, error) {
 		lang = s.cfg.Lang
 	}
 	endpoint := "/movie"
+	apiKind := "movie" // apiKind 是 TMDB 接口的资源段（附加图片接口与详情接口同段）
 	if kind == "series" {
 		endpoint = "/tv"
+		apiKind = "tv"
 	}
 	endpoint = fmt.Sprintf("%s/%d", endpoint, q.TMDBID)
 
@@ -157,6 +193,10 @@ func (s *TMDBScraper) Fetch(ctx context.Context, q Query) (Card, error) {
 	if detail.BackdropPath != "" {
 		card.Fanart = s.fetchImage(ctx, detail.BackdropPath, s.cfg.FanartSize)
 	}
+
+	// 可选落地项（BR-4 §3）：logo / 剧照 / 演员头像。
+	// 失败只记日志：不写空文件，也绝不影响上面 nfo/poster/fanart 的落地。
+	s.fillAssets(ctx, &card, apiKind, q.TMDBID, detail.BackdropPath)
 	return card, nil
 }
 
@@ -384,6 +424,186 @@ func (s *TMDBScraper) fetchImage(ctx context.Context, path, size string) []byte 
 		return nil
 	}
 	return buf
+}
+
+// fillAssets 取并挂载「可选落地项」的附加图片（logo / 剧照 / 演员头像）。
+// 口径（BR-4 §3）：默认关闭；开启后任何一步失败都只记日志——
+// 附加图片取不到不影响 nfo 与 poster/fanart 的落地（刮削仍算成功）。
+func (s *TMDBScraper) fillAssets(ctx context.Context, card *Card, kind string, tmdbID int64, mainBackdrop string) {
+	a := s.cfg.Assets
+	if !a.Enabled {
+		return
+	}
+	key := fmt.Sprintf("%s/%d", kind, tmdbID)
+	if b, ok := s.assets.get(key); ok {
+		b.apply(card)
+		return
+	}
+	var b assetBundle
+	if a.Logo || a.Stills {
+		s.fetchItemImages(ctx, kind, tmdbID, mainBackdrop, &b)
+	}
+	if a.PersonHeadshots {
+		s.fetchPersonImages(ctx, kind, tmdbID, &b)
+	}
+	if b.empty() {
+		return // 一张都没取到：不入缓存，下次抓取可重试
+	}
+	s.assets.put(key, b)
+	b.apply(card)
+}
+
+// fetchItemImages 取条目附加图片（logo + 剧照）：GET {base}/movie|tv/{id}/images。
+// 剧照跳过主背景（详情接口的 backdrop_path 已落成 fanart.jpg），避免同一张图落两遍。
+func (s *TMDBScraper) fetchItemImages(ctx context.Context, kind string, tmdbID int64, mainBackdrop string, b *assetBundle) {
+	var imgs tmdbImages
+	endpoint := fmt.Sprintf("/%s/%d/images", kind, tmdbID)
+	params := url.Values{}
+	params.Set("include_image_language", "zh,en,null")
+	if err := s.getJSON(ctx, endpoint, params, &imgs); err != nil {
+		log.Printf("metadata: 取附加图片清单失败 %s/%d: %v", kind, tmdbID, err)
+		return
+	}
+	if s.cfg.Assets.Logo {
+		if path := pickLogo(imgs.Logos); path != "" {
+			if data := s.fetchImage(ctx, path, s.cfg.StillsSize); len(data) > 0 {
+				b.logo = Asset{Name: LogoFileName(extOfPath(path)), Data: data}
+			} else {
+				log.Printf("metadata: logo 下载失败 %s/%d: %s", kind, tmdbID, path)
+			}
+		}
+	}
+	if !s.cfg.Assets.Stills {
+		return
+	}
+	max := s.cfg.Assets.MaxStills
+	n := 0
+	for _, im := range imgs.Backdrops {
+		if n >= max {
+			break
+		}
+		if im.FilePath == "" {
+			continue
+		}
+		if mainBackdrop != "" && im.FilePath == mainBackdrop {
+			continue // 主背景已落 fanart.jpg
+		}
+		data := s.fetchImage(ctx, im.FilePath, s.cfg.StillsSize)
+		if len(data) == 0 {
+			log.Printf("metadata: 剧照下载失败 %s/%d: %s", kind, tmdbID, im.FilePath)
+			continue
+		}
+		n++
+		b.stills = append(b.stills, Asset{Name: StillFileName(n, extOfPath(im.FilePath)), Data: data})
+	}
+}
+
+// fetchPersonImages 取演员头像：GET {base}/movie|tv/{id}/credits → cast[] →
+// 逐个 GET {base}/person/{id}/images → profiles[]（取前 MaxHeadshots 位演员）。
+func (s *TMDBScraper) fetchPersonImages(ctx context.Context, kind string, tmdbID int64, b *assetBundle) {
+	var credits tmdbCredits
+	endpoint := fmt.Sprintf("/%s/%d/credits", kind, tmdbID)
+	params := url.Values{}
+	params.Set("language", s.cfg.Lang)
+	if err := s.getJSON(ctx, endpoint, params, &credits); err != nil {
+		log.Printf("metadata: 取演职员表失败 %s/%d: %v", kind, tmdbID, err)
+		return
+	}
+	max := s.cfg.Assets.MaxHeadshots
+	for _, cast := range credits.Cast {
+		if len(b.people) >= max {
+			break
+		}
+		if cast.ID <= 0 || strings.TrimSpace(cast.Name) == "" {
+			continue
+		}
+		var pimgs tmdbPersonImages
+		if err := s.getJSON(ctx, fmt.Sprintf("/person/%d/images", cast.ID), url.Values{}, &pimgs); err != nil {
+			log.Printf("metadata: 取演员头像清单失败 person=%d: %v", cast.ID, err)
+			continue
+		}
+		path := ""
+		for _, p := range pimgs.Profiles {
+			if p.FilePath != "" {
+				path = p.FilePath
+				break
+			}
+		}
+		if path == "" {
+			continue // 该演员没有头像：换下一位
+		}
+		data := s.fetchImage(ctx, path, s.cfg.HeadshotSize)
+		if len(data) == 0 {
+			log.Printf("metadata: 演员头像下载失败 person=%d: %s", cast.ID, path)
+			continue
+		}
+		b.people = append(b.people, Asset{
+			Dir:  assetPersonDir,
+			Name: personFileName(cast.Name, extOfPath(path)),
+			Data: data,
+		})
+	}
+}
+
+// pickLogo 选一张 logo：优先 PNG（Emby 的 clearlogo 约定用 PNG），否则取第一张。
+func pickLogo(logos []tmdbImage) string {
+	for _, l := range logos {
+		if l.FilePath == "" {
+			continue
+		}
+		if extOfPath(l.FilePath) == ".png" {
+			return l.FilePath
+		}
+	}
+	for _, l := range logos {
+		if l.FilePath != "" {
+			return l.FilePath
+		}
+	}
+	return ""
+}
+
+// extOfPath 取 TMDB file_path 的扩展名（小写，含点）。
+func extOfPath(p string) string {
+	i := strings.LastIndex(p, ".")
+	if i < 0 || i == len(p)-1 {
+		return ""
+	}
+	return strings.ToLower(p[i:])
+}
+
+// tmdbImages 是 GET /movie|tv/{id}/images 的响应（BR-4 §3 可选落地项的取图来源）。
+type tmdbImages struct {
+	Logos     []tmdbImage `json:"logos"`
+	Backdrops []tmdbImage `json:"backdrops"`
+	Posters   []tmdbImage `json:"posters"`
+}
+
+// tmdbImage 是单张图片的元信息。
+type tmdbImage struct {
+	FilePath    string  `json:"file_path"`
+	ISO6391     string  `json:"iso_639_1"`
+	VoteAverage float64 `json:"vote_average"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+}
+
+// tmdbCredits 是 GET /movie|tv/{id}/credits 的响应（演员头像的来源）。
+type tmdbCredits struct {
+	Cast []tmdbCastMember `json:"cast"`
+}
+
+// tmdbCastMember 是演职员表里的一位演员。
+type tmdbCastMember struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Character string `json:"character"`
+	Order     int    `json:"order"`
+}
+
+// tmdbPersonImages 是 GET /person/{id}/images 的响应（演员头像清单）。
+type tmdbPersonImages struct {
+	Profiles []tmdbImage `json:"profiles"`
 }
 
 // do 经节流器执行一次外部请求（BR-4 §4：串行 + 间隔抖动 + 失败退避）。

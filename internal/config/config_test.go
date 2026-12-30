@@ -40,6 +40,54 @@ func TestLoadDefaultsAndRedact(t *testing.T) {
 	}
 }
 
+// TestMetadataAssetsDefaultsOff BR-4 §3：附加图片（logo/剧照/演员头像）默认全部关闭，
+// 保持既有部署行为不变；只给数量上限的缺省值。
+func TestMetadataAssetsDefaultsOff(t *testing.T) {
+	c := Default()
+	a := c.Metadata.Assets
+	if a.Enabled || a.Logo || a.Stills || a.PersonHeadshots {
+		t.Errorf("附加图片默认应全部关闭: %+v", a)
+	}
+	if a.MaxStills != 3 || a.MaxHeadshots != 5 {
+		t.Errorf("数量上限缺省值不对: %+v", a)
+	}
+}
+
+// TestMetadataAssetsLoad 读取 metadata.assets 段：开关按配置生效，数量上限缺失时兜底。
+func TestMetadataAssetsLoad(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	body := "metadata:\n  assets:\n    enabled: true\n    logo: true\n    stills: true\n    person_headshots: true\n    max_stills: 5\n"
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	a := c.Metadata.Assets
+	if !a.Enabled || !a.Logo || !a.Stills || !a.PersonHeadshots {
+		t.Errorf("开关未生效: %+v", a)
+	}
+	if a.MaxStills != 5 {
+		t.Errorf("max_stills = %d, want 5", a.MaxStills)
+	}
+	if a.MaxHeadshots != 5 {
+		t.Errorf("max_headshots 未兜底 = %d, want 5", a.MaxHeadshots)
+	}
+	// 显式写 0/负数 → 回落到缺省值。
+	c2 := Default()
+	c2.Metadata.Assets.MaxStills = 0
+	c2.Metadata.Assets.MaxHeadshots = -1
+	c2.ApplyDefaults()
+	if c2.Metadata.Assets.MaxStills != 3 || c2.Metadata.Assets.MaxHeadshots != 5 {
+		t.Errorf("ApplyDefaults 未兜底: %+v", c2.Metadata.Assets)
+	}
+	if c2.Metadata.Assets.Enabled {
+		t.Errorf("ApplyDefaults 不应打开附加图片开关")
+	}
+}
+
 func TestValidate(t *testing.T) {
 	c := Default()
 	c.Server.Addr = "not-an-addr"
