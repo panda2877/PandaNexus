@@ -85,7 +85,63 @@
 - [x] Emby 实际 API 与字段名（库选项、UserPolicy、ServerId）→ **已只读实测**，见 [br-08-emby-api-probe.md](br-08-emby-api-probe.md)（库选项 `LibraryOptions.TypeOptions[].MetadataFetchers/ImageFetchers` + `MetadataSavers`；UserPolicy 6 个转码开关；`/System/Info/Public` 的 `Id`）
 - [x] 系统转码设置的读取入口（是否可从 API 读到）→ **可读**：`GET /System/Configuration/encoding`（具名配置；`/System/Configuration` 本身无转码段），但**无系统级「禁止转码」总开关**，决定信号在 UserPolicy（详见 probe 文档 §3）
 - [ ] 运行期转码证据面（`GET /Sessions` 的 `TranscodingInfo`）实测样本 → 待一次真实播放
-- [ ] INV-2 初始化写入（当前用户 `panda` 的 6 个转码开关实测全开）→ 待用户授权（或人工在 Emby 后台关闭）
+- [x] INV-2 初始化写入 → **已执行**（2026-12-30，用户授权后由 `pandanexus guard init --apply --with-transcode` 执行 9 项开关，落 `emby_sync_audit` 9 行；校验复核 INV-1~4 全 ok）
+
+## 实现落地（2026-12-30）
+
+### 代码位置
+
+| 内容 | 位置 |
+|---|---|
+| 真实 Emby Inspector（读字段 + 写回） | `internal/guard/emby.go` |
+| 一次性初始化写入（修复计划 + 回写 + 审计口） | `internal/guard/fix.go` |
+| 守护服务（判定、告警、恢复、周期循环） | `internal/guard/guard.go` |
+| 接线与 REST API（`/api/v1/invariants`） | `internal/server/guard.go` |
+| 运维 CLI（`guard init` / `guard check`） | `cmd/pandanexus/guard.go` |
+
+### 判定口径（与 [br-08-emby-api-probe.md](br-08-emby-api-probe.md) 对齐）
+
+- **INV-1**：决定性开关 = `TypeOptions[].MetadataFetchers` / `ImageFetchers`（按库 × 类型各留一条证）；
+  `MetadataSavers` 非空、`SaveLocalMetadata`、`AutomaticRefreshIntervalDays`、
+  `PlaceholderMetadataRefreshIntervalDays`、`EnableChapterImageExtraction`、
+  `ExtractChapterImagesDuringLibraryScan`、`DownloadImagesInAdvance`、
+  服务器级 `EnableExternalContentInSuggestions` / `EnableSavedMetadataForPeople` 同样判破坏。
+  `EnableRealtimeMonitor` / `EnablePhotos` / `EnableSubtitleDownloading` **只记录不判破坏**
+  （实测分别是文件 watcher / 照片库 / 字幕下载，与元数据刮削不同义）；`DisabledLocalMetadataReaders`
+  非空也记录（会让中枢写的 nfo 不被读取，属反向风险）。
+- **INV-2**：用户策略 6 个开关 —— `EnableVideoPlaybackTranscoding`、`EnableAudioPlaybackTranscoding`、
+  `EnablePlaybackRemuxing`、`EnableTranscodingQuality`、`EnableSyncTranscoding`、`EnableMediaConversion`。
+- **INV-3**：经代理探 TMDB，拿到任何 HTTP 响应即视为可达；**单次失败只记「无信号源」**，
+  连续 2 次失败才判破坏（避免节点抖动导致告警一开一关）。
+- **INV-4**：入口层 `/emby/System/Info/Public` 的 `Id` 与 Emby 原始实例一致。
+
+### 写接口契约（Emby 4.10.3 实测，三个接口都用「原值回写」验证过 204 且无副作用）
+
+| 对象 | 端点 | 请求体 |
+|---|---|---|
+| 库选项 | `POST /Library/VirtualFolders/LibraryOptions` | `{"Id":"<Guid>","LibraryOptions":{...}}` |
+| 系统配置 | `POST /System/Configuration/Partial` | `{"<key>": <value>}` |
+| 用户策略 | `POST /Users/{id}/Policy` | 平铺策略对象（**必须剔除 `AuthenticationProviderId`**，否则 500） |
+
+### 线上执行结果（xibei16g，2026-12-30）
+
+- 首次校验即抓到两处真实破坏：INV-1（`EnableRealtimeMonitor` / `EnablePhotos` /
+  `EnableExternalContentInSuggestions` / `EnableSubtitleDownloading` 为 true）与
+  INV-2（6 个转码开关全开）。
+- 经用户授权后执行 `pandanexus guard init --apply --with-transcode`：写入 9 个开关，
+  `emby_sync_audit` 落 9 行（操作者/开关/旧值/新值/原因）。
+- 复核：INV-1~4 全部 `ok`，两条 critical 告警自动 `resolved`，`invariant_check` 留证持续增长。
+- 期间修掉两个真缺陷：① 告警恢复条件过严（要求上一轮恰好是 violated）导致状态被别处改写后告警永久挂着；
+  ② INV-3 单次探测抖动就开 critical 告警（改为连续 2 次失败才判破坏）。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/invariants` | 四条不变量的当前判定 + 取值来源留证 |
+| POST | `/api/v1/invariants/check` | 立即跑一轮校验 |
+| CLI | `pandanexus guard init [--apply] [--with-transcode]` | 一次性初始化写入（默认演练，带审计） |
+| CLI | `pandanexus guard check` | 只读跑一轮校验 |
 
 ## 风险
 
