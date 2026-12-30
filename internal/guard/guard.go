@@ -6,6 +6,7 @@ package guard
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"pandanexus/internal/health"
@@ -32,8 +33,9 @@ type Signal struct {
 	API       string
 	FieldPath string
 	Value     string
-	Violated  bool  // 该字段取值是否构成破坏
-	Err       error // 读不到 → 无信号源
+	Violated  bool   // 该字段取值是否构成破坏
+	Note      string // 破坏原因 / 判定说明（写进 invariant_check.detail）
+	Err       error  // 读不到 → 无信号源
 }
 
 // Inspector 读取 Emby 侧配置（运行期只读）。
@@ -71,6 +73,25 @@ type Report struct {
 	NewAlert []string // 本轮新触发的告警（去重后）
 }
 
+// Loop 周期执行不变量校验（BR-A8：发现时延 ≤5 分钟）。启动即跑一轮，之后按间隔重复。
+func (s *Service) Loop(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 5 * time.Minute
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		if _, err := s.Check(ctx); err != nil {
+			log.Printf("guard: 不变量校验失败: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // Check 执行一轮不变量校验：写 invariant_check 留证、更新 invariant_state、破坏时 critical 告警。
 func (s *Service) Check(ctx context.Context) (Report, error) {
 	rep := Report{At: s.now().UTC().Format(time.RFC3339), Verdicts: map[string]string{}}
@@ -91,6 +112,8 @@ func (s *Service) Check(ctx context.Context) (Report, error) {
 			}
 			if sg.Err != nil {
 				c.Detail = "无信号源: " + sg.Err.Error()
+			} else if sg.Note != "" {
+				c.Detail = sg.Note
 			}
 			_ = s.st.InsertInvariantCheck(ctx, c)
 			rep.Checks = append(rep.Checks, c)
@@ -193,7 +216,11 @@ func (s *Service) detailFor(checks []store.InvariantCheck, inv string) string {
 			continue
 		}
 		if c.Verdict == VerdictViolated {
-			out += fmt.Sprintf("%s @%s = %q；", c.API, c.FieldPath, c.Value)
+			out += fmt.Sprintf("%s @%s = %q", c.API, c.FieldPath, c.Value)
+			if c.Detail != "" {
+				out += "（" + c.Detail + "）"
+			}
+			out += "；"
 		}
 	}
 	if out == "" {

@@ -29,6 +29,7 @@ type Config struct {
 	Search   Search   `yaml:"search" json:"search"`
 	Upstream Upstream `yaml:"upstream" json:"upstream"`
 	Metadata Metadata `yaml:"metadata" json:"metadata"`
+	Guard    Guard    `yaml:"guard" json:"guard"`
 }
 
 // Search 是 BR-1 资源发现的来源清单配置（可插拔，支持多源）。
@@ -161,6 +162,12 @@ type TMDB struct {
 	ImageBaseURL string `yaml:"image_base_url" json:"image_base_url"`
 }
 
+// Guard 是 BR-8 不变量守护的周期配置（BR-A8：发现时延 ≤5 分钟）。
+type Guard struct {
+	Enabled     bool `yaml:"enabled" json:"enabled"`           // 是否启用周期校验（默认 true）
+	IntervalSec int  `yaml:"interval_sec" json:"interval_sec"` // 校验间隔（秒），默认 300
+}
+
 // Metadata 是 BR-4 元数据刮削的调度与节流配置。
 // 出网走 proxy.url（BR-4.3），刮削请求必须经代理；未配置代理时直连（仅本地开发可用）。
 type Metadata struct {
@@ -262,6 +269,7 @@ func Default() Config {
 			MinGapMS: 800, Jitter: 0.5, BackoffBaseMS: 20000, BackoffMaxMS: 600000,
 			FailThreshold: 3, MaxImageMB: 10, ResumeIntervalSec: 300, BatchLimit: 200,
 		},
+		Guard: Guard{Enabled: true, IntervalSec: 300},
 		Upstream: Upstream{
 			Enabled: true, IntervalHours: 24,
 			Feeds: DefaultUpstreamFeeds(),
@@ -391,6 +399,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Metadata.BatchLimit <= 0 {
 		c.Metadata.BatchLimit = d.Metadata.BatchLimit
+	}
+	if c.Guard.IntervalSec <= 0 {
+		c.Guard.IntervalSec = d.Guard.IntervalSec
 	}
 	if len(c.Search.Sources) == 0 {
 		c.Search.Sources = d.Search.Sources

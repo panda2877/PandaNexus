@@ -189,6 +189,47 @@ func (q *vQuark) Delete(_ context.Context, dir string) error {
 }
 func (q *vQuark) Quota(_ context.Context) (int64, int64, error) { return 1000, 200, nil }
 
+// verifyBR8RealEmby 用**真实 API 形状**的假 Emby 验证真实 Inspector（BR-8）。
+// 字段路径与 2026-12-30 xibei16g 上的 Emby 4.10.3 实测一致。
+func verifyBR8RealEmby(ctx context.Context, st *store.Store, v *verifier) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/Library/VirtualFolders", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"Name":"电影","CollectionType":"movies","Locations":["/media/电影"],"LibraryOptions":{"EnableRealtimeMonitor":true,"SaveLocalMetadata":false,"AutomaticRefreshIntervalDays":0,"EnablePhotos":false,"MetadataSavers":[]}}]`))
+	})
+	mux.HandleFunc("/System/Configuration", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"EnableExternalContentInSuggestions":false,"EnableSavedMetadataForPeople":false}`))
+	})
+	mux.HandleFunc("/Users", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"Name":"panda","Id":"u1","Policy":{"EnableSubtitleDownloading":false,"EnableVideoPlaybackTranscoding":true,"EnableAudioPlaybackTranscoding":false,"EnablePlaybackRemuxing":false,"EnableSyncTranscoding":false,"EnableMediaConversion":false}}]`))
+	})
+	mux.HandleFunc("/System/Info/Public", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Id":"27eb353a39c645a7931e577727156acd"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	insp := guard.NewEmbyInspector(srv.URL, "verify-key", 5*time.Second)
+	insp.ProxyClient = srv.Client()
+	insp.ProxyProbeURL = srv.URL + "/System/Info/Public"
+	svc := guard.NewService(st, insp, health.NewManager(st, []health.Notifier{health.NewFakeNotifier("guard-real")}), srv.URL, srv.URL)
+	rep, err := svc.Check(ctx)
+	v.check("BR-8", "真实 Inspector 读取 Emby 字段并判破坏", err == nil &&
+		rep.Verdicts[guard.INV1] == guard.VerdictViolated &&
+		rep.Verdicts[guard.INV2] == guard.VerdictViolated,
+		fmt.Sprintf("INV1=%s INV2=%s err=%v", rep.Verdicts[guard.INV1], rep.Verdicts[guard.INV2], err))
+	v.check("BR-8", "真实 Inspector 的入口一致性判定 ok", rep.Verdicts[guard.INV4] == guard.VerdictOK, rep.Verdicts[guard.INV4])
+	sawAPI, sawPath := false, false
+	for _, c := range rep.Checks {
+		if c.API != "" {
+			sawAPI = true
+		}
+		if c.FieldPath != "" {
+			sawPath = true
+		}
+	}
+	v.check("BR-8", "真实 Inspector 留证带接口与字段路径（BR-8.5）", sawAPI && sawPath)
+}
+
 // ---------- BR-8 假 Inspector ----------
 
 type vInspector struct {
@@ -905,6 +946,7 @@ func lenRounds(ctx context.Context, st *store.Store) int {
 
 func verifyBR8(ctx context.Context, st *store.Store, v *verifier) {
 	fmt.Println("BR-8 不变量守护")
+	verifyBR8RealEmby(ctx, st, v)
 	fn := health.NewFakeNotifier("guard-fake")
 	mgr := health.NewManager(st, []health.Notifier{fn})
 	insp := vInspector{serverIDEntry: "sid-1", serverIDOrigin: "sid-1"}

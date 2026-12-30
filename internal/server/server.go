@@ -12,6 +12,7 @@ import (
 
 	"pandanexus/internal/auth"
 	"pandanexus/internal/config"
+	"pandanexus/internal/guard"
 	"pandanexus/internal/library"
 	"pandanexus/internal/metadata"
 	"pandanexus/internal/netdisk"
@@ -41,6 +42,8 @@ type Server struct {
 	organize *organize.Service
 	// BR-4 元数据刮削（见 metadata.go prepareMetadata）；未配置 TMDB API Key 时为 nil。
 	metadata *metadata.Service
+	// BR-8 不变量守护（见 guard.go prepareGuard）。
+	guard *guard.Service
 
 	// 网盘绑定（BR-2/BR-5）：凭据存储 + 115 扫码客户端 + 待确认二维码。
 	cred *transfer.CredStore
@@ -76,6 +79,7 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.prepareWeb()
 	s.prepareMetadata()
 	s.prepareOrganize()
+	s.prepareGuard()
 
 	// 公开（不需会话）：探活、登录/设置/退出、Emby 协议路径（Emby 自认证，BR-10.3）。
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -135,6 +139,9 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 
 	// BR-4 元数据刮削：REST API + SSR 页面。
 	s.registerMetadataRoutes()
+
+	// BR-8 不变量守护：REST API。
+	s.registerGuardRoutes()
 
 	// 网盘绑定（BR-2 §2 / BR-5）：115 扫码登录。
 	s.mux.HandleFunc("GET /netdisk", s.withAuth(s.handleNetdiskPage))

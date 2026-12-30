@@ -1,0 +1,202 @@
+package guard
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"pandanexus/internal/store"
+)
+
+// fakeEmby 起一个假 Emby：字段取值按 2026-12-30 真机实测的形状构造。
+func fakeEmby(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/Library/VirtualFolders", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{
+			"Name":"电影","CollectionType":"movies","Locations":["/media/电影"],
+			"LibraryOptions":{
+				"EnableRealtimeMonitor": true,
+				"SaveLocalMetadata": false,
+				"AutomaticRefreshIntervalDays": 0,
+				"PlaceholderMetadataRefreshIntervalDays": 0,
+				"EnablePhotos": true,
+				"EnableChapterImageExtraction": false,
+				"ExtractChapterImagesDuringLibraryScan": false,
+				"DownloadImagesInAdvance": false,
+				"MetadataSavers": []
+			}}]`))
+	})
+	mux.HandleFunc("/System/Configuration", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"EnableExternalContentInSuggestions": true, "EnableSavedMetadataForPeople": false}`))
+	})
+	mux.HandleFunc("/Users", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"Name":"panda","Id":"u1","Policy":{
+			"EnableSubtitleDownloading": true,
+			"EnableVideoPlaybackTranscoding": true,
+			"EnableAudioPlaybackTranscoding": false,
+			"EnablePlaybackRemuxing": false,
+			"EnableSyncTranscoding": false,
+			"EnableMediaConversion": false}}]`))
+	})
+	mux.HandleFunc("/System/Info/Public", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Id":"27eb353a39c645a7931e577727156acd","ServerName":"test"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func findSignal(t *testing.T, sigs []Signal, field string) Signal {
+	t.Helper()
+	for _, s := range sigs {
+		if strings.Contains(s.FieldPath, field) {
+			return s
+		}
+	}
+	t.Fatalf("没找到字段 %s 的信号，信号=%+v", field, sigs)
+	return Signal{}
+}
+
+func TestEmbyInspectorScrapeSignals(t *testing.T) {
+	srv := fakeEmby(t)
+	insp := NewEmbyInspector(srv.URL, "key", 0)
+	sigs, err := insp.ScrapeSignals(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 实时监视器开着 → 破坏
+	if s := findSignal(t, sigs, "EnableRealtimeMonitor"); !s.Violated {
+		t.Errorf("EnableRealtimeMonitor=true 应判破坏：%+v", s)
+	}
+	if s := findSignal(t, sigs, "EnableRealtimeMonitor"); s.Value != "true" || s.Note == "" {
+		t.Errorf("留证不完整（取值/原因）：%+v", s)
+	}
+	// SaveLocalMetadata=false → 正常
+	if s := findSignal(t, sigs, "SaveLocalMetadata"); s.Violated {
+		t.Errorf("SaveLocalMetadata=false 不应判破坏：%+v", s)
+	}
+	// EnablePhotos=true → 破坏
+	if s := findSignal(t, sigs, "EnablePhotos"); !s.Violated {
+		t.Errorf("EnablePhotos=true 应判破坏：%+v", s)
+	}
+	// 服务器级：EnableExternalContentInSuggestions=true → 破坏
+	if s := findSignal(t, sigs, "EnableExternalContentInSuggestions"); !s.Violated {
+		t.Errorf("EnableExternalContentInSuggestions=true 应判破坏：%+v", s)
+	}
+	// 用户策略：EnableSubtitleDownloading=true → 破坏
+	if s := findSignal(t, sigs, "EnableSubtitleDownloading"); !s.Violated {
+		t.Errorf("EnableSubtitleDownloading=true 应判破坏：%+v", s)
+	}
+}
+
+func TestEmbyInspectorTranscodeSignals(t *testing.T) {
+	srv := fakeEmby(t)
+	insp := NewEmbyInspector(srv.URL, "key", 0)
+	sigs, err := insp.TranscodeSignals(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := findSignal(t, sigs, "EnableVideoPlaybackTranscoding"); !s.Violated {
+		t.Errorf("EnableVideoPlaybackTranscoding=true 应判破坏：%+v", s)
+	}
+	if s := findSignal(t, sigs, "EnableAudioPlaybackTranscoding"); s.Violated {
+		t.Errorf("EnableAudioPlaybackTranscoding=false 不应判破坏：%+v", s)
+	}
+}
+
+func TestEmbyInspectorServerID(t *testing.T) {
+	srv := fakeEmby(t)
+	insp := NewEmbyInspector(srv.URL, "key", 0)
+	sg, err := insp.ServerID(context.Background(), srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sg.Value != "27eb353a39c645a7931e577727156acd" {
+		t.Errorf("ServerId = %q", sg.Value)
+	}
+}
+
+func TestEmbyInspectorProxyReachable(t *testing.T) {
+	// 未配置代理 → 判破坏（刮削无法出网）
+	insp := NewEmbyInspector("http://127.0.0.1:1", "key", 0)
+	sg, _ := insp.ProxyReachable(context.Background())
+	if !sg.Violated {
+		t.Errorf("未配置代理应判破坏：%+v", sg)
+	}
+
+	// 代理不可达（端口没人听）→ 判破坏
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := dead.URL
+	dead.Close()
+	insp2 := NewEmbyInspector("http://127.0.0.1:1", "key", 0)
+	insp2.ProxyClient = &http.Client{Timeout: 2 * time.Second}
+	insp2.ProxyProbeURL = deadURL + "/configuration"
+	sg2, _ := insp2.ProxyReachable(context.Background())
+	if !sg2.Violated {
+		t.Errorf("代理不可达应判破坏：%+v", sg2)
+	}
+
+	// 可达 → 不判破坏
+	ok := fakeEmby(t)
+	insp3 := NewEmbyInspector("http://127.0.0.1:1", "key", 0)
+	insp3.ProxyClient = ok.Client()
+	insp3.ProxyProbeURL = ok.URL + "/System/Info/Public"
+	sg3, _ := insp3.ProxyReachable(context.Background())
+	if sg3.Violated {
+		t.Errorf("可达不应判破坏：%+v", sg3)
+	}
+}
+
+func TestGuardCheckRecordsAndAlerts(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := fakeEmby(t)
+	insp := NewEmbyInspector(srv.URL, "key", 0)
+	// INV-3 用一个能通的服务（假 Emby 也能当探测目标）
+	insp.ProxyClient = srv.Client()
+	insp.ProxyProbeURL = srv.URL + "/System/Info/Public"
+
+	// 入口与原始实例同址（生产里入口是网关的 /emby 前缀）→ ServerId 一致 → INV-4 ok
+	svc := NewService(st, insp, nil, srv.URL, srv.URL)
+	rep, err := svc.Check(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Verdicts[INV1] != VerdictViolated {
+		t.Errorf("INV1 判定 = %s, want violated", rep.Verdicts[INV1])
+	}
+	if rep.Verdicts[INV2] != VerdictViolated {
+		t.Errorf("INV2 判定 = %s, want violated", rep.Verdicts[INV2])
+	}
+	if rep.Verdicts[INV4] != VerdictOK {
+		t.Errorf("INV4 判定 = %s, want ok", rep.Verdicts[INV4])
+	}
+	// 留证：invariant_check 里有行，且带取值来源
+	checks, err := st.LatestInvariantChecks(ctx, INV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checks) == 0 {
+		t.Fatal("invariant_check 没有留证行")
+	}
+	if checks[0].API == "" || checks[0].FieldPath == "" {
+		t.Errorf("留证缺取值来源：%+v", checks[0])
+	}
+	state, _, err := st.GetInvariantState(ctx, INV1)
+	if err != nil || state != VerdictViolated {
+		t.Errorf("invariant_state = %q err=%v, want violated", state, err)
+	}
+}
