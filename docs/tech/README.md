@@ -150,7 +150,7 @@
 | BR-5 | 媒体库与播放入口 | [br-05-library-playback.md](br-05-library-playback.md) | 🟩 已定（`.strm` 落地已细化） | V-1 / V-2 / M-6~M-8 待实测 |
 | BR-6 | 客户端接入 | [br-06-client-onboarding.md](br-06-client-onboarding.md) | 🟩 已定 | — |
 | BR-7 | 健康与告警 | [br-07-health-alerting.md](br-07-health-alerting.md) | 🟩 已定 | — |
-| BR-8 | 不变量守护 | [br-08-invariant-guard.md](br-08-invariant-guard.md) | 🟩 已定 | Emby 字段待实测 |
+| BR-8 | 不变量守护 | [br-08-invariant-guard.md](br-08-invariant-guard.md)、[br-08-emby-api-probe.md](br-08-emby-api-probe.md) | 🟩 已定（Emby 字段已只读实测） | Emby 字段待实测 |
 | BR-9 | 容量与配额 | [br-09-capacity-quota.md](br-09-capacity-quota.md) | 🟩 已定 | 宿主容量待实测 |
 | BR-10 | 统一入口与认证 | [br-10-entry-auth.md](br-10-entry-auth.md) | 🟩 已定 | 端口号待定 |
 | BR-11 | 报告、留存与配置快照 | [br-11-reporting-snapshot.md](br-11-reporting-snapshot.md) | 🟩 已定 | — |

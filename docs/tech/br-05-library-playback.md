@@ -199,6 +199,8 @@
 | 会话 API 字段 | `/Sessions` 返回的播放状态 / 条目字段（用于播放状态） | §8 播放状态 |
 | 神医助手配置键 | 插件配置在 Emby 配置中的位置、相关开关名 | M-7、避免误配代理/刮削 |
 
+> **实测已完（2026-12-30，只读）**：上述每一项的结果、字段名清单与客户端地址前缀结论见 [br-08-emby-api-probe.md](br-08-emby-api-probe.md)。要点：库选项刮削开关在 `LibraryOptions.TypeOptions[].MetadataFetchers/ImageFetchers`（实测空）；转码在 `UserPolicy` 6 个布尔字段（实测全开）；系统转码配置读 `GET /System/Configuration/encoding`（无总开关）；神医助手未安装（无键可读）；客户端地址必须带 `/emby` 前缀。
+
 ### 7. 与 BR-2 / BR-3 / BR-4 的衔接与幂等（BR-R2）
 
 #### 7.1 数据依赖与顺序

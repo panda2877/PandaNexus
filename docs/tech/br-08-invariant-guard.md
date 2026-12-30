@@ -82,8 +82,10 @@
 
 ## 未决问题
 
-- [ ] Emby 实际 API 与字段名（库选项、UserPolicy、ServerId）→ 连内网实测回填
-- [ ] 系统转码设置的读取入口（是否可从 API 读到）
+- [x] Emby 实际 API 与字段名（库选项、UserPolicy、ServerId）→ **已只读实测**，见 [br-08-emby-api-probe.md](br-08-emby-api-probe.md)（库选项 `LibraryOptions.TypeOptions[].MetadataFetchers/ImageFetchers` + `MetadataSavers`；UserPolicy 6 个转码开关；`/System/Info/Public` 的 `Id`）
+- [x] 系统转码设置的读取入口（是否可从 API 读到）→ **可读**：`GET /System/Configuration/encoding`（具名配置；`/System/Configuration` 本身无转码段），但**无系统级「禁止转码」总开关**，决定信号在 UserPolicy（详见 probe 文档 §3）
+- [ ] 运行期转码证据面（`GET /Sessions` 的 `TranscodingInfo`）实测样本 → 待一次真实播放
+- [ ] INV-2 初始化写入（当前用户 `panda` 的 6 个转码开关实测全开）→ 待用户授权（或人工在 Emby 后台关闭）
 
 ## 风险
 
