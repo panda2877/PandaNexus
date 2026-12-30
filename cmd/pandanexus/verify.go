@@ -2574,20 +2574,138 @@ func vBR11Retention(ctx context.Context, v *verifier) {
 // ---------- BR-12 ----------
 
 func verifyBR12(ctx context.Context, st *store.Store, v *verifier) {
-	fmt.Println("BR-12 迁移与回滚")
-	// 迁移前快照 + 回滚依据：快照可读取、可对比
-	c := report.Snapshot{Central: map[string]any{"entry": "https://central.example.com"}, Classify: []string{"科幻"}}
+	fmt.Println("BR-12 迁移与切换")
+
+	// 1) 迁移前现状快照：构建器脱敏 + 保存 + 回档读取（BR-12.3）
+	in := report.MigrationSnapshotInput{
+		Hostname: "old-host",
+		Config: map[string]any{
+			"emby":  map[string]any{"api_key": "sk-secret-value", "base_url": "http://old-emby:8096"},
+			"proxy": map[string]any{"cookie": "cookie-secret-value"},
+		},
+		Rules:        []any{map[string]any{"name": "动画", "target": "动画"}},
+		Exposures:    []string{"emby addr=10.0.0.1:8096"},
+		EmbySwitches: map[string]any{"media_mount": "/media", "library_paths": []string{"/media/电影", "/media/电视剧"}},
+		ProxySummary: "proxy.configured=true routes=2",
+		EmbyData:     map[string]any{"progress_count": 3},
+		Share:        map[string]any{"path": "/etc/samba/smb.conf"},
+		Notes:        []string{"snapshot_at=test"},
+	}
+	built := report.BuildMigrationSnapshot(in)
 	rsvc := report.NewService(st, report.Config{Dir: os.TempDir()})
-	id, sha, serr := rsvc.SaveSnapshot(ctx, c)
-	snap, gerr := st.GetConfigSnapshot(ctx, id)
-	restored := snap.ContentJSON != "" && snap.SHA == sha
-	v.check("BR-12", "迁移前配置快照可保存并可回档读取", serr == nil && gerr == nil && restored, fmt.Sprintf("id=%d sha=%s", id, sha[:12]))
-	diffs, derr := report.DiffSnapshots(snap.ContentJSON, snap.ContentJSON)
+	id, sha, serr := rsvc.SaveSnapshot(ctx, built)
+	cs, gerr := st.GetConfigSnapshot(ctx, id)
+	restored, rerr := report.MigrationSnapshotFromStore(ctx, st, id)
+	v.check("BR-12", "迁移前配置快照可保存并可回档读取",
+		serr == nil && gerr == nil && rerr == nil && cs.SHA == sha && len(restored.Classify) == 1 && len(restored.Exposures) == 1,
+		fmt.Sprintf("id=%d sha=%s", id, sha[:12]))
+	diffs, derr := report.DiffSnapshots(cs.ContentJSON, cs.ContentJSON)
 	v.check("BR-12", "同快照自比无差异（回滚校验通过）", derr == nil && len(diffs) == 0)
+	v.check("BR-12", "迁移快照不含凭据明文",
+		!strings.Contains(cs.ContentJSON, "sk-secret-value") && !strings.Contains(cs.ContentJSON, "cookie-secret-value"))
+
+	// 2) 回滚预案（BR-12.4 / BR-12.6）：差异列出 + 旧环境全程只读
+	baseSnap := report.Snapshot{Central: map[string]any{"entry": "https://old.example.com", "mode": "redirect"}, Classify: []string{"科幻"}}
+	curSnap := report.Snapshot{Central: map[string]any{"entry": "https://new.example.com", "mode": "direct"}, Classify: []string{"动画"}}
+	steps := report.BuildRollbackPlan(id, sha, curSnap, baseSnap, map[string]string{"old_host": "old-box"})
+	allReadOnly := len(steps) > 0
+	for _, s := range steps {
+		if !s.ReadOnlyOnOldEnv {
+			allReadOnly = false
+		}
+	}
+	planMD := report.RollbackPlanMarkdown(steps)
+	v.check("BR-12", "回滚预案含停机/还原/切回/只读校验步骤且旧环境零写",
+		allReadOnly && strings.Contains(planMD, "旧环境只读") && strings.Contains(planMD, "old-box") && strings.Contains(planMD, "DiffSnapshots"),
+		fmt.Sprintf("steps=%d", len(steps)))
+
+	// 3) Emby 观看进度/收藏指纹与保留率（BR-A10 / V-3）
+	beforeFP := []embyclient.ProgressFingerprint{
+		{UserID: "u1", UserName: "alice", ItemID: "i1", ItemName: "示例电影", Played: true, PositionTicks: 100, IsFavorite: true},
+		{UserID: "u1", UserName: "alice", ItemID: "i2", ItemName: "示例剧集", PositionTicks: 50},
+	}
+	full := embyclient.BuildRetentionReport(beforeFP, beforeFP)
+	sameDigest := embyclient.ProgressDigest(beforeFP) == embyclient.ProgressDigest([]embyclient.ProgressFingerprint{beforeFP[1], beforeFP[0]})
+	v.check("BR-A10", "进度指纹摘要稳定排序，迁移前后一致时保留率 100%",
+		sameDigest && full.Rate == 1 && full.Matched == 2 && len(full.Missing)+len(full.Changed) == 0,
+		fmt.Sprintf("rate=%.2f matched=%d/%d", full.Rate, full.Matched, full.BeforeCount))
+	afterFP := []embyclient.ProgressFingerprint{beforeFP[0], {UserID: "u1", UserName: "alice", ItemID: "i2", ItemName: "示例剧集", PositionTicks: 40}}
+	loss := embyclient.BuildRetentionReport(beforeFP, afterFP)
+	v.check("BR-A10", "进度/收藏变化时保留率下降并列出差异字段",
+		loss.Rate < 1 && len(loss.Changed) == 1 && loss.Changed[0].Field == "PositionTicks",
+		fmt.Sprintf("rate=%.2f changed=%d", loss.Rate, len(loss.Changed)))
+
+	// 4) Emby 配置目录摘要（BR-12.3）：稳定、排除 cache
+	cfgDir, err := os.MkdirTemp("", "pandanexus-br12-emby-*")
+	if err == nil {
+		defer os.RemoveAll(cfgDir)
+		_ = os.WriteFile(filepath.Join(cfgDir, "library.db"), []byte("emby-db"), 0o644)
+		_ = os.MkdirAll(filepath.Join(cfgDir, "cache"), 0o755)
+		_ = os.WriteFile(filepath.Join(cfgDir, "cache", "tmp.bin"), []byte("x"), 0o644)
+		sum1, derr1 := embyclient.ConfigDirDigest(cfgDir)
+		sum2, derr2 := embyclient.ConfigDirDigest(cfgDir)
+		v.check("BR-12", "Emby 配置目录摘要稳定且默认排除 cache",
+			derr1 == nil && derr2 == nil && len(sum1.Files) == 1 && sum1.TreeDigest != "" &&
+				sum1.TreeDigest == sum2.TreeDigest && len(sum1.Skipped) == 1,
+			fmt.Sprintf("files=%d skipped=%d digest=%s", len(sum1.Files), len(sum1.Skipped), sum1.TreeDigest))
+	}
+
+	// 5) 路径失配检查（BR-12.2 / BR-A11）
+	mediaDir, err := os.MkdirTemp("", "pandanexus-br12-media-*")
+	if err == nil {
+		defer os.RemoveAll(mediaDir)
+		rel := "电影/示例 (2020)/示例 (2020).strm"
+		fullPath := filepath.Join(mediaDir, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(fullPath), 0o755)
+		_ = os.WriteFile(fullPath, []byte("https://hub.example.com/play/abc123"), 0o644)
+		links := []library.StrmLinkRow{
+			{Pickcode: "abc123", RelPath: rel, Mode: "redirect"},
+			{Pickcode: "miss1", RelPath: "电影/缺失/缺失.strm", Mode: "redirect"},
+		}
+		issues, checked, perr := library.CheckPaths(mediaDir, links, library.PathCheckOptions{MediaRoot: mediaDir, ExpectRedirect: true})
+		mm, byKind := library.SummarizePathIssues(checked, issues)
+		v.check("BR-A11", "路径对齐 .strm 无失配，缺失文件记为 strm_missing",
+			perr == nil && checked == 2 && mm == 1 && byKind[library.PathIssueStrmMissing] == 1,
+			fmt.Sprintf("checked=%d mismatch=%d by_kind=%v", checked, mm, byKind))
+		issues2, _, _ := library.CheckPaths(mediaDir, []library.StrmLinkRow{{Pickcode: "p", RelPath: "../escape.strm"}}, library.PathCheckOptions{MediaRoot: filepath.Join(mediaDir, "other")})
+		mm2, byKind2 := library.SummarizePathIssues(1, issues2)
+		v.check("BR-A11", "媒体根不一致与 rel 越界均记失配",
+			mm2 == 2 && byKind2[library.PathIssueMediaRoot] == 1 && byKind2[library.PathIssueInvalidRelPath] == 1,
+			fmt.Sprintf("mismatch=%d by_kind=%v", mm2, byKind2))
+
+		// 6) 分类规则导出/幂等导入 + 原子写文件回读（BR-12.7 / T-4.4）
+		rs := organize.RuleSet{Rules: []organize.Rule{
+			{Name: "动画电影", When: organize.Condition{Kind: []string{"movie"}, Genre: []string{"动画"}}, Target: "动画电影"},
+			{Name: "外语电影", When: organize.Condition{Kind: []string{"movie"}}, Target: "外语电影"},
+		}}
+		imp1, ierr1 := organize.ImportRules(ctx, st, rs)
+		exp, eerr := organize.ExportRules(ctx, st)
+		imp2, ierr2 := organize.ImportRules(ctx, st, rs)
+		v.check("BR-12", "分类规则可导出且幂等导入（重复导入不增行）",
+			ierr1 == nil && ierr2 == nil && eerr == nil && imp1 == 2 && imp2 == 2 && len(exp.Rules) == 2,
+			fmt.Sprintf("imported=%d/%d exported=%d", imp1, imp2, len(exp.Rules)))
+		rp := filepath.Join(mediaDir, "rules.json")
+		werr := organize.WriteRulesFile(rp, exp)
+		loaded, lerr := organize.LoadRules(rp)
+		v.check("BR-12", "分类规则文件原子写入并可回读",
+			werr == nil && lerr == nil && len(loaded.Rules) == 2,
+			fmt.Sprintf("path=%s", rp))
+	}
+
+	// 7) 迁移运行记录与校验明细（migration_run / migration_check）
+	runID, cerr := st.CreateMigrationRun(ctx, "snapshot", id, `{"snapshot_id":1}`)
+	finErr := st.FinishMigrationRun(ctx, runID, "ok", `{"ok":true}`)
+	chkErr := st.AddMigrationCheck(ctx, runID, "BR-A10", "progress_retention", ">=1.0", "1.0000", "ok", "verify")
+	runs, runsErr := st.ListMigrationRuns(ctx, 5)
+	checks, checksErr := st.ListMigrationChecks(ctx, runID)
+	v.check("BR-12", "迁移运行记录与校验明细可落库回读",
+		cerr == nil && finErr == nil && chkErr == nil && runsErr == nil && checksErr == nil && len(runs) > 0 && len(checks) == 1,
+		fmt.Sprintf("run_id=%d checks=%d", runID, len(checks)))
+
 	// 旧环境保留：只读不改。验证快照不含凭据
 	red := report.Redact(map[string]any{"quark_cookie": "secret-value"})
 	b, _ := jsonString(red)
-	v.check("BR-12", "迁移快照不含凭据明文", !strings.Contains(b, "secret-value"))
+	v.check("BR-12", "快照脱敏对任意敏感键均生效", !strings.Contains(b, "secret-value"))
 }
 
 func firstN(s string, n int) string {

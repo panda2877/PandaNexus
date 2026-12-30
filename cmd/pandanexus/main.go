@@ -57,6 +57,8 @@ func run(args []string) error {
 		return runReport(args[1:])
 	case "snapshot":
 		return runSnapshot(args[1:])
+	case "migrate":
+		return runMigrate(args[1:])
 	case "serve":
 		return runServe(args[1:])
 	case "gateway":
@@ -95,6 +97,15 @@ func usage() {
   pandanexus report --config FILE --action list   [--limit N] [--json]                    # BR-11 最近报告主记录
   pandanexus report --config FILE --action export --from YYYYMMDD --to YYYYMMDD [--format json|md] [--service S] [--out FILE]  # BR-11.3 导出健康摘要
   pandanexus snapshot --config FILE [--db FILE] --action save|list|show|diff|export [--id N] [--a N --b N] [--out FILE] [--json]
+  pandanexus migrate --config FILE --action snapshot [--emby-dir DIR] [--share-config FILE] [--json]  # BR-12.3 迁移前现状快照
+  pandanexus migrate --config FILE --action rollback-plan --baseline ID [--current ID] [--out FILE] [--format md|json]  # BR-12.4 回滚预案
+  pandanexus migrate --config FILE --action emby-digest --dir DIR [--exclude cache,logs] [--json]  # BR-12.3 Emby 配置目录摘要
+  pandanexus migrate --config FILE --action emby-progress --out FILE [--emby-auth-db PATH]  # 采集观看进度/收藏指纹
+  pandanexus migrate --config FILE --action progress-diff --before FILE --after FILE [--min-rate 1.0] [--json]  # BR-A10 保留率验收
+  pandanexus migrate --config FILE --action path-check [--root DIR] [--expect-redirect] [--json]  # BR-A11 路径失配验收
+  pandanexus migrate --config FILE --action rules-export --out FILE  # 分类规则导出
+  pandanexus migrate --config FILE --action rules-import --file FILE  # 分类规则导入（幂等）
+  pandanexus migrate --config FILE --action runs [--limit N] [--json]  # 迁移运行记录
   pandanexus verify [--db FILE] [--root DIR]
 `)
 }
