@@ -332,8 +332,38 @@ func (s *Service) applyFetched(ctx context.Context, m store.MediaItem, l store.L
 	} else {
 		res.Action = ActionUnchanged
 	}
-	_ = l
+	// 降级条目续签成功 → 自动恢复到 已入库（BR-5 W-6）。
+	recovered, err := s.recoverIfDegraded(ctx, m, l)
+	if err != nil {
+		return res, err
+	}
+	if recovered {
+		res.State = StateIndexed
+	}
 	return res, nil
+}
+
+// recoverIfDegraded 把「降级(link_invalid)」条目在续签成功后恢复成 已入库（清空 failure_kind）。
+// 失效（resource_deleted）是终态不动；unknown 不改状态；.strm 文件始终保留（BR-5 §4.3）。
+// recovered 表示本次是否发生了恢复。
+func (s *Service) recoverIfDegraded(ctx context.Context, m store.MediaItem, l store.Link) (bool, error) {
+	if m.State != StateDegraded {
+		return false, nil
+	}
+	kind := m.FailureKind
+	if kind == "" {
+		kind = l.FailureKind
+	}
+	if kind != strm.FailureLinkInvalid {
+		return false, nil
+	}
+	if err := CanRecover(m.State, StateIndexed, kind); err != nil {
+		return false, err
+	}
+	if err := s.st.UpdateMediaItemState(ctx, m.ID, StateIndexed, ""); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // RecordFailure 只记录失败种类到 strm_link（check_result / failure_kind / raw_error），

@@ -81,8 +81,98 @@ func (s *Server) tryEmbyDirectPlay(w http.ResponseWriter, r *http.Request, embyP
 		return false
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, strings.TrimRight(s.cfg.PlayBaseURL(), "/")+"/"+url.PathEscape(pick), http.StatusFound)
+	base := playBaseForRequest(s.cfg.PlayBaseURL(), strings.TrimSpace(s.cfg.Playback.BaseURL) != "", r)
+	http.Redirect(w, r, base+"/"+url.PathEscape(pick), http.StatusFound)
 	return true
+}
+
+// playBaseForRequest 按当次请求的 Host 派生 302 换链端点前缀（BR-5 W-5）。
+//
+//   - explicit=false（未显式配置 playback.base_url）→ 原样返回 cfgBase，行为与旧版完全一致；
+//   - explicit=true → 用当次请求派生的 scheme+host 替换配置的 scheme+host，path 沿用配置（通常 /play）；
+//   - 派生结果与配置等价（scheme+host 相同）→ 直接返回 cfgBase 原值。
+//
+// 目的：显式配置了公网入口时，局域网客户端也能拿到内网地址，不必绕公网回连。
+func playBaseForRequest(cfgBase string, explicit bool, r *http.Request) string {
+	base := strings.TrimRight(strings.TrimSpace(cfgBase), "/")
+	if !explicit || base == "" {
+		return base
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return base
+	}
+	host, scheme, ok := parseForwardedHost(r)
+	if !ok {
+		return base
+	}
+	if scheme == "" {
+		scheme = u.Scheme
+	}
+	if scheme == u.Scheme && host == u.Host {
+		return base
+	}
+	return scheme + "://" + host + strings.TrimRight(u.Path, "/")
+}
+
+// parseForwardedHost 解析当次请求的对外 host 与 scheme（BR-5 W-5）。
+//
+//   - host：优先 X-Forwarded-Host（逗号列表取第一项，只取 host 部分，端口原样保留）；
+//     缺省或非法时回退 r.Host；
+//   - scheme：取 X-Forwarded-Proto（逗号列表取第一项）；非 http/https 视为缺省（调用方沿用配置 scheme）。
+//
+// ok=false 表示拿不到可用 host。
+func parseForwardedHost(r *http.Request) (host, scheme string, ok bool) {
+	if r == nil {
+		return "", "", false
+	}
+	host = normalizeHost(firstForwardedValue(r.Header.Get("X-Forwarded-Host")))
+	if host == "" {
+		host = normalizeHost(r.Host)
+	}
+	if host == "" {
+		return "", "", false
+	}
+	scheme = strings.ToLower(firstForwardedValue(r.Header.Get("X-Forwarded-Proto")))
+	if scheme != "http" && scheme != "https" {
+		scheme = ""
+	}
+	return host, scheme, true
+}
+
+// firstForwardedValue 取逗号分隔列表的第一项（反向代理可能把多个值拼在一个头里）。
+func firstForwardedValue(v string) string {
+	if i := strings.IndexByte(v, ','); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimSpace(v)
+}
+
+// normalizeHost 把头里的 host 归一：去掉 path 与 userinfo，只保留 host[:port] 的合法字符；
+// 非法返回空串（调用方回退到 r.Host）。
+func normalizeHost(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if i := strings.IndexAny(v, "/?#"); i >= 0 {
+		v = v[:i]
+	}
+	if i := strings.LastIndexByte(v, '@'); i >= 0 {
+		v = v[i+1:]
+	}
+	if v == "" {
+		return ""
+	}
+	for _, c := range v {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '.' || c == '-' || c == '_' || c == ':' || c == '[' || c == ']':
+		default:
+			return ""
+		}
+	}
+	return v
 }
 
 // hasTranscodeHints 判断请求是否带转码/续播参数。
