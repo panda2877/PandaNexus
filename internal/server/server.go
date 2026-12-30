@@ -49,6 +49,13 @@ type Server struct {
 	// BR-7 通知通道（见 notify.go prepareNotifiers）与共享的告警管理器。
 	notifiers []health.Notifier
 	alerts    *health.Manager
+	// BR-7 周期巡检与应用单元视图（见 health_units.go prepareHealth）。
+	healthLoop      *health.ProbeLoop
+	healthMu        sync.Mutex
+	healthResults   map[string]healthProbeSnapshot
+	healthUnitSpecs []healthUnitSpec
+	// metadataSuspendedFn 可注入内部刮削挂起状态（测试用；nil 时读 s.metadata.Suspended()）。
+	metadataSuspendedFn func() bool
 	// BR-7 出网管理（见 proxy.go prepareProxy）：mihomo 控制口 + 目标站探活 + 换节点自愈。
 	proxyMgr *proxy.Manager
 
@@ -89,6 +96,7 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.prepareMetadata()
 	s.prepareOrganize()
 	s.prepareGuard()
+	s.prepareHealth()
 
 	// 公开（不需会话）：探活、登录/设置/退出、Emby 协议路径（Emby 自认证，BR-10.3）。
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -139,6 +147,7 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("POST /transfers", s.withAuth(s.handleTransferSubmit))
 	s.mux.HandleFunc("POST /transfers/retry", s.withAuth(s.handleTransferRetry))
 	s.mux.HandleFunc("GET /health", s.withAuth(s.handleHealthPage))
+	s.mux.HandleFunc("GET /api/v1/health/units", s.withAuth(s.handleAPIHealthUnits))
 	s.mux.HandleFunc("GET /onboard", s.withAuth(s.handleOnboardPage))
 	s.mux.HandleFunc("GET /reports", s.withAuth(s.handleReportsPage))
 	s.mux.HandleFunc("GET /reports/export", s.withAuth(s.handleReportExport))

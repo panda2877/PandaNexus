@@ -98,6 +98,17 @@ func runServe(args []string) error {
 			log.Printf("serve: 未绑定 115 凭据，巡检不启动")
 		}
 	}
+	// BR-7 周期巡检：存活 60s / 功能 5min / 深探测 10min（配置可覆盖，失败指数退避 BR-R1）。
+	if cfg.Health.Enabled {
+		if hl := srv.HealthLoop(); hl != nil {
+			go hl.Loop(ctx)
+			log.Printf("serve: 健康周期巡检已启用（alive=%ds function=%ds deep=%ds backoff=%ds..%ds）",
+				cfg.Health.AliveIntervalSec, cfg.Health.FunctionIntervalSec, cfg.Health.DeepIntervalSec,
+				cfg.Health.BackoffBaseSec, cfg.Health.BackoffMaxSec)
+		} else {
+			log.Printf("serve: 健康周期巡检未构造，跳过启动")
+		}
+	}
 	// BR-1 §8 上游来源变更提示：低频定时同步（默认每日），启动即跑一次但不阻塞启动；
 	// 失败只记日志不崩，ctx 取消时优雅退出。
 	if cfg.Upstream.Enabled && len(cfg.Upstream.Feeds) > 0 {

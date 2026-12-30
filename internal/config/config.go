@@ -33,6 +33,21 @@ type Config struct {
 	Library  Library  `yaml:"library" json:"library"`
 	Guard    Guard    `yaml:"guard" json:"guard"`
 	Notifier Notifier `yaml:"notifier" json:"notifier"`
+	Health   Health   `yaml:"health" json:"health"`
+}
+
+// Health 是 BR-7 周期巡检与深探测阈值配置（默认值见 Default）。
+type Health struct {
+	Enabled               bool    `yaml:"enabled" json:"enabled"`                                 // 是否启用周期巡检（默认 true）
+	AliveIntervalSec      int     `yaml:"alive_interval_sec" json:"alive_interval_sec"`           // 存活探测周期（秒），默认 60
+	FunctionIntervalSec   int     `yaml:"function_interval_sec" json:"function_interval_sec"`     // 功能可用探测周期（秒），默认 300
+	DeepIntervalSec       int     `yaml:"deep_interval_sec" json:"deep_interval_sec"`             // 深探测周期（秒），默认 600
+	BackoffBaseSec        int     `yaml:"backoff_base_sec" json:"backoff_base_sec"`               // 失败指数退避起始（秒），默认 30
+	BackoffMaxSec         int     `yaml:"backoff_max_sec" json:"backoff_max_sec"`                 // 失败指数退避封顶（秒），默认 600
+	ProbeTimeoutSec       int     `yaml:"probe_timeout_sec" json:"probe_timeout_sec"`             // 单次探测超时（秒），默认 8
+	InvalidRatioThreshold float64 `yaml:"invalid_ratio_threshold" json:"invalid_ratio_threshold"` // 直链失效比例告警阈值，默认 0.01
+	FailedTaskThreshold   int     `yaml:"failed_task_threshold" json:"failed_task_threshold"`     // 失败转存任务数告警阈值，默认 5
+	OrganizeStuckMinutes  int     `yaml:"organize_stuck_minutes" json:"organize_stuck_minutes"`   // 待整理滞留时长阈值（分钟），默认 60
 }
 
 // Notifier 是外部通知通道配置（BR-7 §1）。
@@ -403,6 +418,18 @@ func Default() Config {
 		},
 		Library: Library{AutoIndex: true, BatchIndexLimit: 0, BatchMinGapMS: 1000},
 		Guard:   Guard{Enabled: true, IntervalSec: 300},
+		Health: Health{
+			Enabled:               true,
+			AliveIntervalSec:      60,
+			FunctionIntervalSec:   300,
+			DeepIntervalSec:       600,
+			BackoffBaseSec:        30,
+			BackoffMaxSec:         600,
+			ProbeTimeoutSec:       8,
+			InvalidRatioThreshold: 0.01,
+			FailedTaskThreshold:   5,
+			OrganizeStuckMinutes:  60,
+		},
 		Notifier: Notifier{AstrBot: AstrBot{
 			Enabled: false, BaseURL: "http://127.0.0.1:16185", TimeoutSec: 15,
 		}},
@@ -559,6 +586,33 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Guard.IntervalSec <= 0 {
 		c.Guard.IntervalSec = d.Guard.IntervalSec
+	}
+	if c.Health.AliveIntervalSec <= 0 {
+		c.Health.AliveIntervalSec = d.Health.AliveIntervalSec
+	}
+	if c.Health.FunctionIntervalSec <= 0 {
+		c.Health.FunctionIntervalSec = d.Health.FunctionIntervalSec
+	}
+	if c.Health.DeepIntervalSec <= 0 {
+		c.Health.DeepIntervalSec = d.Health.DeepIntervalSec
+	}
+	if c.Health.BackoffBaseSec <= 0 {
+		c.Health.BackoffBaseSec = d.Health.BackoffBaseSec
+	}
+	if c.Health.BackoffMaxSec <= 0 {
+		c.Health.BackoffMaxSec = d.Health.BackoffMaxSec
+	}
+	if c.Health.ProbeTimeoutSec <= 0 {
+		c.Health.ProbeTimeoutSec = d.Health.ProbeTimeoutSec
+	}
+	if c.Health.InvalidRatioThreshold <= 0 {
+		c.Health.InvalidRatioThreshold = d.Health.InvalidRatioThreshold
+	}
+	if c.Health.FailedTaskThreshold <= 0 {
+		c.Health.FailedTaskThreshold = d.Health.FailedTaskThreshold
+	}
+	if c.Health.OrganizeStuckMinutes <= 0 {
+		c.Health.OrganizeStuckMinutes = d.Health.OrganizeStuckMinutes
 	}
 	if strings.TrimSpace(c.Notifier.AstrBot.BaseURL) == "" {
 		c.Notifier.AstrBot.BaseURL = d.Notifier.AstrBot.BaseURL

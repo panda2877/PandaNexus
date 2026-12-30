@@ -1,0 +1,240 @@
+package health
+
+import (
+	"context"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"pandanexus/internal/store"
+)
+
+func newTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func TestProbeLoopIntervalsByKind(t *testing.T) {
+	cfg := LoopConfig{
+		AliveInterval:    60 * time.Second,
+		FunctionInterval: 5 * time.Minute,
+		DeepInterval:     10 * time.Minute,
+	}
+	l := NewProbeLoop(nil, []ProbeSpec{
+		{Name: "a", Kind: KindAlive},
+		{Name: "f", Kind: KindFunction},
+		{Name: "d", Kind: KindDeep},
+		{Name: "custom", Kind: KindAlive, Interval: 15 * time.Second},
+	}, cfg)
+	if got := l.intervalOf(l.specs[0]); got != 60*time.Second {
+		t.Errorf("alive interval=%v", got)
+	}
+	if got := l.intervalOf(l.specs[1]); got != 5*time.Minute {
+		t.Errorf("function interval=%v", got)
+	}
+	if got := l.intervalOf(l.specs[2]); got != 10*time.Minute {
+		t.Errorf("deep interval=%v", got)
+	}
+	if got := l.intervalOf(l.specs[3]); got != 15*time.Second {
+		t.Errorf("custom interval=%v", got)
+	}
+}
+
+func TestProbeLoopFailureBackoff(t *testing.T) {
+	l := NewProbeLoop(nil, []ProbeSpec{{Name: "a", Kind: KindAlive}}, LoopConfig{
+		AliveInterval: 60 * time.Second,
+		BackoffBase:   30 * time.Second,
+		BackoffMax:    300 * time.Second,
+	})
+	sp := l.specs[0]
+	// 连续失败：fails 递增 → 指数退避并封顶。
+	want := []time.Duration{60 * time.Second, 120 * time.Second, 240 * time.Second, 300 * time.Second, 300 * time.Second}
+	for i, w := range want {
+		l.fails["a"] = i + 1
+		if got := l.nextDelay(sp, ProbeResult{Result: ResultFailed}); got != w {
+			t.Errorf("failure #%d delay=%v want %v", i+1, got, w)
+		}
+	}
+	// 成功恢复基础周期。
+	l.fails["a"] = 5
+	if got := l.nextDelay(sp, ProbeResult{Result: ResultOK}); got != 60*time.Second {
+		t.Errorf("ok delay=%v", got)
+	}
+	// no_signal 不触发退避，按基础周期。
+	if got := l.nextDelay(sp, ProbeResult{Result: ResultNoSignal}); got != 60*time.Second {
+		t.Errorf("no_signal delay=%v", got)
+	}
+}
+
+func TestProbeLoopRaiseResolveAndNoSignal(t *testing.T) {
+	st := newTestStore(t)
+	mgr := NewManager(st, nil)
+	fail := true
+	noSignal := false
+	l := NewProbeLoop(mgr, []ProbeSpec{
+		{Name: "svc", Kind: KindAlive, Prober: func(ctx context.Context) ProbeResult {
+			if noSignal {
+				return ProbeResult{Result: ResultNoSignal, Detail: "缺凭据"}
+			}
+			if fail {
+				return ProbeResult{Result: ResultFailed, Detail: "connection refused"}
+			}
+			return ProbeResult{Result: ResultOK, Detail: "ok"}
+		}},
+		{Name: "quark", Kind: KindFunction, Prober: func(ctx context.Context) ProbeResult {
+			return ProbeResult{Result: ResultNoSignal, Detail: "未绑定夸克凭据"}
+		}},
+	}, LoopConfig{})
+
+	// 失败 → 落 probe_record + Raise 告警（去重键固定）。
+	results := l.RunOnce(t.Context())
+	if results[0].Result != ResultFailed || results[0].Target != "svc" || results[0].Kind != KindAlive {
+		t.Fatalf("result[0]=%+v", results[0])
+	}
+	if results[1].Result != ResultNoSignal {
+		t.Fatalf("result[1]=%+v", results[1])
+	}
+	a, err := st.GetAlertState(t.Context(), "probe:svc")
+	if err != nil {
+		t.Fatalf("expected open alert for svc: %v", err)
+	}
+	if a.State != "open" || a.Level != LevelCritical {
+		t.Errorf("alert=%+v", a)
+	}
+	// no_signal 不产生告警。
+	if _, err := st.GetAlertState(t.Context(), "probe:quark"); err == nil {
+		t.Errorf("no_signal should not raise alert")
+	}
+	recs, err := st.LatestProbeRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("probe records=%d", len(recs))
+	}
+	// 连续失败写入次数累加，去重仍只有一条 open 告警。
+	l.RunOnce(t.Context())
+	if a2, _ := st.GetAlertState(t.Context(), "probe:svc"); a2.State != "open" {
+		t.Errorf("alert state after repeat=%s", a2.State)
+	}
+	if l.fails["svc"] != 2 {
+		t.Errorf("fails=%d want 2", l.fails["svc"])
+	}
+
+	// no_signal 不清零失败计数（无法确认恢复）。
+	noSignal = true
+	l.RunOnce(t.Context())
+	if l.fails["svc"] != 2 {
+		t.Errorf("no_signal must not reset fails, got %d", l.fails["svc"])
+	}
+
+	// 恢复 ok → Resolve 关闭告警。
+	noSignal = false
+	fail = false
+	l.RunOnce(t.Context())
+	a3, err := st.GetAlertState(t.Context(), "probe:svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a3.State != "resolved" {
+		t.Errorf("alert should be resolved, got %+v", a3)
+	}
+	if l.fails["svc"] != 0 {
+		t.Errorf("fails should reset to 0, got %d", l.fails["svc"])
+	}
+}
+
+func TestProbeLoopLoopUsesBackoffAndStops(t *testing.T) {
+	mgr := NewManager(nil, nil)
+	calls := 0
+	var mu sync.Mutex
+	var delays []time.Duration
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	l := NewProbeLoop(mgr, []ProbeSpec{{
+		Name: "svc", Kind: KindAlive,
+		Prober: func(ctx context.Context) ProbeResult {
+			mu.Lock()
+			calls++
+			n := calls
+			mu.Unlock()
+			if n <= 2 {
+				return ProbeResult{Result: ResultFailed, Detail: "boom"}
+			}
+			return ProbeResult{Result: ResultOK, Detail: "ok"}
+		},
+	}}, LoopConfig{
+		AliveInterval: 60 * time.Second,
+		BackoffBase:   30 * time.Second,
+		BackoffMax:    600 * time.Second,
+		sleep: func(ctx context.Context, d time.Duration) error {
+			mu.Lock()
+			delays = append(delays, d)
+			n := len(delays)
+			mu.Unlock()
+			if n >= 3 {
+				cancel()
+				return ctx.Err()
+			}
+			return nil
+		},
+	})
+	l.Loop(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(delays) != 3 {
+		t.Fatalf("delays=%v", delays)
+	}
+	// 第 1 次失败（fails=1）→ max(60s,30s)=60s；第 2 次失败（fails=2）→ 120s；第 3 次成功 → 60s。
+	if delays[0] != 60*time.Second || delays[1] != 120*time.Second || delays[2] != 60*time.Second {
+		t.Errorf("delays=%v", delays)
+	}
+}
+
+func TestProbeLoopNoSignalDoesNotAlertAndRecorded(t *testing.T) {
+	st := newTestStore(t)
+	mgr := NewManager(st, nil)
+	l := NewProbeLoop(mgr, []ProbeSpec{
+		{Name: "quark", Kind: KindFunction, Prober: func(ctx context.Context) ProbeResult {
+			return ProbeResult{Result: ResultNoSignal, Detail: "未绑定夸克凭据"}
+		}},
+	}, LoopConfig{})
+	l.RunOnce(t.Context())
+	recs, err := st.LatestProbeRecords(t.Context(), 5)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("recs=%v err=%v", recs, err)
+	}
+	if recs[0].Result != ResultNoSignal {
+		t.Errorf("result=%s", recs[0].Result)
+	}
+	states, err := st.ListAlertStates(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(states) != 0 {
+		t.Errorf("no_signal should not create alerts: %+v", states)
+	}
+}
+
+func TestProbeLoopCustomAlertKey(t *testing.T) {
+	st := newTestStore(t)
+	mgr := NewManager(st, nil)
+	l := NewProbeLoop(mgr, []ProbeSpec{
+		{Name: "cross", Kind: KindDeep, AlertKey: "cross_validate:tmdb", Prober: func(ctx context.Context) ProbeResult {
+			return ProbeResult{Result: ResultFailed, Detail: "矛盾"}
+		}},
+	}, LoopConfig{})
+	l.RunOnce(t.Context())
+	if _, err := st.GetAlertState(t.Context(), "cross_validate:tmdb"); err != nil {
+		t.Fatalf("expected alert under custom key: %v", err)
+	}
+}

@@ -901,10 +901,11 @@ func (s *Store) LatestProbeRecords(ctx context.Context, limit int) ([]ProbeRecor
 	return out, rows.Err()
 }
 
-// FirstFailureSince 返回某目标某结果的最早一次记录时间（用于首次失败时间与持续时长）。
+// FirstFailureSince 返回某目标在 since 之后的最早一次失败时间（BR-7.11）。
+// 仅统计 failed/timeout；no_signal（BR-7.12）既不算成功也不算失败。
 func (s *Store) FirstFailureSince(ctx context.Context, target string, since time.Time) (time.Time, error) {
 	var ts string
-	err := s.db.QueryRowContext(ctx, `SELECT created_at FROM probe_record WHERE target = ? AND result <> 'ok' AND created_at >= ? ORDER BY id ASC LIMIT 1`, target, since.UTC().Format(time.RFC3339Nano)).Scan(&ts)
+	err := s.db.QueryRowContext(ctx, `SELECT created_at FROM probe_record WHERE target = ? AND result IN ('failed','timeout') AND created_at >= ? ORDER BY id ASC LIMIT 1`, target, since.UTC().Format(time.RFC3339Nano)).Scan(&ts)
 	if err != nil {
 		return time.Time{}, err
 	}

@@ -160,6 +160,19 @@ patrol:
   backoff_base_ms: 30000      # 失败退避起始（毫秒）
   backoff_max_ms: 600000      # 失败退避封顶（毫秒）
 
+# BR-7 健康周期巡检：存活 / 功能可用 / 深探测（失败指数退避，不触发宿主限流）
+health:
+  enabled: true               # 是否启用周期巡检
+  alive_interval_sec: 60      # 存活探测周期（秒）：中枢自身、Emby、代理端口、mihomo 控制口
+  function_interval_sec: 300  # 功能可用周期（秒）：TMDB、115、夸克、Emby API
+  deep_interval_sec: 600      # 深探测周期（秒）：直链失效比例、失败任务、待整理滞留、交叉验证
+  backoff_base_sec: 30        # 探测失败指数退避起始（秒）
+  backoff_max_sec: 600        # 探测失败指数退避封顶（秒）
+  probe_timeout_sec: 8        # 单次探测超时（秒）
+  invalid_ratio_threshold: 0.01  # 直链失效比例告警阈值（0.01 = 1%）
+  failed_task_threshold: 5    # 失败转存任务数告警阈值
+  organize_stuck_minutes: 60  # 待整理滞留时长阈值（分钟）
+
 transfer:                     # BR-2 转存 / 跨盘复制（115 风控保守值，非官方阈值）
   backoff_sec: [60, 120, 240, 480]  # 失败退避序列（秒），超上限转人工
   max_attempts: 4             # 最大尝试次数（写操作失败不自动重试，需人工 Retry）

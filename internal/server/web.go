@@ -226,6 +226,15 @@ func init() {
   <p class="sub">AstrBot 通道用法：面板「API 密钥」建一把 scope=im 的 Key → 绑定到上面输入框 → 在 config.yaml 填 notifier.astrbot.umo（&lt;平台&gt;:&lt;会话ID&gt;）与 enabled=true → 重启中枢。</p>
 </div>
 <div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">应用单元（BR-7）</h3>
+  {{if .Units}}
+  <table><tr><th>名称</th><th>存活</th><th>功能</th><th>深探测</th><th>端口</th><th>最近探测</th><th>最近异常原因</th><th>首次失败/持续时长</th><th>无信号</th></tr>
+  {{range .Units}}<tr><td>{{.Label}}{{if ne .Name .Label}} <span class="sub">{{.Name}}</span>{{end}}</td><td>{{if eq .Alive "ok"}}<span class="ok">{{.Alive}}</span>{{else if eq .Alive ""}}<span class="sub">—</span>{{else if eq .Alive "no_signal"}}<span class="warn">{{.Alive}}</span>{{else}}<span class="bad">{{.Alive}}</span>{{end}}</td><td>{{if eq .Function ""}}<span class="sub">—</span>{{else if eq .Function "ok"}}<span class="ok">{{.Function}}</span>{{else if eq .Function "no_signal"}}<span class="warn">{{.Function}}</span>{{else}}<span class="bad">{{.Function}}</span>{{end}}</td><td>{{if eq .Deep ""}}<span class="sub">—</span>{{else if eq .Deep "ok"}}<span class="ok">{{.Deep}}</span>{{else if eq .Deep "no_signal"}}<span class="warn">{{.Deep}}</span>{{else}}<span class="bad">{{.Deep}}</span>{{end}}</td><td><code>{{if .Port}}{{.Port}}{{else}}—{{end}}</code></td><td class="sub">{{if .LastProbeAt}}{{.LastProbeAt}}{{else}}—{{end}}</td><td>{{if .LastError}}{{.LastError}}{{else}}<span class="sub">—</span>{{end}}</td><td>{{if .FirstFailure}}{{.FirstFailure}}{{else}}<span class="sub">—</span>{{end}}</td><td>{{if .NoSignal}}<span class="warn">无信号</span>{{else}}<span class="sub">—</span>{{end}}</td></tr>{{end}}
+  </table>
+  {{else}}<p class="sub">暂无应用单元。</p>{{end}}
+  <p class="sub">结构化数据：<a href="/api/v1/health/units">/api/v1/health/units</a></p>
+</div>
+<div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">最近探测</h3>
   {{if .Probes}}
   <table><tr><th>目标</th><th>类型</th><th>结果</th><th>耗时</th><th>详情</th><th>时间</th></tr>
@@ -553,6 +562,7 @@ type healthView struct {
 	Msg        string
 	Err        string
 	Notify     []notifyChannelJSON
+	Units      []HealthUnitJSON
 	Probes     probeRow
 	Alerts     []alertRow
 	Invariants []invRow
@@ -591,6 +601,7 @@ type expoItem = struct {
 func (s *Server) handleHealthPage(w http.ResponseWriter, r *http.Request) {
 	v := healthView{Msg: r.URL.Query().Get("msg"), Err: r.URL.Query().Get("err")}
 	v.Notify = s.notifyChannels(r.Context())
+	v.Units = s.healthUnits(r.Context())
 	if s.st != nil {
 		ctx := r.Context()
 		if recs, err := s.st.LatestProbeRecords(ctx, 60); err == nil {
