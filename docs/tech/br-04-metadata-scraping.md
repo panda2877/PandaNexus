@@ -235,7 +235,7 @@
 - 既有语义一条不丢：内容相同不重写、内容变了照样更新、外部手改仍被纠正；`Write` 传 `nil` 缓存时行为与改动前完全一致。
 - 缓存只在进程内有效：重启后第一次写仍会读盘比对一次，正确性不受影响。
 - 落地路径：`metadata.WriteWithCache(root, dirRel, episodeDir, card, locked, fc)`；刮削服务持有唯一缓存实例（`metadata.Service.fingerprints`），所有分集共享。
-- 可观测：`GET /api/v1/metadata/overview` 的 `write_hits` / `write_misses`（页面「剧集级文件按剧聚合」卡片同源）。真机实测：181 集连写 ⇒ hits ≈ 1260、misses ≈ 188，剧集级文件只读盘一次。
+- 可观测：`GET /api/v1/metadata/overview` 的 `write_hits` / `write_misses`（页面「剧集级文件按剧聚合」卡片同源）。**真机实测（xibei16g，2026-12-30 全量重刮 182 条）**：`write_hits=1611`、`write_misses=202` —— 即**每集只读盘 1 次（自己的分集 nfo），9 个剧集级文件（tvshow.nfo/poster/seasonNN-poster/fanart/clearlogo/fanart_2..4/person 头像）全部零读盘命中**；改前同样的全量重刮要读盘约 1800 次（每集 10 个文件），读盘次数下降约 **89%**。
 - 离线断言：`pandanexus verify` 的「剧集级图片按剧聚合写一次（第二集不再重复读盘剧级文件）」「剧集级文件真实落盘」「聚合写盘不牺牲更新能力（内容变化仍重写）」3 条 + `internal/metadata/fingerprint_test.go` 5 条单测。
 
 ## 落地补记（2026-12-30）
