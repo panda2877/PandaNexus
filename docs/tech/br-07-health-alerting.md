@@ -73,6 +73,8 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 
 实测要点（mihomo v1.19.36，xibei16g）：provider 里的订阅节点**不在顶层 `/proxies`**，节点级 delay 接口（`/proxies/{node}/delay`、`/providers/proxies/{p}/proxies/{node}/delay`）都 404 ⇒ 「按节点测延迟」不可行；可用的是 `PUT /proxies/{group}` 把组切到指定节点（URLTest/Fallback 组也能切，204 立即生效）。
 
+真机演练（2026-12-30）：手动切节点 → 探活 200；停掉 mihomo → 刮削第一次传输失败即判出网不可达 → 自愈钩子被调用 → 换节点也失败 → 整队挂起 + 告警一次；恢复 mihomo → 探活 200 → 手动刮削当场自愈续跑（不再等周期）。
+
 ### 3. 中枢外部的 watchdog（决策：B）
 
 - 中枢内置巡检 + **frp 公网服务器上的轻量探活**（systemd timer / cron，周期 1–2 分钟）。
