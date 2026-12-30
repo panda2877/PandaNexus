@@ -60,10 +60,37 @@ type Capacity struct {
 	QuotaTTL            time.Duration `yaml:"quota_ttl" json:"quota_ttl"`                         // 配额缓存周期，默认 30m（BR-R1：窗口内不重复调网盘，失败也计窗口）
 	DiskWarnPercent     float64       `yaml:"disk_warn_percent" json:"disk_warn_percent"`         // 宿主盘/配额 warning 阈值（%），默认 80
 	DiskCriticalPercent float64       `yaml:"disk_critical_percent" json:"disk_critical_percent"` // 宿主盘/配额 critical 阈值（%），默认 90
-	// QuotaProbe 是否真正向 115 / 夸克发起配额查询（默认 false）。
-	// 风控优先（BR-R1）：两个配额端点与字段均为推断、未经 M-11 真机实测，
-	// false 时不发任何网盘请求、两个配额一律记 no_signal（BR-7.12）。
-	QuotaProbe bool `yaml:"quota_probe" json:"quota_probe"`
+	// QuotaProbe 按供应商控制是否真正向网盘发起配额查询（默认全 false）。
+	// 风控优先（BR-R1）：配额端点与字段由推断得出、需 M-11 真机核对；
+	// false 时不发任何网盘请求、对应目标一律记 no_signal（BR-7.12）。
+	// YAML 写法：`quota_probe: {p115: false, quark: true}`；也接受单布尔 `quota_probe: true|false`
+	// （同开/同关两家，兼容旧写法）。
+	QuotaProbe QuotaProbe `yaml:"quota_probe" json:"quota_probe"`
+}
+
+// QuotaProbe 是 BR-9 按供应商的配额探测开关。
+type QuotaProbe struct {
+	P115  bool `yaml:"p115" json:"p115"`   // 115 配额探测（默认 false：端点与字段待 M-11 真机实测）
+	Quark bool `yaml:"quark" json:"quark"` // 夸克配额探测（默认 false；真机实测 Quark /member 字段已命中，可单独开）
+}
+
+// UnmarshalYAML 同时接受映射写法（p115 / quark）与旧的单布尔写法（true/false 同开同关）。
+func (q *QuotaProbe) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		var b bool
+		if err := node.Decode(&b); err != nil {
+			return err
+		}
+		q.P115, q.Quark = b, b
+		return nil
+	}
+	type raw QuotaProbe
+	var r raw
+	if err := node.Decode(&r); err != nil {
+		return err
+	}
+	*q = QuotaProbe(r)
+	return nil
 }
 
 // DefaultCapacityInterval / DefaultCapacityQuotaTTL 是 BR-9 采集与配额缓存的缺省周期。
@@ -467,7 +494,7 @@ func Default() Config {
 		},
 		Capacity: Capacity{
 			Enabled: true, Interval: DefaultCapacityInterval, QuotaTTL: DefaultCapacityQuotaTTL,
-			DiskWarnPercent: 80, DiskCriticalPercent: 90, QuotaProbe: false,
+			DiskWarnPercent: 80, DiskCriticalPercent: 90, QuotaProbe: QuotaProbe{P115: false, Quark: false},
 		},
 		Notifier: Notifier{AstrBot: AstrBot{
 			Enabled: false, BaseURL: "http://127.0.0.1:16185", TimeoutSec: 15,

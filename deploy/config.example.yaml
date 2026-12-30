@@ -185,7 +185,9 @@ capacity:                     # BR-9 容量与配额采集（宿主盘 / 媒体�
   quota_ttl: 30m              # 网盘配额缓存周期：窗口内不重复调网盘接口（BR-R1，失败也计窗口）
   disk_warn_percent: 80       # 占用率达到即 warning 告警（宿主盘与网盘配额同口径，回落自动恢复）
   disk_critical_percent: 90   # 占用率达到即 critical 告警
-  quota_probe: false          # 是否真向 115/夸克发起配额查询（默认 false：端点与字段为推断，待 M-11 真机实测；关闭时不发网盘请求，配额记「无信号源」）
+  quota_probe:                # 按供应商开启真实配额查询（默认均 false：不发网盘请求，配额记「无信号源」）
+    p115: false               # 115 配额端点与字段为推断，待 M-11 真机核对后再开（BR-R1 风控优先）
+    quark: true               # 夸克：GET /member 字段 2026-12-30 真机实测命中，可开（只读且受 quota_ttl 30m 限频）
 
 transfer:                     # BR-2 转存 / 跨盘复制（115 风控保守值，非官方阈值）
   backoff_sec: [60, 120, 240, 480]  # 失败退避序列（秒），超上限转人工

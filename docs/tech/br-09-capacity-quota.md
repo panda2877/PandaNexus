@@ -62,7 +62,8 @@
 - **配额 TTL 跨重启生效**（`internal/capacity/capacity.go`）：TTL 判定从内存 map 改为读取快照表 `capacity_snapshot` 中该 target 最近一条的 `captured_at`（`LatestCapacity`），进程重启不打断 30 分钟缓存节奏；内存 `lastQuota` 仅作 store 不可用/写库失败时的兜底。`Snapshot` 串行化，避免并发重复调网盘。
 - **宿主盘告警**：`checkDiskThreshold` 走 `health.Manager.Raise/Resolve`，去重键 `capacity:host_disk`；同一告警 open 时级别变化（warning↔critical）会先关闭再按新级别重报，回落到阈值下自动 resolve。
 - **配额适配器**（`internal/capacity/quota_115.go` / `quota_quark.go` + `internal/netdisk/p115_space.go` / `quark_quota.go` / `quota_parse.go`）：
-  - 真实适配器已实现，但由 **`capacity.quota_probe`（默认 `false`）** 开关控制：`false` 时 `serve.go` 注入 `capacity.DisabledQuota(...)`（恒无信号源桩，不发任何 HTTP 请求），两个配额目标恒记 `no_signal`；`true` 才组装 `capacity.P115Quota` / `capacity.QuarkQuota`。理由：两个配额端点与字段均为推断、未经 M-11 真机实测，按 BR-R1 风控优先不在生产发未验证请求。
+  - 真实适配器已实现，但由 **`capacity.quota_probe` 按供应商开关**控制（默认两家均 `false`）：写法 `quota_probe: {p115: false, quark: true}`（也接受旧的单布尔 `quota_probe: true|false`，同开/同关两家）；某家 `false` 时 `serve.go` 给该家注入 `capacity.DisabledQuota(...)`（恒无信号源桩，不发任何 HTTP 请求），对应目标恒记 `no_signal`；`true` 才组装 `capacity.P115Quota` / `capacity.QuarkQuota`。理由：配额端点与字段均为推断，按 BR-R1 风控优先不在生产发未验证请求。
+  - **真机实测（2026-12-30，xibei16g）**：夸克 `GET /member` 宽容解析**已命中真实字段**（`total=6,597,069,766,656` / `used=1,243,159,128,744` / `free=5,353,910,637,912`，约 6 TiB 总 / 1.13 TiB 已用），故生产配置只开夸克（`quota_probe.p115: false, quota_probe.quark: true`）；115 `GET /user/space` 未解析成功（仍 `no_signal`），等 M-11 连内网核对后再开 `p115`（只需改 `internal/netdisk/p115_space.go` / 候选键）。
   - 115 适配器经 `server.P115QuotaThrottle()` 注入的共享节流/冷却/风控回调（`p115InCooldown` → `pacer.Wait` → `p115OnRateLimit`）；夸克无共享冷却设施（仅 `quota_ttl` 兜底，已知缺口）。
   - 解析不到 `total` + `used`（或 `total` + `free`）一律返回 error → 服务记 `no_signal`，绝不伪造 0。
   - M-11 真机实测后：核对端点与字段 → 改 `internal/netdisk/p115_space.go` / `quark_quota.go` / `quota_parse.go` 候选键 → 用户确认后再把 `capacity.quota_probe` 置 `true`。
@@ -85,7 +86,7 @@
 - [ ] M-10 盒子磁盘容量与可用空间（⏸ 挂起，待迁盒子实测）
 - [ ] M-11 配额查询接口实际能力与字段（⏸ 挂起，待连内网实测；当前两配额目标恒为 `no_signal`）
 - [ ] I-6 磁盘阈值 80% / 90% 是否调整（待实测后调参）
-- [ ] `capacity.quota_probe` 何时开启（默认 false；需先完成 M-11 真机实测并由用户确认）
+- [ ] `capacity.quota_probe.p115` 何时开启（夸克已于 2026-12-30 真机实测命中并开启；115 仍需完成 M-11 核对后由用户确认）
 
 
 ## 关键决策记录
@@ -122,7 +123,9 @@ capacity:
   quota_ttl: 30m                 # 网盘配额缓存周期（BR-R1：窗口内不重复调网盘）
   disk_warn_percent: 80          # 宿主盘 / 配额 warning 阈值（%）
   disk_critical_percent: 90      # 宿主盘 / 配额 critical 阈值（%）
-  quota_probe: false             # 是否真向 115/夸克发配额请求（默认 false：端点与字段待 M-11 实测）
+  quota_probe:                   # 按供应商开启真实配额查询（默认均 false）
+    p115: false                  # 115：端点与字段为推断，待 M-11 核对后再开
+    quark: true                  # 夸克：GET /member 字段已真机实测命中，可开（受 quota_ttl 30m 限频）
 ```
 
 缺省值与 `config.Default()` 一致；`enabled` 显式 false 才关闭（缺段时默认 true），其余字段 <=0 回填默认。

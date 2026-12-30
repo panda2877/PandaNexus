@@ -613,8 +613,8 @@ func TestTrustedProxiesDefaultAndParse(t *testing.T) {
 func TestCapacityConfigDefaults(t *testing.T) {
 	d := Default().Capacity
 	if !d.Enabled || d.Interval != 10*time.Minute || d.QuotaTTL != 30*time.Minute ||
-		d.DiskWarnPercent != 80 || d.DiskCriticalPercent != 90 || d.QuotaProbe {
-		t.Fatalf("Default().Capacity = %+v，期望 enabled=true interval=10m quota_ttl=30m 80/90", d)
+		d.DiskWarnPercent != 80 || d.DiskCriticalPercent != 90 || d.QuotaProbe.P115 || d.QuotaProbe.Quark {
+		t.Fatalf("Default().Capacity = %+v，期望 enabled=true interval=10m quota_ttl=30m 80/90，配额探测 p115/quark 均 false", d)
 	}
 	dir := t.TempDir()
 	// 不写 capacity 段 → 保持默认值。
@@ -639,9 +639,21 @@ func TestCapacityConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load custom capacity: %v", err)
 	}
-	want := Capacity{Enabled: false, Interval: 5 * time.Minute, QuotaTTL: time.Hour, DiskWarnPercent: 70, DiskCriticalPercent: 85, QuotaProbe: true}
+	want := Capacity{Enabled: false, Interval: 5 * time.Minute, QuotaTTL: time.Hour, DiskWarnPercent: 70, DiskCriticalPercent: 85, QuotaProbe: QuotaProbe{P115: true, Quark: true}}
 	if c2.Capacity != want {
 		t.Errorf("capacity = %+v，期望 %+v", c2.Capacity, want)
+	}
+	// 按供应商写法 quota_probe: {p115: false, quark: true}（生产只开夸克）→ 各家独立生效。
+	pMap := filepath.Join(dir, "map.yaml")
+	if err := os.WriteFile(pMap, []byte("capacity:\n  quota_probe:\n    p115: false\n    quark: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cMap, err := Load(pMap)
+	if err != nil {
+		t.Fatalf("Load map quota_probe: %v", err)
+	}
+	if cMap.Capacity.QuotaProbe.P115 || !cMap.Capacity.QuotaProbe.Quark {
+		t.Errorf("quota_probe 映射写法 = %+v，期望 p115=false quark=true", cMap.Capacity.QuotaProbe)
 	}
 	// 只写部分字段 → 缺的按默认值回填。
 	p3 := filepath.Join(dir, "partial.yaml")
