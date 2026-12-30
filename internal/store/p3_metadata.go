@@ -164,9 +164,10 @@ SELECT COUNT(*) FROM (
 }
 
 // ScrapeSummary 汇总命中来源与耗时（BR-4 §8）：总次数、命中次数、平均耗时。
+// 注意：AVG 返回 REAL，必须 CAST 成 INTEGER 才能扫进 int64，否则整行扫描报错、统计恒为 0。
 func (s *Store) ScrapeSummary(ctx context.Context) (total int, hits int, avgElapsedMS int64, err error) {
 	row := s.db.QueryRowContext(ctx, `
-SELECT COUNT(*), COALESCE(SUM(hit), 0), COALESCE(AVG(elapsed_ms), 0) FROM scrape_stat`)
+SELECT COUNT(*), COALESCE(SUM(hit), 0), CAST(COALESCE(AVG(elapsed_ms), 0) AS INTEGER) FROM scrape_stat`)
 	err = row.Scan(&total, &hits, &avgElapsedMS)
 	return
 }
