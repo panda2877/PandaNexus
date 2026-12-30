@@ -147,7 +147,7 @@
 | BR-2 | 转存与跨盘复制 | [br-02-transfer-copy.md](br-02-transfer-copy.md) | 🟩 已定 | 接口与限速待实测 |
 | BR-3 | 整理与分类 | [br-03-organize-classify.md](br-03-organize-classify.md) | 🟩 已定 | 分类规则口径待后续校准 |
 | BR-4 | 元数据刮削与人工修正 | [br-04-metadata-scraping.md](br-04-metadata-scraping.md) | 🟩 已定 + 已落地（真机刮削成功、命中率 99.45%、出网自愈联动已演练） | — |
-| BR-5 | 媒体库与播放入口 | [br-05-library-playback.md](br-05-library-playback.md)、[br-05-workplan.md](br-05-workplan.md) | 🟩 已定 + 已落地（库视图/条目搜索/失效比例/库刷新/Host 派生 302/降级自动恢复 W-1~W-6 已上线实测） | 剩余：V-1 局域网端真实客户端起播、M-7 剩余子项（MP 插件清单 / 现状 `.strm` 生成方） |
+| BR-5 | 媒体库与播放入口 | [br-05-library-playback.md](br-05-library-playback.md)、[br-05-workplan.md](br-05-workplan.md) | 🟩 已定 + 已落地（库视图/条目搜索/失效比例/库刷新/Host 派生 302/降级自动恢复 W-1~W-6 + 入库自动化 W-13 已上线实测；线上媒体库 182 条、Emby Series 1 + Episode 181 + Movie 1） | 剩余：V-1 局域网端真实客户端起播、M-7 剩余子项（MP 插件清单 / 现状 `.strm` 生成方）、分集每集一 media_item 致系列级图片重复写（BR-4 口径） |
 | BR-6 | 客户端接入 | [br-06-client-onboarding.md](br-06-client-onboarding.md) | 🟩 已定 + 已落地（本地/主干：`/onboard` 页面、二维码、配置片段、SenPlayer/PC/通用指引；部署验证由后续提交记录） | 局域网真机客户端实测待内网 |
 | BR-7 | 健康与告警 | [br-07-health-alerting.md](br-07-health-alerting.md) | 🟩 已定 + 已落地（出网管理：控制口/探活/换节点自愈；通知通道：AstrBot 适配器已就绪待填 key） | 告警渠道推送待用户填 AstrBot key |
 | BR-8 | 不变量守护 | [br-08-invariant-guard.md](br-08-invariant-guard.md)、[br-08-emby-api-probe.md](br-08-emby-api-probe.md) | 🟩 已定 + 已落地（真实 Emby Inspector、周期校验、两处真实破坏已修并审计） | 运行期转码证据面（TranscodingInfo 样本）待一次真实播放 |
