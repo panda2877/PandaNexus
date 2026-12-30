@@ -20,6 +20,7 @@ import (
 	"pandanexus/internal/auth"
 	"pandanexus/internal/capacity"
 	"pandanexus/internal/config"
+	"pandanexus/internal/embyclient"
 	"pandanexus/internal/guard"
 	"pandanexus/internal/health"
 	"pandanexus/internal/library"
@@ -915,6 +916,52 @@ func verifyBR5(ctx context.Context, st *store.Store, v *verifier, root string) {
 	// 状态机单向推进约束
 	cerr := library.CanTransition(library.StatePendingIdentify, library.StateIndexed)
 	v.check("BR-5", "状态机禁止跨级跳转", cerr != nil)
+
+	// W-6：降级(link_invalid)条目续签成功 → 自动恢复为已入库
+	fake.SetFile(fileID, linkprovider.FakeScript{URL: "https://cdn.example.invalid/v3", ExpireAt: now.Add(15 * time.Minute)})
+	r4, _ := svc.Refresh(ctx, itemID)
+	mi, _ := st.GetMediaItem(ctx, itemID)
+	lk, _ := st.GetStrmLink(ctx, itemID)
+	v.check("BR-5", "降级条目续签成功后自动恢复为已入库",
+		r4.Action == library.ActionRewritten && mi.State == library.StateIndexed && mi.FailureKind == "" && lk.CheckResult == "ok",
+		fmt.Sprintf("action=%s state=%s kind=%q check=%s", r4.Action, mi.State, mi.FailureKind, lk.CheckResult))
+
+	// W-6：失效(resource_deleted)是终态，续签成功也不复活
+	dRel, _ := strm.MovieRelPath("科幻", "失效用例", 2015, 0, "1080p")
+	dItemID, _ := st.InsertMediaItem(ctx, store.MediaItem{
+		Kind: "movie", Title: "失效用例", Year: 2015, P115FileID: "f-verify-dead",
+		P115Path:    "/电影/科幻/失效用例 (2015)/失效用例 (2015) - 1080p.mkv",
+		StrmRelPath: dRel, Category: "科幻",
+	})
+	for _, to := range []string{library.StateIdentified, library.StateOrganized, library.StateScraped} {
+		_ = svc.Advance(ctx, dItemID, to)
+	}
+	_, _ = svc.Index(ctx, dItemID, 2)
+	fake.SetFile("f-verify-dead", linkprovider.FakeScript{Status: 404, Body: "not found"})
+	_, _ = svc.Refresh(ctx, dItemID)
+	fake.SetFile("f-verify-dead", linkprovider.FakeScript{URL: "https://cdn.example.invalid/v4", ExpireAt: now.Add(15 * time.Minute)})
+	_, _ = svc.Refresh(ctx, dItemID)
+	dmi, _ := st.GetMediaItem(ctx, dItemID)
+	v.check("BR-5", "失效条目续签成功也不复活（终态）", dmi.State == library.StateInvalid, "state="+dmi.State)
+
+	// W-4：入库后触发 Emby 扫库（POST /Library/Refresh + X-Emby-Token 头）
+	embyHits := 0
+	esrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/Library/Refresh" && r.Header.Get("X-Emby-Token") == "verify-key" {
+			embyHits++
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer esrv.Close()
+	ec := embyclient.New(esrv.URL, "verify-key")
+	eerr := ec.Refresh(ctx)
+	v.check("BR-5", "Emby 库刷新调用 POST /Library/Refresh 并带 Token 头", eerr == nil && embyHits == 1,
+		fmt.Sprintf("err=%v hits=%d", eerr, embyHits))
+	badKey := embyclient.New(esrv.URL, "wrong-key")
+	refreshAuthErr := badKey.Refresh(ctx)
+	v.check("BR-5", "Emby 库刷新鉴权失败按错误返回（不静默）", refreshAuthErr != nil, fmt.Sprintf("err=%v", refreshAuthErr))
 }
 
 // ---------- BR-6 ----------
