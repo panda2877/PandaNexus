@@ -53,8 +53,8 @@ var stateOrder = map[string]int{
 // CanTransition 判断状态机迁移是否允许：
 //   - 主链只允许逐级单向推进：待识别 → 已识别 → 已整理 → 已刮削 → 已入库；
 //   - 进入 已入库 后只允许转 降级（link_invalid）/ 失效（resource_deleted），不允许回退到中间态；
-//   - 降级 / 失效 在本函数里是终态：失效不可恢复；降级只能经 CanRecover（link_invalid 续签成功后）
-//     回到 已入库，不走本函数的主链规则。
+//   - 降级 / 失效 在本函数里是终态：失效不可恢复；降级只能经 CanRecover（link_invalid 续签成功
+//     或 Index 直接重新入库时）回到 已入库，不走本函数的主链规则。
 func CanTransition(from, to string) error {
 	if from == to {
 		return fmt.Errorf("library: 状态未变化 (%s)", from)
@@ -99,6 +99,27 @@ func CanRecover(from, to, failureKind string) error {
 			from, to, failureKind, strm.FailureLinkInvalid)
 	}
 	return nil
+}
+
+// CanIndex 判断 Index（重新入库）是否允许把条目推进到 已入库（BR-5 §16 #6）：
+//   - 已刮削 → 已入库：沿用主链单向推进（CanTransition）；
+//   - 已入库：幂等，无需状态迁移（返回 nil）；
+//   - 降级：按恢复语义（CanRecover），只有 link_invalid 允许直接重新入库；
+//   - 失效（resource_deleted）：终态，直接拒绝、不复活；
+//   - 其他状态/非法迁移：沿用 CanTransition 的报错（跳级/回退仍拒绝）。
+//
+// 本函数只用于 Index 的入库入口判定，不改变 CanTransition / CanRecover 的既有语义。
+func CanIndex(from, failureKind string) error {
+	switch from {
+	case StateIndexed:
+		return nil
+	case StateDegraded:
+		return CanRecover(from, StateIndexed, failureKind)
+	case StateInvalid:
+		return fmt.Errorf("library: 非法状态迁移 %s → %s（失效为终态，不可重新入库）", from, StateIndexed)
+	default:
+		return CanTransition(from, StateIndexed)
+	}
 }
 
 // StateForFailure 把失效类型映射到目标状态：

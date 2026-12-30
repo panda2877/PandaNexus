@@ -111,6 +111,8 @@ func (s *Service) Advance(ctx context.Context, itemID int64, to string) error {
 }
 
 // Index 入库主干：取链 → 原子写 .strm（幂等）→ 记录 strm_link → 已刮削→已入库 → 幂等任务行 done。
+// 降级(link_invalid)条目允许直接重新入库（按 CanRecover 恢复语义回到 已入库，清空 failure_kind、
+// check_result=ok）；失效(resource_deleted)是终态直接拒绝；其他非法迁移同样拒绝且不产生副作用。
 // 幂等键 <media_item_id>:<组织任务id>；重复触发只更新同一行。
 // 取链/写盘失败只把任务置 failed 并记录失败种类，不推进条目状态、不写空/半截 .strm。
 func (s *Service) Index(ctx context.Context, itemID, organizeTaskID int64) (IndexResult, error) {
@@ -120,6 +122,17 @@ func (s *Service) Index(ctx context.Context, itemID, organizeTaskID int64) (Inde
 	}
 	if m.StrmRelPath == "" {
 		return IndexResult{}, fmt.Errorf("library: 条目 %d 缺少 strm_rel_path", itemID)
+	}
+	// 状态机前置校验：非法迁移（含 失效 终态）在写 .strm / 建任务前就拒绝，避免产生副作用。
+	// 降级(link_invalid) 按恢复语义允许直接重新入库；失效(resource_deleted) 拒绝、不复活。
+	failKind := m.FailureKind
+	if m.State == StateDegraded && failKind == "" {
+		if l, lerr := s.st.GetStrmLink(ctx, itemID); lerr == nil {
+			failKind = l.FailureKind
+		}
+	}
+	if err := CanIndex(m.State, failKind); err != nil {
+		return IndexResult{}, err
 	}
 	start := s.now()
 	idem := store.IndexTaskIdemKey(itemID, organizeTaskID)
@@ -178,7 +191,15 @@ func (s *Service) Index(ctx context.Context, itemID, organizeTaskID int64) (Inde
 		return markFailed(err)
 	}
 	if m.State != StateIndexed {
-		if err := s.Advance(ctx, itemID, StateIndexed); err != nil {
+		if m.State == StateDegraded {
+			// 降级(link_invalid) → 已入库：按恢复语义推进，清空 failure_kind（check_result=ok 已由 UpsertStrmLink 写入）。
+			if err := CanRecover(m.State, StateIndexed, failKind); err != nil {
+				return markFailed(err)
+			}
+			if err := s.st.UpdateMediaItemState(ctx, itemID, StateIndexed, ""); err != nil {
+				return markFailed(err)
+			}
+		} else if err := s.Advance(ctx, itemID, StateIndexed); err != nil {
 			return markFailed(err)
 		}
 	}
