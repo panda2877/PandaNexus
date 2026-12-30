@@ -134,7 +134,7 @@ func (s *Service) Scan(ctx context.Context) ([]Result, error) {
 	// 可正常列举待整理目录 → 说明账号未处于限流冷却，解除 115 限流告警（BR-7.5）。
 	s.resolveAlert(ctx, health.AlertKeyRateLimit115, "115 限流已恢复", "整理扫描可正常列举待整理目录")
 	now := s.cfg.Now()
-	s.trackInboxEntries(entries, now)
+	s.trackInboxEntries(ctx, entries, now)
 	var results []Result
 	gone := make(map[string]bool, len(entries))
 	for _, e := range entries {
@@ -170,7 +170,8 @@ func (s *Service) Scan(ctx context.Context) ([]Result, error) {
 }
 
 // trackInboxEntries 记录本轮待整理条目的首次出现时间，并清理已消失的条目（BR-7.5）。
-func (s *Service) trackInboxEntries(entries []InboxEntry, now time.Time) {
+// 首次出现时间与清理均同步落 SQLite（br7_state），重启后延续不重计。
+func (s *Service) trackInboxEntries(ctx context.Context, entries []InboxEntry, now time.Time) {
 	s.stuckMu.Lock()
 	defer s.stuckMu.Unlock()
 	if s.inboxFirstSeen == nil {
@@ -181,11 +182,21 @@ func (s *Service) trackInboxEntries(entries []InboxEntry, now time.Time) {
 		present[e.Path] = true
 		if _, ok := s.inboxFirstSeen[e.Path]; !ok {
 			s.inboxFirstSeen[e.Path] = now
+			if s.st != nil {
+				if err := s.st.SetInboxFirstSeen(ctx, e.Path, now); err != nil {
+					log.Printf("organize: 持久化待整理首见时间失败（%s）: %v", e.Path, err)
+				}
+			}
 		}
 	}
 	for p := range s.inboxFirstSeen {
 		if !present[p] {
 			delete(s.inboxFirstSeen, p)
+			if s.st != nil {
+				if err := s.st.DeleteInboxFirstSeen(ctx, p); err != nil {
+					log.Printf("organize: 清理已消失条目的首见时间失败（%s）: %v", p, err)
+				}
+			}
 		}
 	}
 }
@@ -218,6 +229,11 @@ func (s *Service) checkStuckInInbox(ctx context.Context, entries []InboxEntry, g
 	}
 	for p := range gone {
 		delete(s.inboxFirstSeen, p)
+		if s.st != nil {
+			if err := s.st.DeleteInboxFirstSeen(ctx, p); err != nil {
+				log.Printf("organize: 清理已离场条目的首见时间失败（%s）: %v", p, err)
+			}
+		}
 	}
 	s.stuckMu.Unlock()
 	if stuck > 0 {

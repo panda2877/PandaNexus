@@ -122,7 +122,8 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - **周期与阈值全部可配**：`health.enabled` / `alive_interval_sec` / `function_interval_sec` / `deep_interval_sec` / `backoff_base_sec` / `backoff_max_sec` / `probe_timeout_sec` / `invalid_ratio_threshold` / `failed_task_threshold` / `organize_stuck_minutes`（默认 60 / 300 / 600 / 30 / 600 / 8 / 0.01 / 5 / 60）；另 `organize.stuck_threshold_sec`（默认 3600）与 `transfer.crosspan_fail_threshold`（默认 3）供 BR-7.5 静默故障用。示例见 `deploy/config.example.yaml:165-175`。
 - **告警去重键**：默认 `probe:<target>`，交叉验证固定 `cross_validate:tmdb_metadata`，静默故障固定 `netdisk:115_rate_limited` / `transfer:crosspan_failed` / `organize:inbox_stuck`。
 - **应用单元视图（BR-7.1/7.2）**：`/health` 页「应用单元」卡片 + `GET /api/v1/health/units`，每单元给名称、存活、功能、深探测、端口、最近探测时间、最近异常原因、`first_failure_at`/`failure_duration`、无信号标记。
-- **已知边界**：115 探测依赖真实 Cookie（无凭据时只走 `no_signal` 分支）；跨盘失败计数与待整理首次出现时间目前是进程内存态，重启后重计（告警落库恢复语义不受影响）。
+- **BR-7.5 静默故障状态持久化（2026-12-31）**：`internal/store/ext_br7_state.go` 新增 SQLite 表 `br7_state(kind, key, value, updated_at)`（惰性幂等建表，旧库免迁移），落两类状态：① 跨盘复制连续失败计数（`kind=crosspan_fails`，`transfer.NewService` 启动时 `LoadCrossPanFailures` 读回延续，每次失败 `SaveCrossPanFailures`，成功一次 `ResetCrossPanFailures` 清零）；② 待整理条目首次被扫描看到的时间（`kind=inbox_first_seen`，`organize.NewService` 启动时 `ListInboxFirstSeen` 读回延续，新条目 `SetInboxFirstSeen`，条目消失或整理完成 `DeleteInboxFirstSeen` 清理）。重启后计数与首见时间延续不重计；告警语义不变（`health.Alerter` Raise/Resolve、去重键 `transfer:crosspan_failed` / `organize:inbox_stuck`、通道未启用仍落 `alert_state`、`no_signal` 不动）。
+- **已知边界**：115 探测依赖真实 Cookie（无凭据时只走 `no_signal` 分支）；BR-7.5 两类状态已持久化（见上条），但若启动加载 DB 失败会记日志并退化为按 0/本轮重新计时。
 - **已部署并真机验收（commit `ef5e64a`，2026-12-30，xibei16g）**：重启后日志出现「健康周期巡检已启用（alive=60s function=300s deep=600s backoff=30s..600s）」；`probe_record` 12 个目标全部落库且均 ok——`central`/`proxy`(127.0.0.1:7890)/`emby`(8096)/`mihomo`(9090) 每 60s 一条、`tmdb`(669ms)/`p115`/`quark`/`emby_api` 走 function 周期、`invalid_ratio`（失效 0.00%，已检测 182 条）/`transfer_failed`（0 条）/`organize_backlog`（无滞留）/`cross_validate_tmdb` 走 deep 周期；`alert_state` 仍只有三条已 resolved 的 INV-1/2/3，**无新增误报**；`/healthz`=ok、`/api/v1/health` db=ok、`/api/v1/health/units` 匿名 401、`/health` 匿名 303→`/login`，公网入口同路径均正常。
 
 - **代理可达性判定不读 Clash API**：直接用 TMDB 实际请求是否成功判断（更贴近业务真实，也不耦合代理面板 API）。
@@ -163,6 +164,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 | `alert_state` | 告警去重状态：dedupe_key、级别、首次发现、resolved 时间 |
 | `notifier` | 通知通道配置（webhook 集中配置） |
 | `notify_log` | 推送记录与失败留痕 |
+| `br7_state` | BR-7.5 静默故障状态持久化（跨盘失败计数、待整理首见时间；`internal/store/ext_br7_state.go`） |
 
 ## 关键决策记录
 

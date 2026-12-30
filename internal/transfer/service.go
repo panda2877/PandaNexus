@@ -142,7 +142,7 @@ func NewService(st *store.Store, p115 P115, quark Quark, dl Downloader, cred *Cr
 	if gapBase < time.Millisecond {
 		gapBase = time.Millisecond
 	}
-	return &Service{
+	svc := &Service{
 		st: st, p115: p115, quark: quark, dl: dl, cred: cred, cfg: cfg,
 		write: ratelimit.New(ratelimit.Config{
 			MinGap:      cfg.MinWriteInterval,
@@ -158,6 +158,18 @@ func NewService(st *store.Store, p115 P115, quark Quark, dl Downloader, cred *Cr
 		}),
 		readSem: make(chan struct{}, cfg.ReadConcurrency),
 	}
+	// BR-7.5：启动加载跨盘连续失败计数（SQLite 持久化），重启后延续不重计。
+	if st != nil {
+		lctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		n, lerr := st.LoadCrossPanFailures(lctx)
+		cancel()
+		if lerr != nil {
+			log.Printf("transfer: 加载跨盘连续失败计数失败（按 0 起算）: %v", lerr)
+		} else {
+			svc.crosspanFails = n
+		}
+	}
+	return svc
 }
 
 // NormalizeShareURL 规范化分享链接（幂等键用）：
@@ -543,6 +555,12 @@ func (s *Service) trackCrossPanAlert(ctx context.Context, t store.TransferTask) 
 	switch t.State {
 	case store.TransferFailed:
 		s.crosspanFails++
+		// BR-7.5：计数落 SQLite，重启后延续（不重计）。
+		if s.st != nil {
+			if perr := s.st.SaveCrossPanFailures(ctx, s.crosspanFails); perr != nil {
+				log.Printf("transfer: 持久化跨盘连续失败计数失败（内存计数 %d）: %v", s.crosspanFails, perr)
+			}
+		}
 		threshold := s.cfg.CrossPanFailThreshold
 		if threshold <= 0 {
 			threshold = 3
@@ -554,6 +572,12 @@ func (s *Service) trackCrossPanAlert(ctx context.Context, t store.TransferTask) 
 		}
 	case store.TransferDone, store.TransferSkipped:
 		s.crosspanFails = 0
+		// BR-7.5：跨盘成功一次即清零持久化计数。
+		if s.st != nil {
+			if derr := s.st.ResetCrossPanFailures(ctx); derr != nil {
+				log.Printf("transfer: 清零持久化跨盘连续失败计数失败: %v", derr)
+			}
+		}
 		s.resolveAlert(ctx, health.AlertKeyCrossPanFailed, "跨盘复制已恢复",
 			fmt.Sprintf("跨盘复制任务 #%d 成功，连续失败计数已清零", t.ID))
 	}

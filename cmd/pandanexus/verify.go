@@ -1611,6 +1611,56 @@ func verifyBR7(ctx context.Context, st *store.Store, v *verifier) {
 		healthCode == http.StatusOK && strings.Contains(healthBody, "应用单元") &&
 			strings.Contains(healthBody, "最近探测") && strings.Contains(healthBody, "无信号"),
 		fmt.Sprintf("code=%d", healthCode))
+
+	// BR-7.5 静默故障状态持久化（SQLite br7_state）：写入 → 重开库读回 → 清零/清理。
+	br7Dir, br7Err := os.MkdirTemp("", "pandanexus-verify-br7-*")
+	if br7Err != nil {
+		v.check("BR-7", "BR-7.5 跨盘失败计数与待整理首见时间持久化（重开库读回）", false, br7Err.Error())
+		v.check("BR-7", "BR-7.5 跨盘成功清零与条目消失清理持久化状态", false, br7Err.Error())
+	} else {
+		br7Path := filepath.Join(br7Dir, "br7.db")
+		defer os.RemoveAll(br7Dir)
+		p1 := "待整理/verify-persist-a.mkv"
+		p2 := "待整理/verify-persist-b.mkv"
+		br7First := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		stA, oerr1 := store.Open(br7Path)
+		okWrite := false
+		if oerr1 == nil {
+			_ = stA.Migrate(ctx)
+			e1 := stA.SaveCrossPanFailures(ctx, 2)
+			e2 := stA.SetInboxFirstSeen(ctx, p1, br7First)
+			e3 := stA.SetInboxFirstSeen(ctx, p2, br7First.Add(time.Hour))
+			okWrite = e1 == nil && e2 == nil && e3 == nil
+			_ = stA.Close()
+		}
+		stB, oerr2 := store.Open(br7Path)
+		failures := -1
+		var firstMap map[string]time.Time
+		var readErr error
+		if oerr2 == nil {
+			failures, readErr = stB.LoadCrossPanFailures(ctx)
+			if readErr == nil {
+				firstMap, readErr = stB.ListInboxFirstSeen(ctx)
+			}
+		}
+		v.check("BR-7", "BR-7.5 跨盘失败计数与待整理首见时间持久化（重开库读回）",
+			oerr1 == nil && oerr2 == nil && okWrite && readErr == nil && failures == 2 &&
+				len(firstMap) == 2 && firstMap[p1].Equal(br7First) && firstMap[p2].Equal(br7First.Add(time.Hour)),
+			fmt.Sprintf("open_err=%v/%v read_err=%v failures=%d first_seen=%d", oerr1, oerr2, readErr, failures, len(firstMap)))
+		cleared := false
+		if stB != nil {
+			e1 := stB.ResetCrossPanFailures(ctx)
+			e2 := stB.DeleteInboxFirstSeen(ctx, p1)
+			e3 := stB.DeleteInboxFirstSeen(ctx, p2)
+			if e1 == nil && e2 == nil && e3 == nil {
+				n2, le1 := stB.LoadCrossPanFailures(ctx)
+				left, le2 := stB.ListInboxFirstSeen(ctx)
+				cleared = le1 == nil && le2 == nil && n2 == 0 && len(left) == 0
+			}
+			_ = stB.Close()
+		}
+		v.check("BR-7", "BR-7.5 跨盘成功清零与条目消失清理持久化状态", cleared)
+	}
 }
 
 func lenRounds(ctx context.Context, st *store.Store) int {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -195,7 +196,19 @@ func NewService(st *store.Store, searcher Searcher, mover Mover, cfg Config) *Se
 	if mover == nil {
 		mover = LocalMover{}
 	}
-	return &Service{st: st, searcher: searcher, mover: mover, cfg: cfg, moverAbsPathPrefix: strings.TrimRight(cfg.MoverAbsPathPrefix, "/"), trigger: make(chan struct{}, 1), inboxFirstSeen: map[string]time.Time{}}
+	svc := &Service{st: st, searcher: searcher, mover: mover, cfg: cfg, moverAbsPathPrefix: strings.TrimRight(cfg.MoverAbsPathPrefix, "/"), trigger: make(chan struct{}, 1), inboxFirstSeen: map[string]time.Time{}}
+	// BR-7.5：启动加载待整理条目首次出现时间（SQLite 持久化），重启后延续不重计。
+	if st != nil {
+		lctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		firstSeen, lerr := st.ListInboxFirstSeen(lctx)
+		cancel()
+		if lerr != nil {
+			log.Printf("organize: 加载待整理首见时间失败（本轮起重新计时）: %v", lerr)
+		} else if len(firstSeen) > 0 {
+			svc.inboxFirstSeen = firstSeen
+		}
+	}
+	return svc
 }
 
 // TriggerScan 非阻塞触发一次整理扫描（BR-2 转存完成事件主触发；队列满则丢弃，兜底仍靠 ScanLoop）。
