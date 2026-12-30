@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -320,13 +321,28 @@ func init() {
 	addPage("reports", `<h1>报告</h1>
 <p class="sub">按日健康摘要与巡检报告（BR-11）。</p>
 <div class="card">
+  <h3 style="margin:0 0 8px;font-size:15px">按日 / 按服务回看</h3>
+  <form method="get" action="/reports">
+    日期 <input type="text" name="day" value="{{.Day}}" placeholder="YYYYMMDD" size="10">
+    服务 <input type="text" name="service" value="{{.Service}}" placeholder="如 central / tmdb" size="14">
+    <button>回看</button>
+  </form>
+  {{if .LookupErr}}<p class="bad">{{.LookupErr}}</p>{{end}}
+  {{if .Lines}}
+  <table><tr><th>轮次</th><th>时间</th><th>服务</th><th>类型</th><th>结果</th><th>耗时</th><th>详情</th><th>原始返回</th></tr>
+  {{range .Lines}}<tr><td class="sub">{{.RoundID}}</td><td class="sub">{{.TS}}</td><td>{{.Target}}</td><td class="sub">{{.Kind}}</td><td>{{if eq .Result "ok"}}<span class="ok">ok</span>{{else}}<span class="bad">{{.Result}}</span>{{end}}</td><td>{{.ElapsedMS}}ms</td><td>{{.Detail}}</td><td><code>{{.Raw}}</code></td></tr>{{end}}
+  </table>{{else if not .LookupErr}}<p class="sub">{{if .Day}}该日无记录（或未指定服务）。{{else}}输入日期后查看当日巡检记录。{{end}}</p>{{end}}
+</div>
+<div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">导出健康摘要</h3>
   <form method="get" action="/reports/export">
     从 <input type="text" name="from" value="{{.From}}" placeholder="YYYYMMDD" size="10">
     到 <input type="text" name="to" value="{{.To}}" placeholder="YYYYMMDD" size="10">
+    服务 <input type="text" name="service" value="" placeholder="可选" size="14">
     <select name="format"><option value="md">Markdown</option><option value="json">JSON</option></select>
     <button>导出</button>
   </form>
+  <p class="sub">API 回看：GET /api/v1/reports/day?day=YYYYMMDD&amp;service=...；导出：GET /api/v1/reports/export?from=...&amp;to=...&amp;format=json|md&amp;service=...</p>
 </div>
 <div class="card">
   <h3 style="margin:0 0 8px;font-size:15px">最近报告</h3>
@@ -650,9 +666,13 @@ func (s *Server) handleOnboardPage(w http.ResponseWriter, r *http.Request) {
 }
 
 type reportsView struct {
-	Reports []reportRow
-	From    string
-	To      string
+	Reports   []reportRow
+	From      string
+	To        string
+	Day       string
+	Service   string
+	Lines     []report.RawLine
+	LookupErr string
 }
 
 type reportRow = reportItem
@@ -664,7 +684,18 @@ type reportItem = struct {
 
 func (s *Server) handleReportsPage(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
-	v := reportsView{From: now.AddDate(0, 0, -7).Format("20060102"), To: now.Format("20060102")}
+	day := strings.TrimSpace(r.URL.Query().Get("day"))
+	service := strings.TrimSpace(r.URL.Query().Get("service"))
+	v := reportsView{From: now.AddDate(0, 0, -7).Format("20060102"), To: now.Format("20060102"), Day: day, Service: service}
+	if day != "" && s.report != nil {
+		lines, err := s.report.ReadDay(day, service)
+		switch {
+		case err != nil && !errors.Is(err, os.ErrNotExist):
+			v.LookupErr = err.Error()
+		case err == nil:
+			v.Lines = lines
+		}
+	}
 	if s.st != nil {
 		if reps, err := s.st.ListReports(r.Context(), 30); err == nil {
 			for _, rep := range reps {
@@ -676,20 +707,68 @@ func (s *Server) handleReportsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReportExport(w http.ResponseWriter, r *http.Request) {
-	from := r.URL.Query().Get("from")
-	to := r.URL.Query().Get("to")
-	format := r.URL.Query().Get("format")
+	from := strings.TrimSpace(r.URL.Query().Get("from"))
+	to := strings.TrimSpace(r.URL.Query().Get("to"))
+	format := strings.TrimSpace(r.URL.Query().Get("format"))
+	service := strings.TrimSpace(r.URL.Query().Get("service"))
 	if from == "" || to == "" {
 		http.Error(w, "缺少 from/to（YYYYMMDD）", http.StatusBadRequest)
 		return
 	}
-	b, err := s.report.Export(from, to, format)
+	b, err := s.report.Export(from, to, format, service)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	ct := "text/markdown; charset=utf-8"
-	if format == "json" {
+	if strings.EqualFold(format, "json") {
+		ct = "application/json; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", ct)
+	_, _ = w.Write(b)
+}
+
+// handleAPIReportDay 返回指定日期（可按服务过滤）的巡检原始记录（BR-11.2）。
+func (s *Server) handleAPIReportDay(w http.ResponseWriter, r *http.Request) {
+	day := strings.TrimSpace(r.URL.Query().Get("day"))
+	service := strings.TrimSpace(r.URL.Query().Get("service"))
+	if day == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少 day（YYYYMMDD）"})
+		return
+	}
+	lines, err := s.report.ReadDay(day, service)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if lines == nil {
+		lines = []report.RawLine{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "day": day, "service": service, "items": lines,
+	})
+}
+
+// handleAPIReportExport 导出指定时间段健康摘要（BR-11.3，JSON/Markdown，同 CLI 共用 Export）。
+func (s *Server) handleAPIReportExport(w http.ResponseWriter, r *http.Request) {
+	from := strings.TrimSpace(r.URL.Query().Get("from"))
+	to := strings.TrimSpace(r.URL.Query().Get("to"))
+	format := strings.TrimSpace(r.URL.Query().Get("format"))
+	if format == "" {
+		format = "json"
+	}
+	service := strings.TrimSpace(r.URL.Query().Get("service"))
+	if from == "" || to == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少 from/to（YYYYMMDD）"})
+		return
+	}
+	b, err := s.report.Export(from, to, format, service)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	ct := "text/markdown; charset=utf-8"
+	if strings.HasPrefix(strings.ToLower(format), "json") {
 		ct = "application/json; charset=utf-8"
 	}
 	w.Header().Set("Content-Type", ct)

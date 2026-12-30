@@ -53,6 +53,8 @@ func run(args []string) error {
 		return runNotify(args[1:])
 	case "patrol":
 		return runPatrol(args[1:])
+	case "report":
+		return runReport(args[1:])
 	case "serve":
 		return runServe(args[1:])
 	case "gateway":
@@ -87,6 +89,9 @@ func usage() {
   pandanexus serve [--config /opt/pandanexus/config.yaml] [--addr HOST:PORT]
   pandanexus gateway [--config /opt/pandanexus/config.yaml] [--addr HOST:PORT] [--hub URL]
   pandanexus patrol  [--config /opt/pandanexus/config.yaml] [--json]
+  pandanexus report --config FILE --action day    --day YYYYMMDD [--service S] [--json]   # BR-11.2 按日/按服务回看报告原始记录
+  pandanexus report --config FILE --action list   [--limit N] [--json]                    # BR-11 最近报告主记录
+  pandanexus report --config FILE --action export --from YYYYMMDD --to YYYYMMDD [--format json|md] [--service S] [--out FILE]  # BR-11.3 导出健康摘要
   pandanexus verify [--db FILE] [--root DIR]
 `)
 }

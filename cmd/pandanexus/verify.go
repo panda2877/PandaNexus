@@ -2289,11 +2289,82 @@ func verifyBR11(ctx context.Context, st *store.Store, v *verifier) {
 	v.check("BR-11", "按日回看原始记录（含原始值）", len(lines) == 2 && lines[1].Raw == "dial timeout", fmt.Sprintf("lines=%d", len(lines)))
 	byTarget, _ := rsvc.ReadDay(day, "tmdb")
 	v.check("BR-11", "按服务过滤回看", len(byTarget) == 1)
-	jexp, jerr := rsvc.Export(day, day, "json")
-	mexp, merr := rsvc.Export(day, day, "md")
+	jexp, jerr := rsvc.Export(day, day, "json", "")
+	mexp, merr := rsvc.Export(day, day, "md", "")
 	v.check("BR-11", "导出健康摘要（json + markdown）", jerr == nil && merr == nil && strings.Contains(string(jexp), "tmdb") && strings.Contains(string(mexp), "健康摘要"))
 	reports, _ := st.ListReports(ctx, 5)
 	v.check("BR-11", "报告主记录落库", len(reports) >= 1)
+
+	// BR-11.1：BR-7 周期巡检（ProbeLoop）每轮落报告轮次（接口注入 report.Service）。
+	hloop := health.NewProbeLoop(nil, []health.ProbeSpec{
+		{Name: "svc-a", Kind: health.KindAlive, Prober: func(context.Context) health.ProbeResult {
+			return health.ProbeResult{Result: health.ResultOK, ElapsedMS: 12, Detail: "ok", Raw: "HTTP 200 raw-body"}
+		}},
+		{Name: "svc-b", Kind: health.KindDeep, Prober: func(context.Context) health.ProbeResult {
+			return health.ProbeResult{Result: health.ResultTimeout, ElapsedMS: 3000, Detail: "超时", Raw: "dial timeout raw"}
+		}},
+	}, health.LoopConfig{Reporter: rsvc})
+	hloop.RunOnce(ctx)
+	hloop.RunOnce(ctx)
+	healthDay, _ := rsvc.ReadDay(day, "svc-b")
+	v.check("BR-11", "健康周期巡检每轮落报告（含探测值/耗时/错误详情 raw）",
+		len(healthDay) >= 2 && healthDay[0].Raw == "dial timeout raw" && healthDay[0].ElapsedMS == 3000 && healthDay[0].Detail == "超时",
+		fmt.Sprintf("lines=%d", len(healthDay)))
+	allHealth, _ := rsvc.ReadDay(day, "")
+	ids := map[string]bool{}
+	for _, l := range allHealth {
+		if strings.HasPrefix(l.RoundID, "health-") {
+			ids[l.RoundID] = true
+		}
+	}
+	v.check("BR-11", "健康巡检轮次 ID 唯一（同秒多轮不冲突）", len(ids) >= 2, fmt.Sprintf("ids=%d", len(ids)))
+	// probe_record 与导出一致性：当天有 probe_record 时导出附带 probe_records 计数。
+	_ = st.InsertProbeRecordAt(ctx, store.ProbeRecord{RoundID: "verify-br11-probe", Target: "svc-b", Kind: health.KindDeep, Result: health.ResultTimeout, ElapsedMS: 3000, Detail: "超时"}, time.Now().UTC())
+	expAll, eerrAll := rsvc.Export(day, day, "json", "")
+	expSvc, eerr := rsvc.Export(day, day, "json", "svc-b")
+	v.check("BR-11", "导出支持按服务过滤并附 probe_record 计数",
+		eerrAll == nil && eerr == nil && strings.Contains(string(expAll), "probe_records") &&
+			strings.Contains(string(expSvc), "svc-b") && !strings.Contains(string(expSvc), "\"svc-a\""),
+		fmt.Sprintf("err=%v/%v", eerrAll, eerr))
+	expMd, eerr2 := rsvc.Export(day, day, "md", "svc-b")
+	v.check("BR-11", "Markdown 健康摘要按服务过滤", eerr2 == nil && strings.Contains(string(expMd), "svc-b") && strings.Contains(string(expMd), "健康摘要"))
+
+	// BR-11.2/11.3：服务端 API（withAuth 匿名 401）与 /reports 页面按日/按服务回看。
+	rcfg := config.Default()
+	rcfg.Data.Dir = rdir
+	rcfg.Search.Sources = nil
+	rcfg.Media.Root = filepath.Join(rdir, "media")
+	rsrv := server.New(rcfg, st, "verify")
+	anonDay := httptest.NewRecorder()
+	rsrv.Handler().ServeHTTP(anonDay, httptest.NewRequest(http.MethodGet, "/api/v1/reports/day?day="+day, nil))
+	anonExp := httptest.NewRecorder()
+	rsrv.Handler().ServeHTTP(anonExp, httptest.NewRequest(http.MethodGet, "/api/v1/reports/export?from="+day+"&to="+day, nil))
+	v.check("BR-11", "报告 API 匿名访问返回 401",
+		anonDay.Code == http.StatusUnauthorized && anonExp.Code == http.StatusUnauthorized,
+		fmt.Sprintf("day=%d exp=%d", anonDay.Code, anonExp.Code))
+	_ = st.CreateSession(ctx, store.Session{Token: "verify-br11-report", Username: "panda", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	repCookie := &http.Cookie{Name: "pn_session", Value: "verify-br11-report"}
+	reqDay := httptest.NewRequest(http.MethodGet, "/api/v1/reports/day?day="+day+"&service=svc-b", nil)
+	reqDay.AddCookie(repCookie)
+	recDay := httptest.NewRecorder()
+	rsrv.Handler().ServeHTTP(recDay, reqDay)
+	v.check("BR-11", "GET /api/v1/reports/day 按日+按服务回看",
+		recDay.Code == http.StatusOK && strings.Contains(recDay.Body.String(), "dial timeout raw") && !strings.Contains(recDay.Body.String(), "\"svc-a\""),
+		fmt.Sprintf("code=%d", recDay.Code))
+	reqExp := httptest.NewRequest(http.MethodGet, "/api/v1/reports/export?from="+day+"&to="+day+"&format=md&service=svc-b", nil)
+	reqExp.AddCookie(repCookie)
+	recExp := httptest.NewRecorder()
+	rsrv.Handler().ServeHTTP(recExp, reqExp)
+	v.check("BR-11", "GET /api/v1/reports/export 与 CLI 共用导出函数（md + 服务过滤）",
+		recExp.Code == http.StatusOK && strings.Contains(recExp.Body.String(), "健康摘要") && strings.Contains(recExp.Body.String(), "svc-b"),
+		fmt.Sprintf("code=%d", recExp.Code))
+	reqPage := httptest.NewRequest(http.MethodGet, "/reports?day="+day+"&service=svc-b", nil)
+	reqPage.AddCookie(repCookie)
+	recPage := httptest.NewRecorder()
+	rsrv.Handler().ServeHTTP(recPage, reqPage)
+	v.check("BR-11", "/reports 页按日/按服务回看表单与结果展示",
+		recPage.Code == http.StatusOK && strings.Contains(recPage.Body.String(), "按日 / 按服务回看") && strings.Contains(recPage.Body.String(), "dial timeout raw"),
+		fmt.Sprintf("code=%d", recPage.Code))
 
 	// 配置快照：脱敏 + 差异
 	red := report.Redact(map[string]any{"p115_cookie": "UID=secret", "addr": "127.0.0.1:8080"}).(map[string]any)

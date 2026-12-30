@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"pandanexus/internal/report"
 	"pandanexus/internal/store"
 )
 
@@ -29,6 +30,20 @@ type LoopConfig struct {
 	Now              func() time.Time
 	sleep            func(ctx context.Context, d time.Duration) error // 测试注入
 	OnResult         func(ProbeResult)                                // 每轮结果回调（可选）
+	// Reporter 是报告落点（BR-11.1：每次巡检输出一份报告，保留探测值/耗时/错误详情/raw）。
+	// nil = 不落报告；由 server/serve 注入 report.Service（接口注入，health 不依赖 server）。
+	Reporter RoundReporter
+	// ReportEvery 是报告轮次的聚合窗口（默认 = AliveInterval，即每 60s 把窗口内完成的
+	// 全部探测结果合并成一份轮次）。理由：alive 60s、function 5min、deep 10min 各自独立调度，
+	// 若每个探测结果各写一份轮次会每分钟产生多份碎轮次且轮次 ID 易撞；按最小周期（alive 60s）
+	// 合并后每分钟一份轮次，raw 层仍逐项保留探测值/耗时/错误详情（按服务回看不丢粒度），
+	// 单日约 1440 轮，符合 BR-11 留存上限（raw 7 天/摘要 90 天）。
+	ReportEvery time.Duration
+}
+
+// RoundReporter 是报告轮次的落点接口（*report.Service 实现），避免 health 反向依赖 server。
+type RoundReporter interface {
+	AppendRound(ctx context.Context, r report.Round) error
 }
 
 // ProbeLoop 按周期调度探测项：落 probe_record、失败/恢复时经 Manager 发/关告警。
@@ -39,6 +54,12 @@ type ProbeLoop struct {
 
 	mu    sync.Mutex
 	fails map[string]int // target → 连续失败次数（指数退避用）
+
+	// 报告轮次聚合缓冲：runOne 的结果先进 pending，由 RunOnce 末尾或周期聚合器 flush 成一轮报告。
+	repMu        sync.Mutex
+	pending      []ProbeResult
+	pendingStart time.Time
+	roundSeq     uint64
 }
 
 // NewProbeLoop 构造巡检器；同时把每个探测项注册到 Manager（供 ProbeOnce/交叉验证复用）。
@@ -78,6 +99,13 @@ func NewProbeLoop(mgr *Manager, specs []ProbeSpec, cfg LoopConfig) *ProbeLoop {
 
 // Specs 返回已注册的探测项（只读副本）。
 func (l *ProbeLoop) Specs() []ProbeSpec { return append([]ProbeSpec(nil), l.specs...) }
+
+// SetReporter 注入/替换报告落点（serve 装配或测试用；nil = 不落报告）。
+func (l *ProbeLoop) SetReporter(r RoundReporter) {
+	l.repMu.Lock()
+	l.cfg.Reporter = r
+	l.repMu.Unlock()
+}
 
 // intervalOf 返回该探测项的基础周期。
 func (l *ProbeLoop) intervalOf(sp ProbeSpec) time.Duration {
@@ -140,6 +168,8 @@ func (l *ProbeLoop) RunOnce(ctx context.Context) []ProbeResult {
 			l.cfg.OnResult(res)
 		}
 	}
+	// 手动/测试单轮巡检：所有探测项合并成一份报告轮次。
+	l.flushRound(ctx)
 	return out
 }
 
@@ -206,12 +236,105 @@ func (l *ProbeLoop) runOne(ctx context.Context, sp ProbeSpec) ProbeResult {
 	case ResultNoSignal:
 		// BR-7.12：无信号源不算 ok 也不算 failed，不触发告警，也不清零失败计数（无法确认恢复）。
 	}
+	l.addPending(res)
 	return res
+}
+
+// addPending 把单次探测结果并入待落报告的轮次缓冲（未注入 Reporter 时直接跳过）。
+func (l *ProbeLoop) addPending(res ProbeResult) {
+	l.repMu.Lock()
+	defer l.repMu.Unlock()
+	if l.cfg.Reporter == nil {
+		return
+	}
+	if l.pendingStart.IsZero() {
+		l.pendingStart = l.cfg.Now().UTC()
+	}
+	l.pending = append(l.pending, res)
+}
+
+// flushRound 把缓冲内的探测结果合并成一份 report.Round 并交给 Reporter（BR-11.1）。
+// 轮次 ID 带毫秒时间戳 + 进程内序号，避免同一秒内多轮（手动 RunOnce/聚合窗口）撞 ID。
+func (l *ProbeLoop) flushRound(ctx context.Context) {
+	l.repMu.Lock()
+	if l.cfg.Reporter == nil || len(l.pending) == 0 {
+		l.repMu.Unlock()
+		return
+	}
+	results := l.pending
+	start := l.pendingStart
+	l.pending = nil
+	l.pendingStart = time.Time{}
+	l.roundSeq++
+	seq := l.roundSeq
+	reporter := l.cfg.Reporter
+	l.repMu.Unlock()
+
+	now := l.cfg.Now().UTC()
+	if start.IsZero() {
+		start = now
+	}
+	round := report.Round{
+		ID:        fmt.Sprintf("health-%s-%d", start.Format("20060102T150405.000"), seq),
+		StartedAt: start.Format(time.RFC3339Nano),
+		ElapsedMS: now.Sub(start).Milliseconds(),
+		OK:        true,
+	}
+	counts := map[string]int{}
+	for _, res := range results {
+		round.Items = append(round.Items, report.Item{
+			Target: res.Target, Kind: res.Kind, Result: res.Result,
+			ElapsedMS: res.ElapsedMS, Detail: res.Detail, Raw: res.Raw,
+		})
+		counts[res.Result]++
+		if res.Result == ResultFailed || res.Result == ResultTimeout {
+			round.OK = false
+		}
+	}
+	round.Summary = map[string]any{
+		"source": "health", "targets": len(results),
+		"ok": counts[ResultOK], "failed": counts[ResultFailed],
+		"timeout": counts[ResultTimeout], "no_signal": counts[ResultNoSignal],
+	}
+	if err := reporter.AppendRound(ctx, round); err != nil {
+		log.Printf("health: 写报告轮次失败（%s）: %v", round.ID, err)
+	}
+}
+
+// reportRounds 按 ReportEvery 聚合窗口周期落报告；ctx 结束时把残余结果落最后一份。
+func (l *ProbeLoop) reportRounds(ctx context.Context) {
+	every := l.cfg.ReportEvery
+	if every <= 0 {
+		every = l.cfg.AliveInterval
+	}
+	if every <= 0 {
+		every = 60 * time.Second
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			fctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			l.flushRound(fctx)
+			cancel()
+			return
+		case <-t.C:
+			l.flushRound(ctx)
+		}
+	}
 }
 
 // Loop 启动每个探测项的独立周期循环，ctx 取消时优雅退出。
 func (l *ProbeLoop) Loop(ctx context.Context) {
 	var wg sync.WaitGroup
+	if l.cfg.Reporter != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			l.reportRounds(ctx)
+		}()
+	}
 	for _, sp := range l.specs {
 		wg.Add(1)
 		go func(sp ProbeSpec) {
