@@ -109,7 +109,7 @@ func (s *Server) SyncUpstream(ctx context.Context) upstreamSyncResult {
 		res.Errors = append(res.Errors, "存储不可用")
 		return res
 	}
-	client := &http.Client{Timeout: upstreamFeedHTTPTimeout}
+	client := s.outboundClient(upstreamFeedHTTPTimeout)
 	for _, f := range s.cfg.Upstream.Feeds {
 		repo := strings.TrimSpace(f.Repo)
 		if repo == "" {
@@ -299,7 +299,7 @@ func (s *Server) registerAdoptedSource(ctx context.Context, spec search.SourceSp
 	if s.agg == nil || s.agg.Has(spec.Name) {
 		return
 	}
-	built := search.BuildSources([]search.SourceSpec{spec}, nil)
+	built := search.BuildSources([]search.SourceSpec{spec}, s.outboundClient(15*time.Second))
 	if len(built) == 0 {
 		log.Printf("serve: 采纳来源 %s（kind=%s）暂无可用适配器，已登记但不参与检索", spec.Name, spec.Kind)
 		return

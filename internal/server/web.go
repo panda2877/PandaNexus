@@ -737,7 +737,7 @@ func (s *Server) prepareWeb() {
 		if s.st != nil {
 			specs = s.mergedSearchSpecs(context.Background())
 		}
-		sources := search.BuildSources(specs, nil)
+		sources := search.BuildSources(specs, s.outboundClient(15*time.Second))
 		s.agg = search.New(s.st, sources, search.Config{
 			PerSourceTimeout: time.Duration(s.cfg.Search.TimeoutSec) * time.Second,
 		})

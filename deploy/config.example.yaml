@@ -13,6 +13,9 @@ media:
 
 proxy:
   url: ""                     # 中枢出网代理（HTTP/SOCKS），TMDB 等境外源用
+  # routes：走代理的域名后缀（子域也算命中），其余目标一律直连——
+  #        115 / 夸克 / Emby / 302 播放永远直连。显式写 [] 可关闭分流。
+  routes: ["dmhy.org", "acg.rip", "nyaa.si", "pansearch.me", "t.me", "github.com", "githubusercontent.com", "objects.githubusercontent.com", "themoviedb.org"]
 
 search:                       # BR-1 检索来源（可插拔；不写则用内置默认清单）
   history_days: 90           # 检索历史保留期（天），默认 90；0 或负数表示不清理；启动时与每日定时各清一次
@@ -41,10 +44,10 @@ search:                       # BR-1 检索来源（可插拔；不写则用内�
       enabled: true
       priority: 40
       tags: "anime,bt,magnet,torrent"
-    - name: anibt            # /rss 返回 404，待核对 Torznab 端点后再启用
+    - name: anibt            # 端点应为 /rss/magnets.xml（旧的 /rss 是 404）；2026-12-30 经代理实测 200，默认启用
       kind: anibt
-      url: "https://anibt.net/rss"
-      enabled: false
+      url: "https://anibt.net/rss/magnets.xml"
+      enabled: true
       priority: 30
       tags: "anime,bt,magnet,torrent"
 

@@ -123,6 +123,19 @@ type Media struct {
 
 type Proxy struct {
 	URL string `yaml:"url" json:"url"` // 中枢出网代理（HTTP/SOCKS），如 http://127.0.0.1:7890
+	// Routes 是「走代理的域名后缀」清单（子域也算命中）。命中走 proxy.url，其余直连——
+	// 墙内源（115 / 夸克 / Emby / 播放）永远直连。显式写空数组可关闭分流。
+	Routes []string `yaml:"routes" json:"routes"`
+}
+
+// DefaultProxyRoutes 返回默认走代理的域名后缀：境外搜盘源 + 境外 feed。
+// 不含墙内源，也不含 mikan（实测直连可用、走代理反而失败）。
+func DefaultProxyRoutes() []string {
+	return []string{
+		"dmhy.org", "acg.rip", "nyaa.si", "pansearch.me", "t.me",
+		"github.com", "githubusercontent.com", "objects.githubusercontent.com",
+		"themoviedb.org",
+	}
 }
 
 type Emby struct {
@@ -238,6 +251,7 @@ func Default() Config {
 			ReadConcurrency: 1, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
 		},
 		Search: Search{TimeoutSec: 20, HistoryDays: 90, Sources: DefaultSearchSources()},
+		Proxy:  Proxy{URL: "", Routes: DefaultProxyRoutes()},
 		Metadata: Metadata{
 			Enabled: true, ScrapeOnOrganize: true,
 			MinGapMS: 800, Jitter: 0.5, BackoffBaseMS: 20000, BackoffMaxMS: 600000,
@@ -332,6 +346,21 @@ func (c *Config) ApplyDefaults() {
 	if c.Search.TimeoutSec <= 0 {
 		c.Search.TimeoutSec = d.Search.TimeoutSec
 	}
+	// proxy.routes：nil = 未配置 → 用缺省清单；显式空数组 = 关闭分流（全部直连）。
+	if c.Proxy.Routes == nil {
+		c.Proxy.Routes = d.Proxy.Routes
+	}
+	seenRoute := map[string]bool{}
+	routes := make([]string, 0, len(c.Proxy.Routes))
+	for _, r := range c.Proxy.Routes {
+		r = strings.ToLower(strings.TrimSpace(r))
+		if r == "" || seenRoute[r] {
+			continue
+		}
+		seenRoute[r] = true
+		routes = append(routes, r)
+	}
+	c.Proxy.Routes = routes
 	// search.history_days 不在这里回填：Default() 已给 90，Load 未配置时自然保持 90；
 	// 显式配 0/负数表示「不清理」，回填会破坏该语义（见 Search.HistoryDays 注释）。
 	if c.Metadata.MinGapMS <= 0 {
