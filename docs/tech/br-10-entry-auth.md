@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 🟩 已定 + 已落地（单账号登录、会话 cookie、连续失败临时锁定、暴露面清单、登录成败留日志；入口端口号与账号交付方式待定） |
+| 状态 | 🟩 已定 + 已落地并部署验证（xibei16g；内置 `pandanexus gateway` 入口、单账号 + `/setup` 首次建号、会话 cookie、连续失败临时锁定、暴露面清单启动 seed、登录成败留日志；公网入口端口 60725 已上线；初始凭据交付方式 M-13 仍待定/挂起） |
 | 业务需求 | [BR-10 统一入口与认证](../requirements/v2.md#br-10-统一入口与认证) |
 | 相关议题 | T-2.7 统一入口实现、T-1.4 服务地址规划、T-5.3 凭据保管 |
 | 前置验证 | 依赖 V-1/V-2 对 Emby 协议路径的结论 |
@@ -33,9 +33,11 @@
   - **不得代理 115 流量**（否则公网带宽又被播放吃掉）
   - 不缓冲大响应体（避免把播放流经入口的内存/带宽放大）
 
-### 2. 反代组件（决策：Caddy）
+### 2. 反代组件（决策：内置 `pandanexus gateway` 进程）
 
-- 用 **Caddy** 单二进制（HTTP 模式，无证书依赖），配置声明式、内存占用低，适合 8G 盒子。
+- **原方案为 Caddy，实际落地改为内置入口网关 `pandanexus gateway`**（独立进程，Go `net/http` `httputil.ReverseProxy`），`/emby/*` 反代 Emby + 302/直链拦截、`/play/{pickcode}` 换链、其余反代中枢；中枢停掉时网关仍保证已入库内容可播（承 BR-R4 / BR-A9）。
+- 理由（以实际落地为准）：与 BR-R4 降级路径共用代码，不引入额外二进制依赖（原 Caddy 单二进制/低内存诉求由 Go 单二进制承接）。
+- 详见下方「实现落地」。
 
 ### 3. 认证分流（BR-10.2 / BR-10.3）
 
@@ -44,6 +46,8 @@
 | `/` 前端 | 中枢 | 未登录跳登录页 |
 | `/api/*` | 中枢 | 会话 cookie；无会话返回 401 |
 | `/emby/*` | **Emby 自己** | 入口层放行，原样转发（含 `X-Emby-*` 等头），不改鉴权 |
+| `/play/{pickcode}` | 无（公开） | 302 换链端点，供播放器按当次 UA 取链（BR-5 方案 1+2） |
+| `/healthz`、`/api/v1/health`、`/login`、`/setup`、`/logout` | 公开 | 探活、登录页、首次建号、退出 |
 
 - 中枢认证对中枢自身能力统一生效（BR-10.2）。
 - 局域网与家外是**同一入口、同一套认证**（BR-10.4）。
@@ -63,7 +67,7 @@
 ### 6. 暴露面清单（BR-10.5）
 
 - 维护一张「被管服务」表：地址、是否公网可见、认证状态、风险等级。
-- 数据来源：人工维护 + 自动探测（端口/HTTP 探活，结果并入 BR-7）。
+- 数据来源：现状为**人工维护 + 启动时 seed 默认 4 条**（`exposure_item`，`/health` 页展示）；自动探测（端口/HTTP 探活并入 BR-7）尚未接线，见「实现落地」。
 - 与 BR-7 健康页共用一份「被管服务」清单。
 
 ### 7. 存储对象
@@ -80,20 +84,79 @@
 |---|---|---|---|
 | 入口形态 | 多端口 / 单端口路径分流 | **单端口 + 路径分流** | 单一入口（BR-10.1） |
 | HTTPS | 上证书 / 纯 HTTP | **不需要 HTTPS，公网 IP 直连** | 用户决定 |
-| 反代组件 | OpenResty / Nginx / Caddy | **Caddy** | 单二进制、配置简单、内存小 |
+| 反代组件 | OpenResty / Nginx / Caddy / 内置网关 | **内置 `pandanexus gateway` 进程**（原方案 Caddy → 落地改为内置 gateway） | 与 BR-R4 降级路径共用代码、不额外引入二进制依赖；以实际落地为准 |
 | 认证分流 | 统一鉴权覆盖 Emby / 分流 | **中枢路径拦截，Emby 路径放行由 Emby 认证** | BR-10.3，客户端凭据是 Emby 的 |
 | 登录方式 | — | **单账号 + 密码 + 会话 cookie，可选 TOTP** | 用户同意 |
 | 公网暴露面 | — | **只开中枢入口一个口** | 用户同意；SSH 仅局域网 |
 
+## 实现落地（2026-12-31 收口；xibei16g 已部署验证）
+
+### 拓扑与端口
+
+```
+公网 http://103.39.66.167:60725（frp 60725）
+  → gateway 0.0.0.0:8080（pandanexus-gateway.service，独立进程）
+      ├─ /emby*         → Emby 127.0.0.1:8096（原样反代 + 拉流拦截 302）
+      ├─ /play/{pickcode} → 115 换链 302
+      └─ 其余            → 中枢 127.0.0.1:8081（页面 / API）
+内网：http://172.16.0.13:8080（server.lan_base_url）
+```
+
+- 公网 `60725` → 网关 `8080`，中枢只绑 `127.0.0.1:8081`，Emby 只绑 `127.0.0.1:8096`，公网只开入口一个口。
+- 配置项：`gateway.addr`（默认/线上 `0.0.0.0:8080`）、`gateway.hub`（默认 `http://127.0.0.1:8081`）；`server.addr` 为中枢内部监听地址（线上 `127.0.0.1:8081`）。
+- 中枢不可用时网关仍处理 `/emby*` 与 `/play/{pickcode}`，其余路径回 502「中枢不可用（入口网关仍在：用播放器连 /emby 仍可播放已入库内容）」，满足 BR-R4 / BR-A9 降级路径。
+
+### 代码位置
+
+| 内容 | 位置 |
+|---|---|
+| 口令哈希（pbkdf2-HMAC-SHA256 120000 次、32 字节）、登录/会话/失败锁定/暴露面默认清单 | `internal/auth/auth.go` |
+| Web 入口路由与认证包装（公开路径、`withAuth`、`/login` `/setup` `/logout`、`/health` 暴露面卡片、`SeedExposures`） | `internal/server/web.go`、`internal/server/server.go` |
+| 入口网关（`/emby` 反代、`/play` 换链、其余反代中枢、转发头重建） | `internal/server/gateway.go`、`cmd/pandanexus/gateway.go` |
+| 配置项 `gateway.addr` / `gateway.hub`、`playback.trusted_proxies` | `internal/config/config.go`、`deploy/config.example.yaml` |
+| 表结构 `exposure_item`、`login_log`、`session` | `internal/store/schema.sql` |
+| 离线断言 BR-10（`verifyBR10`） | `cmd/pandanexus/verify.go` |
+
+### 认证分流
+
+- **公开路径**：`GET /healthz`、`GET /api/v1/health`、`GET /login`、`POST /login`、`POST /setup`、`POST /logout`、`/emby/*`（全部方法，Emby 自认证）、`GET /play/{pickcode}`。
+- **需要会话**：其余页面与 `/api/*` 一律经 `withAuth`——未登录页面 303 跳 `/login`，`/api/*` 返回 401 `{"error":"未登录"}`。
+- **账号与建号**：单账号；首次访问 `/login` 且库中无账号时页面显示首次设置表单，`POST /setup` 建号（**用户名必填、口令 ≥ 8 位**）；成功后 303 → `/login`。
+- **会话**：cookie 名 `pn_session`，`HttpOnly` + `SameSite=Lax`，`MaxAge` 7 天（`SessionTTL` 默认 7×24h）；登出删除会话并清 cookie。
+- **防爆破**：同账号/同 IP 在 **15 分钟窗口内失败 ≥ 5 次**即锁定（返回 `ErrTooManyAttempts`，窗口内即使口令正确也拒绝）；每次登录尝试（成功/失败）写 `login_log`（用户名、来源 IP、结果、UA、时间）。
+- **口令存储**：PBKDF2-HMAC-SHA256，120000 次迭代，32 字节派生密钥 + 随机盐。
+
+### 暴露面清单（BR-10.5）
+
+- 中枢启动时 `SeedExposures`（幂等）向 `exposure_item` 写入默认 4 条：
+  1. `pandanexus entry`：`0.0.0.0:<入口端口>`，公网可见=true，认证 `central-session`，风险 medium
+  2. `emby (via entry /emby)`：`entry/emby`，公网可见=true，认证 `emby-native`，风险 medium
+  3. `emby native`：`127.0.0.1:8096`，公网可见=false，认证 `emby-native`，风险 low
+  4. `ssh`：`0.0.0.0:22`，公网可见=false，认证 `key/password`，风险 medium
+- `/health` 页面展示暴露面清单表格（服务 / 地址 / 是否公网可见 / 认证状态 / 风险等级）。
+- **现状口径**：10.5 目前为「人工维护 + 启动 seed + `/health` 展示」；自动探测（端口/HTTP 探活、与 BR-7 被管服务/告警联动）**尚未接线**，不夸大。
+
+### 网关转发头与可信代理
+
+- 网关反代到中枢前调用 `sanitizeForwardedHeaders` 重建转发头（承 BR-5 待办 #5，防客户端伪造 `X-Forwarded-Host/Proto`）：
+  - 入站对端命中 `playback.trusted_proxies` → 保留可信代理给出的 Host/Proto/XFF 链；
+  - 否则按 `r.Host` + 实际入站协议覆盖 `X-Forwarded-Host/Proto`，并丢弃客户端自带的 `X-Forwarded-For`（由 ReverseProxy 追加真实 RemoteAddr）。
+- `playback.trusted_proxies` **默认仅回环**（`127.0.0.1/32`、`::1/128`），支持 IP 或 CIDR，配置非法启动时报错。
+
+### 离线断言与部署记录
+
+- 离线断言见 `cmd/pandanexus/verify.go` 的 `verifyBR10`（创建单账号并检出、正确口令签发会话并校验、错误口令拒绝、连续失败临时锁定、登出失效、暴露面清单落库且含入口/Emby 协议路径、登录成败均留日志），对应 `docs/tech/verify-offline.md` 的 BR-10 行（断言条数以实际 verify 输出为准）。
+- 部署记录：2026-12-31 xibei16g 公网入口实测（承 BR-6 / BR-7 / BR-8 部署记录）：`http://103.39.66.167:60725/healthz` 200、`/api/v1/health` 200、`/emby/System/Info/Public` 200（ServerId 一致）、`/emby/Users/Public` `[]`、`/onboard` 匿名 303→`/login`；中枢匿名访问 `/`、`/health`、`/capacity` 等 303→`/login`，`/api/v1/*`（除公开项）401；网关与中枢双 systemd 服务独立运行，中枢停机降级演练通过（BR-5/BR-A9）。
+
 ## 未决问题
 
-- [ ] 中枢入口端口号（避开 80/443，最终由 BR-12 部署时定）
-- [ ] 中枢账号的创建方式与初始凭据交付
-- [ ] Emby 协议路径的具体前缀与客户端配置指引（与 BR-6 一致）
+- [x] 中枢入口端口号：已定并上线（公网 `60725` → 网关 `8080` → 中枢 `8081`）
+- [ ] 中枢账号的创建方式与初始凭据交付：建号方式已落地为 `/login` 无账号时 `/setup` 首次建号；**初始凭据交付方式（M-13）仍待定/挂起**（随迁盒子事项挂起）
+- [x] Emby 协议路径的具体前缀与客户端配置指引：已定 `/emby`（与 BR-6 一致，见 [br-06-client-onboarding.md](br-06-client-onboarding.md)）
 
 ## 风险
 
-- **明文 HTTP 暴露到公网**：密码与会话 cookie 可被中间人截获（用户已知并接受；缓解项：登录限速 + 后续可加 HTTPS）
-- 入口层成为新单点（BR-R7；BR-5 的直链方案已保证入口不可用时已入库内容仍可播）
-- 公网暴露面与弱口令叠加
-- 反代若错误改写 302 或缓冲播放流，会破坏「流量走 115」
+- **明文 HTTP 暴露到公网**：密码与会话 cookie 可被中间人截获（用户已知并接受；现状缓解项：15min/5 次锁定 + 登录日志 + `pn_session` HttpOnly/SameSite=Lax；后续可加 HTTPS）
+- 入口层成为新单点（BR-R7；BR-5 的直链方案已保证入口不可用时已入库内容仍可播）；现状入口网关为独立进程 `pandanexus-gateway`，中枢停机时 `/emby` 反代与 `/play` 换链照常，已实测降级演练通过
+- 公网暴露面与弱口令叠加；暴露面清单自动探测尚未接线，现状依赖人工维护 + 启动 seed
+- 反代若错误改写 302 或缓冲播放流，会破坏「流量走 115」（现状 gateway 原样透传 Emby 302，不代理播放载荷，实测通过）
