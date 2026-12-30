@@ -765,6 +765,7 @@ func verifyBR3(ctx context.Context, st *store.Store, v *verifier, root string) {
 func verifyBR4(ctx context.Context, st *store.Store, v *verifier, root string) {
 	fmt.Println("BR-4 元数据刮削")
 	verifyBR4Assets(ctx, st, v, root)
+	verifyBR4Aggregate(ctx, st, v, root)
 	fakeScraper := &metadata.FakeScraper{
 		Cards: map[int64]metadata.Card{
 			157336: {TMDBID: 157336, Kind: "movie", Title: "星际穿越", OriginalTitle: "Interstellar", Year: 2014,
@@ -927,6 +928,78 @@ func verifyBR4Assets(ctx context.Context, st *store.Store, v *verifier, root str
 			!fileExists(filepath.Join(dir2, metadata.StillFileName(1, "jpg"))),
 		fmt.Sprintf("state=%s err=%v", res2.State, err2))
 
+}
+
+// verifyBR4Aggregate 校验 BR-4 的「剧集级图片按剧聚合写一次」。
+//
+// 背景：BR-3/BR-4 把分集建模成「每集一个 media_item、kind=series」，同一部剧的每个分集
+// 都会把剧集根目录的 tvshow.nfo/海报/背景/logo/剧照/演员头像走一遍写盘流程。聚合后：
+// 剧集级文件只读盘一次（后续分集零读盘命中），分集 nfo 仍各写各的；
+// 同时不牺牲「内容变了照样更新」与「外部手改仍被纠正」两个语义。
+func verifyBR4Aggregate(ctx context.Context, st *store.Store, v *verifier, root string) {
+	base := metadata.Card{
+		Kind: "series", TMDBID: 74747, Title: "聚合验证剧", OriginalTitle: "Agg Show",
+		Year: 2016, Overview: "用于验证剧集级图片按剧聚合写一次的测试剧。",
+		Genres: []string{"喜剧"}, Language: "zh", Country: "CN",
+		Poster: []byte("poster-bytes"), Fanart: []byte("fanart-bytes"),
+		Logo:   metadata.Asset{Name: "clearlogo.png", Data: []byte("logo-bytes")},
+		Stills: []metadata.Asset{{Name: "fanart_2.jpg", Data: []byte("still-bytes")}},
+		PersonImages: []metadata.Asset{
+			{Dir: "person", Name: "演员甲.jpg", Data: []byte("face-bytes")},
+		},
+	}
+	mk := func(ep int) metadata.Card {
+		c := base
+		c.Season, c.Episode = 1, ep
+		return c
+	}
+	fc := metadata.NewFingerprintCache()
+	dirRel := "电视剧/综艺/聚合验证剧 (2016)"
+
+	if _, err := metadata.WriteWithCache(root, dirRel, "", mk(1), nil, fc); err != nil {
+		v.check("BR-4", "剧集级图片按剧聚合写一次（首集落盘）", false, err.Error())
+		return
+	}
+	h1, m1 := fc.Stats()
+	if _, err := metadata.WriteWithCache(root, dirRel, "", mk(2), nil, fc); err != nil {
+		v.check("BR-4", "剧集级图片按剧聚合写一次（多集连写）", false, err.Error())
+		return
+	}
+	h2, m2 := fc.Stats()
+	// 剧集级文件 7 个（tvshow.nfo/poster/season01-poster/fanart/logo/剧照/演员头像）
+	// ⇒ 第二集应 7 次零读盘命中、只读盘 1 次（新的分集 nfo）。
+	v.check("BR-4", "剧集级图片按剧聚合写一次（第二集不再重复读盘剧级文件）",
+		h2-h1 == 7 && m2-m1 == 1,
+		fmt.Sprintf("hits=%d misses=%d", h2-h1, m2-m1))
+
+	dir := filepath.Join(root, filepath.FromSlash(dirRel))
+	v.check("BR-4", "剧集级文件（剧集 nfo/海报/背景/logo/剧照/演员头像）真实落盘",
+		fileExists(filepath.Join(dir, "tvshow.nfo")) &&
+			fileExists(filepath.Join(dir, "poster.jpg")) &&
+			fileExists(filepath.Join(dir, "fanart.jpg")) &&
+			fileExists(filepath.Join(dir, metadata.LogoFileName("png"))) &&
+			fileExists(filepath.Join(dir, metadata.StillFileName(1, "jpg"))) &&
+			fileExists(filepath.Join(dir, metadata.PersonFileName("演员甲", "jpg"))))
+
+	// 内容变化仍要更新（聚合不能牺牲更新能力）。
+	upd := mk(3)
+	upd.Poster = []byte("poster-bytes-v2")
+	res3, err := metadata.WriteWithCache(root, dirRel, "", upd, nil, fc)
+	changed := err == nil && containsStr(res3.Written, "poster.jpg")
+	if changed {
+		got, rerr := os.ReadFile(filepath.Join(dir, "poster.jpg"))
+		changed = rerr == nil && string(got) == "poster-bytes-v2"
+	}
+	v.check("BR-4", "聚合写盘不牺牲更新能力（内容变化仍重写）", changed)
+}
+
+func containsStr(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------- BR-5 ----------

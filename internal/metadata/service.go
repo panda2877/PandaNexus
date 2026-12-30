@@ -76,6 +76,10 @@ type Overview struct {
 	StateCounts map[string]int `json:"state_counts,omitempty"`
 	// MissingByKind 是缺失元数据按类型的分布（BR-4.4：区分「源断供」与「网络故障」）。
 	MissingByKind map[string]int `json:"missing_by_kind,omitempty"`
+	// WriteHits / WriteMisses 是写盘指纹统计：hits = 零读盘跳过（同一部剧的多个分集
+	// 不再重复读盘比对剧集级文件），misses = 需要读盘比对（首次写、内容变化、磁盘被外部改动）。
+	WriteHits   int `json:"write_hits"`
+	WriteMisses int `json:"write_misses"`
 }
 
 // Service 是刮削服务（BR-4）：串行队列 + 挂起/恢复 + 缺失标记 + 字段级锁定。
@@ -94,6 +98,10 @@ type Service struct {
 	alerted   bool
 	queue     []Request
 	trigger   chan struct{}
+
+	// fingerprints 是写盘指纹缓存（BR-4：剧集级图片按剧聚合写一次）。
+	// 同一剧的多个分集不再把剧集根目录的 nfo/海报/剧照/logo/演员头像反复读盘比对。
+	fingerprints *FingerprintCache
 }
 
 // NewService 构造刮削服务。
@@ -101,7 +109,16 @@ func NewService(st *store.Store, scraper Scraper, cfg Config) *Service {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Service{st: st, scraper: scraper, cfg: cfg, trigger: make(chan struct{}, 1)}
+	return &Service{st: st, scraper: scraper, cfg: cfg, trigger: make(chan struct{}, 1), fingerprints: NewFingerprintCache()}
+}
+
+// FingerprintStats 返回写盘指纹缓存的统计：命中（零读盘跳过）与未命中（需要读盘比对）次数。
+// 用于观测「剧集级文件是否真的按剧聚合只写一次」。
+func (s *Service) FingerprintStats() (hits, misses int) {
+	if s == nil {
+		return 0, 0
+	}
+	return s.fingerprints.Stats()
 }
 
 // SetProber 设置出网探测实现（用于挂起后的自动恢复探测）。
@@ -380,7 +397,7 @@ func (s *Service) run(ctx context.Context, req Request, taskID int64, start time
 		}
 	}
 
-	wres, werr := Write(s.cfg.Root, req.DirRel, req.EpisodeDir, card, locked)
+	wres, werr := WriteWithCache(s.cfg.Root, req.DirRel, req.EpisodeDir, card, locked, s.fingerprints)
 	if werr != nil {
 		// 落盘失败 → write_error：元数据拿到了但没写下去，与源断供是两回事（BR-4.4）
 		_ = s.st.InsertMetadataMissing(ctx, req.MediaItemID, "write_error: "+werr.Error(), store.MissingKindWriteError)
@@ -525,6 +542,7 @@ func (s *Service) notifyScraped(ctx context.Context, mediaItemID int64) {
 // Overview 汇总 BR-4 统计（命中率为 BR-A4 口径：已进入刮削阶段的条目中成功写入元数据的比例）。
 func (s *Service) Overview(ctx context.Context) (Overview, error) {
 	ov := Overview{Enabled: true, Source: "tmdb", QueueLen: len(s.Queue()), Suspended: s.Suspended()}
+	ov.WriteHits, ov.WriteMisses = s.FingerprintStats()
 	if s.st == nil {
 		return ov, nil
 	}

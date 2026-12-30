@@ -47,6 +47,7 @@ func (s *Server) handleAPIMetadataOverview(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		ov = got
+		ov.WriteHits, ov.WriteMisses = svc.FingerprintStats()
 	} else if s.st != nil {
 		// 未配置 API Key：仍给出缺失条目等可观测信息（BR-4.4）。
 		if n, err := s.st.CountMetadataMissing(r.Context()); err == nil {

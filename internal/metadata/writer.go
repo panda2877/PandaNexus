@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log"
@@ -61,6 +62,16 @@ func WriteDir(root, dirRel string, c Card, locked map[string]string) (WriteResul
 //
 // 幂等：内容相同不重写；任何失败不产生半截文件（临时文件 + 原子 rename）。
 func Write(root, dirRel, episodeDir string, c Card, locked map[string]string) (WriteResult, error) {
+	return WriteWithCache(root, dirRel, episodeDir, c, locked, nil)
+}
+
+// WriteWithCache 与 Write 相同，但可传入写盘指纹缓存：同一路径的相同内容只真正写一次，
+// 后续重复写不再读整份文件比对（BR-4：剧集级图片按剧聚合写一次——同一剧的多个分集
+// 不再把剧集根目录的 nfo/海报/剧照/logo/演员头像反复读盘比对）。
+//
+// 语义与 Write 一致：内容相同不重写、内容变了照样更新、外部手改仍会被纠正；
+// fc 传 nil 时退化为 Write 的原始行为（每次读盘比对）。
+func WriteWithCache(root, dirRel, episodeDir string, c Card, locked map[string]string, fc *FingerprintCache) (WriteResult, error) {
 	var res WriteResult
 	if strings.TrimSpace(c.Title) == "" {
 		return res, ErrEmptyCard
@@ -124,7 +135,7 @@ func Write(root, dirRel, episodeDir string, c Card, locked map[string]string) (W
 	}
 
 	for _, it := range items {
-		changed, err := writeAtomicFile(it.dir, it.name, it.data)
+		changed, err := writeAtomicFileCached(it.dir, it.name, it.data, fc)
 		if err != nil {
 			return res, err
 		}
@@ -152,7 +163,7 @@ func Write(root, dirRel, episodeDir string, c Card, locked map[string]string) (W
 				continue
 			}
 		}
-		changed, err := writeAtomicFile(target, a.Name, a.Data)
+		changed, err := writeAtomicFileCached(target, a.Name, a.Data, fc)
 		if err != nil {
 			log.Printf("metadata: 附加图片落地失败 %s: %v", a.label(), err)
 			res.AssetErrors = append(res.AssetErrors, a.label()+": "+err.Error())
@@ -215,8 +226,36 @@ func safeRel(rel string) (string, error) {
 
 // writeAtomicFile 原子写文件：临时文件 + fsync + rename；内容相同返回 changed=false。
 func writeAtomicFile(dir, name string, data []byte) (changed bool, err error) {
+	return writeAtomicFileCached(dir, name, data, nil)
+}
+
+// writeAtomicFileCached 是 writeAtomicFile 的带缓存版本。
+//
+// 语义与 writeAtomicFile 完全一致（内容相同不重写、内容变了照样重写、原子写不产生
+// 半截文件），只多一条快捷路径：**指纹与磁盘 size/mtime 都吻合**时直接判定
+// 「无需重写」，省掉一次整文件读盘 + 逐字节比对。
+//
+// 为什么这样切：BR-3/BR-4 把分集建模成「每集一个 media_item、kind=series」，同一部剧的
+// 每个分集都会把剧集根目录的 nfo/海报/剧照/logo/演员头像走一遍写盘流程（线上实测
+// 181 分集 ≈ 2000 次读盘比对）。指纹只认「我们自己刚写下的那份内容」，因此：
+//   - 内容变了（TMDB 更新元数据）⇒ 指纹不同 ⇒ 正常写盘，更新照旧；
+//   - 磁盘被外部手改 ⇒ size/mtime 对不上 ⇒ 退回读盘比对，仍会纠正回去。
+func writeAtomicFileCached(dir, name string, data []byte, fc *FingerprintCache) (changed bool, err error) {
 	full := filepath.Join(dir, name)
-	if old, err := os.ReadFile(full); err == nil && string(old) == string(data) {
+	sum := fingerprintOf(data)
+	if fc != nil {
+		if fp, ok := fc.get(full); ok && fp.hash == sum {
+			if size, mtime, ok := statFingerprint(full); ok && size == fp.size && mtime == fp.mtime {
+				fc.noteHit()
+				return false, nil
+			}
+		}
+	}
+	fc.noteMiss()
+	if old, err := os.ReadFile(full); err == nil && bytes.Equal(old, data) {
+		// 内容相同：不重写，但记下当前指纹（下次同内容即可零读盘跳过）。
+		size, mtime, _ := statFingerprint(full)
+		fc.set(full, fileFingerprint{hash: sum, size: size, mtime: mtime})
 		return false, nil
 	}
 	tmp := filepath.Join(dir, "."+name+".tmp")
@@ -242,5 +281,7 @@ func writeAtomicFile(dir, name string, data []byte) (changed bool, err error) {
 		os.Remove(tmp)
 		return false, err
 	}
+	size, mtime, _ := statFingerprint(full)
+	fc.set(full, fileFingerprint{hash: sum, size: size, mtime: mtime})
 	return true, nil
 }

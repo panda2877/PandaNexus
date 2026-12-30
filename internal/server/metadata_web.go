@@ -27,6 +27,7 @@ func init() {
   <div class="card"><div class="sub">队列</div><div class="big">{{.Ov.QueueLen}}</div><div class="sub">待刮削</div></div>
   <div class="card"><div class="sub">锁定字段</div><div class="big">{{.Ov.LockedFields}}</div><div class="sub">人工修正</div></div>
   <div class="card"><div class="sub">平均耗时</div><div class="big">{{.Ov.AvgElapsedMS}}ms</div><div class="sub">命中 {{.Ov.Hits}} / {{.Ov.TotalScrapes}}</div></div>
+  <div class="card"><div class="sub">剧集级文件按剧聚合</div><div class="big">{{.Ov.WriteHits}}</div><div class="sub">零读盘跳过 / 读盘比对 {{.Ov.WriteMisses}}</div></div>
 </div>
 
 <div class="card">
