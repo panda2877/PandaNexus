@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -65,4 +66,35 @@ func (s *Store) InsertProbeRecordAt(ctx context.Context, p ProbeRecord, createdA
 		`INSERT INTO probe_record (round_id, target, kind, result, elapsed_ms, detail, raw, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.RoundID, p.Target, p.Kind, p.Result, p.ElapsedMS, p.Detail, p.Raw, createdAt.UTC().Format(time.RFC3339Nano))
 	return err
+}
+
+// CountProbeRecordsByDay 统计 [fromDay,toDay]（YYYYMMDD）内每天写入的 probe_record 条数，
+// 返回 key 为 YYYYMMDD 的计数表。供 BR-11.3 导出健康摘要时核对与 probe_record 的一致性。
+func (s *Store) CountProbeRecordsByDay(ctx context.Context, fromDay, toDay string) (map[string]int, error) {
+	if err := s.ensureProbeRecordTable(ctx); err != nil {
+		return nil, err
+	}
+	conv := func(d string) string {
+		if len(d) == 8 {
+			return d[:4] + "-" + d[4:6] + "-" + d[6:]
+		}
+		return d
+	}
+	from, to := conv(fromDay), conv(toDay)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT substr(created_at, 1, 10) AS d, COUNT(*) FROM probe_record WHERE substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ? GROUP BY d`, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var d string
+		var n int
+		if err := rows.Scan(&d, &n); err != nil {
+			return nil, err
+		}
+		out[strings.ReplaceAll(d, "-", "")] = n
+	}
+	return out, rows.Err()
 }

@@ -173,6 +173,11 @@ func (s *Server) prepareHealth() {
 			s.healthMu.Unlock()
 		},
 	}
+	// BR-11.1：周期巡检每轮产出报告轮次，经 RoundReporter 接口注入 report.Service
+	// （health 不反向依赖 server；report 目录由 prepareWeb 按 cfg.Data.Dir 初始化）。
+	if s.report != nil {
+		loopCfg.Reporter = s.report
+	}
 	s.healthLoop = health.NewProbeLoop(s.alerts, specs, loopCfg)
 }
 

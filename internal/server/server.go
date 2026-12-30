@@ -163,6 +163,9 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("GET /onboard", s.withAuth(s.handleOnboardPage))
 	s.mux.HandleFunc("GET /reports", s.withAuth(s.handleReportsPage))
 	s.mux.HandleFunc("GET /reports/export", s.withAuth(s.handleReportExport))
+	// BR-11.2/11.3 报告按日/按服务回看与健康摘要导出（REST，需会话；匿名 401）。
+	s.mux.HandleFunc("GET /api/v1/reports/day", s.withAuth(s.handleAPIReportDay))
+	s.mux.HandleFunc("GET /api/v1/reports/export", s.withAuth(s.handleAPIReportExport))
 
 	// BR-3 整理与分类：REST API + SSR 页面。
 	s.registerOrganizeRoutes()

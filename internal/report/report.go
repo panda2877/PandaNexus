@@ -76,8 +76,9 @@ type Round struct {
 	Summary   map[string]any `json:"summary,omitempty"`
 }
 
-// rawLine 是 raw 层的一行（按天分档 jsonl.gz）。
-type rawLine struct {
+// RawLine 是 raw 层的一行（按天分档 jsonl.gz）。
+// 导出给 API/CLI 回看使用（字段语义不绑定具体存储格式，BR-R6）。
+type RawLine struct {
 	RoundID   string `json:"round_id"`
 	TS        string `json:"ts"`
 	Target    string `json:"target"`
@@ -150,16 +151,16 @@ func (s *Service) AppendRound(ctx context.Context, r Round) error {
 	return s.EnforceRetention(ctx)
 }
 
-func linesOf(r Round) []rawLine {
-	out := make([]rawLine, 0, len(r.Items))
+func linesOf(r Round) []RawLine {
+	out := make([]RawLine, 0, len(r.Items))
 	for _, it := range r.Items {
-		out = append(out, rawLine{
+		out = append(out, RawLine{
 			RoundID: r.ID, TS: r.StartedAt, Target: it.Target, Kind: it.Kind,
 			Result: it.Result, ElapsedMS: it.ElapsedMS, Detail: it.Detail, Raw: it.Raw,
 		})
 	}
 	if len(out) == 0 {
-		out = append(out, rawLine{RoundID: r.ID, TS: r.StartedAt, Target: "round", Kind: "summary", Result: "ok"})
+		out = append(out, RawLine{RoundID: r.ID, TS: r.StartedAt, Target: "round", Kind: "summary", Result: "ok"})
 	}
 	return out
 }
@@ -174,8 +175,12 @@ func countNotOK(items []Item) int {
 	return n
 }
 
-// ReadDay 按日回看原始记录（BR-11.2），可按服务过滤。
-func (s *Service) ReadDay(day, service string) ([]rawLine, error) {
+// ReadDay 按日回看原始记录（BR-11.2），可按服务（探测目标名）过滤。
+func (s *Service) ReadDay(day, service string) ([]RawLine, error) {
+	if !validDay(day) {
+		return nil, fmt.Errorf("report: 非法日期 %q（应为 YYYYMMDD）", day)
+	}
+	service = strings.TrimSpace(service)
 	p := filepath.Join(s.cfg.Dir, "raw", day+".jsonl.gz")
 	f, err := os.Open(p)
 	if err != nil {
@@ -187,7 +192,7 @@ func (s *Service) ReadDay(day, service string) ([]rawLine, error) {
 		return nil, err
 	}
 	defer gz.Close()
-	var out []rawLine
+	var out []RawLine
 	sc := bufio.NewScanner(gz)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -195,7 +200,7 @@ func (s *Service) ReadDay(day, service string) ([]rawLine, error) {
 		if line == "" {
 			continue
 		}
-		var rl rawLine
+		var rl RawLine
 		if err := json.Unmarshal([]byte(line), &rl); err != nil {
 			continue
 		}
@@ -207,16 +212,39 @@ func (s *Service) ReadDay(day, service string) ([]rawLine, error) {
 	return out, sc.Err()
 }
 
-// Export 导出指定时间段的健康摘要（BR-11.3），支持 json 与 md 两种形式。
-func (s *Service) Export(fromDay, toDay, format string) ([]byte, error) {
+// Export 导出指定时间段的健康摘要（BR-11.3），支持 json 与 md 两种形式；
+// service 非空时只统计该服务（探测目标名）的记录。导出结构面向语义而非存储细节（BR-R6）：
+// 只含日期、探测计数、轮次数、失败/无信号、耗时统计与各服务计数；
+// 当服务实例带库时额外附 probe_records（该日 probe_record 条数）供核对落库一致性。
+func (s *Service) Export(fromDay, toDay, format, service string) ([]byte, error) {
+	if !validDay(fromDay) || !validDay(toDay) {
+		return nil, fmt.Errorf("report: 非法日期范围 %q ~ %q（应为 YYYYMMDD）", fromDay, toDay)
+	}
+	if fromDay > toDay {
+		return nil, fmt.Errorf("report: 起始日 %s 晚于截止日 %s", fromDay, toDay)
+	}
+	service = strings.TrimSpace(service)
 	type dayAgg struct {
-		Day      string         `json:"day"`
-		Total    int            `json:"total"`
-		Failed   int            `json:"failed"`
-		ByTarget map[string]int `json:"by_target"`
+		Day          string         `json:"day"`
+		Total        int            `json:"total"`
+		Rounds       int            `json:"rounds"`
+		Failed       int            `json:"failed"`
+		NoSignal     int            `json:"no_signal"`
+		AvgElapsedMS int64          `json:"avg_elapsed_ms"`
+		MaxElapsedMS int64          `json:"max_elapsed_ms"`
+		ByTarget     map[string]int `json:"by_target"`
+		ProbeRecords *int           `json:"probe_records,omitempty"`
+	}
+	// probe_record 一致性核对：仅全量导出（未按服务过滤）时附上按日条数，
+	// 因为 probe_record 的 target 口径与 report raw 的 target 可能不完全一致（如媒体链路探测）。
+	var probeByDay map[string]int
+	if service == "" && s.st != nil {
+		if m, err := s.st.CountProbeRecordsByDay(context.Background(), fromDay, toDay); err == nil {
+			probeByDay = m
+		}
 	}
 	days, err := s.rawDays()
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
 	var aggs []dayAgg
@@ -224,29 +252,56 @@ func (s *Service) Export(fromDay, toDay, format string) ([]byte, error) {
 		if d < fromDay || d > toDay {
 			continue
 		}
-		lines, err := s.ReadDay(d, "")
+		lines, err := s.ReadDay(d, service)
 		if err != nil {
 			continue
 		}
+		roundSet := map[string]struct{}{}
 		a := dayAgg{Day: d, Total: len(lines), ByTarget: map[string]int{}}
+		var elapsedSum int64
 		for _, l := range lines {
 			a.ByTarget[l.Target]++
+			if l.RoundID != "" {
+				roundSet[l.RoundID] = struct{}{}
+			}
 			if l.Result != "ok" {
 				a.Failed++
+			}
+			if l.Result == "no_signal" {
+				a.NoSignal++
+			}
+			elapsedSum += l.ElapsedMS
+			if l.ElapsedMS > a.MaxElapsedMS {
+				a.MaxElapsedMS = l.ElapsedMS
+			}
+		}
+		a.Rounds = len(roundSet)
+		if a.Total > 0 {
+			a.AvgElapsedMS = elapsedSum / int64(a.Total)
+		}
+		if probeByDay != nil {
+			if n, ok := probeByDay[d]; ok {
+				nn := n
+				a.ProbeRecords = &nn
 			}
 		}
 		aggs = append(aggs, a)
 	}
-	switch strings.ToLower(format) {
+	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "", "json":
 		b, err := json.MarshalIndent(map[string]any{
-			"from": fromDay, "to": toDay, "days": aggs, "generated_at": s.cfg.Now().UTC().Format(time.RFC3339),
+			"from": fromDay, "to": toDay, "service": service,
+			"days": aggs, "generated_at": s.cfg.Now().UTC().Format(time.RFC3339),
 		}, "", "  ")
 		return append(b, '\n'), err
 	case "md", "markdown":
 		var b strings.Builder
-		b.WriteString(fmt.Sprintf("# 健康摘要 %s ~ %s\n\n", fromDay, toDay))
-		b.WriteString("| 日期 | 探测数 | 失败数 | 各服务计数 |\n|---|---|---|---|\n")
+		title := fmt.Sprintf("# 健康摘要 %s ~ %s\n\n", fromDay, toDay)
+		if service != "" {
+			title = fmt.Sprintf("# 健康摘要 %s ~ %s（服务 %s）\n\n", fromDay, toDay, service)
+		}
+		b.WriteString(title)
+		b.WriteString("| 日期 | 探测数 | 轮次数 | 失败数 | 无信号 | 平均耗时ms | 最大耗时ms | 各服务计数 |\n|---|---|---|---|---|---|---|---|\n")
 		for _, a := range aggs {
 			var parts []string
 			keys := make([]string, 0, len(a.ByTarget))
@@ -257,12 +312,22 @@ func (s *Service) Export(fromDay, toDay, format string) ([]byte, error) {
 			for _, k := range keys {
 				parts = append(parts, fmt.Sprintf("%s=%d", k, a.ByTarget[k]))
 			}
-			b.WriteString(fmt.Sprintf("| %s | %d | %d | %s |\n", a.Day, a.Total, a.Failed, strings.Join(parts, " ")))
+			b.WriteString(fmt.Sprintf("| %s | %d | %d | %d | %d | %d | %d | %s |\n",
+				a.Day, a.Total, a.Rounds, a.Failed, a.NoSignal, a.AvgElapsedMS, a.MaxElapsedMS, strings.Join(parts, " ")))
 		}
 		return []byte(b.String()), nil
 	default:
 		return nil, fmt.Errorf("report: 不支持的导出格式 %q", format)
 	}
+}
+
+// validDay 校验日档格式 YYYYMMDD（同时防止 ReadDay 拼出越界路径）。
+func validDay(d string) bool {
+	if len(d) != 8 {
+		return false
+	}
+	_, err := time.Parse("20060102", d)
+	return err == nil
 }
 
 // ---------- 配置快照（BR-11.4） ----------
@@ -411,7 +476,7 @@ func (s *Service) EnforceRetention(_ context.Context) error {
 
 // ---------- 工具 ----------
 
-func appendGzipJSONL(path string, lines []rawLine) error {
+func appendGzipJSONL(path string, lines []RawLine) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

@@ -3,10 +3,12 @@ package health
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"pandanexus/internal/report"
 	"pandanexus/internal/store"
 )
 
@@ -263,4 +265,55 @@ func TestFirstFailureAndDurationSkipsNoSignal(t *testing.T) {
 	if err != nil || first.Before(beforeFailed) || dur < 0 {
 		t.Fatalf("应返回 failed 记录的首次失败时间: first=%v before=%v dur=%v err=%v", first, beforeFailed, dur, err)
 	}
+}
+
+func TestProbeLoopEmitsReportRound(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	rep := report.NewService(nil, report.Config{Dir: dir})
+	l := NewProbeLoop(nil, []ProbeSpec{
+		{Name: "svc-a", Kind: KindAlive, Prober: func(context.Context) ProbeResult {
+			return ProbeResult{Result: ResultOK, ElapsedMS: 12, Detail: "ok", Raw: "HTTP 200 raw-body"}
+		}},
+		{Name: "svc-b", Kind: KindDeep, Prober: func(context.Context) ProbeResult {
+			return ProbeResult{Result: ResultTimeout, ElapsedMS: 3000, Detail: "超时", Raw: "dial timeout raw"}
+		}},
+	}, LoopConfig{Reporter: rep})
+	l.RunOnce(ctx)
+	l.RunOnce(ctx)
+
+	day := time.Now().UTC().Format("20060102")
+	lines, err := rep.ReadDay(day, "svc-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("svc-b lines=%d want 2 (one per RunOnce)", len(lines))
+	}
+	if lines[0].Raw != "dial timeout raw" || lines[0].ElapsedMS != 3000 || lines[0].Detail != "超时" || lines[0].Kind != KindDeep {
+		t.Errorf("report raw line lost probe detail: %+v", lines[0])
+	}
+	all, err := rep.ReadDay(day, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, ln := range all {
+		ids[ln.RoundID] = true
+	}
+	if len(ids) != 2 {
+		t.Errorf("round IDs not unique across two RunOnce: %v", ids)
+	}
+	for id := range ids {
+		if !strings.HasPrefix(id, "health-") {
+			t.Errorf("unexpected round id %q", id)
+		}
+	}
+	// 未注入 Reporter 时不写报告。
+	dir2 := t.TempDir()
+	_ = dir2
+	l2 := NewProbeLoop(nil, []ProbeSpec{{Name: "x", Kind: KindAlive, Prober: func(context.Context) ProbeResult {
+		return ProbeResult{Result: ResultOK, Detail: "ok"}
+	}}}, LoopConfig{})
+	l2.RunOnce(ctx)
 }
