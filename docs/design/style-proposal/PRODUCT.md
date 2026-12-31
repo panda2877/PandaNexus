@@ -32,7 +32,7 @@ Technical / Bold / Precise
 - Source: user: 原型允许假数据（prd.md 原型使用提示第 4 条），所有示意样机统一标「原型示意数据」。
 
 ## Missing facts
-- 暗色与暖纸两套基调最终选哪套作为默认生产皮肤: [NEEDS INPUT]（本轮同时交付并支持页面内一键切换）。
+- 暗色与暖纸两套基调最终选哪套作为默认生产皮肤: 已定「暗夜机箱」（2026-12-31 用户拍板，已落地到生产 SSR）。
 - 是否保留 icon.svg 青蓝作为品牌色: [NEEDS INPUT]（本轮暂以信号橙为主动作色）。
 
 ## Working assumptions
