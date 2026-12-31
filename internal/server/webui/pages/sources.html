@@ -1,0 +1,107 @@
+<style>
+  .sources-stack > * + * { margin-top: 14px; }
+  .ch-tag-list { display: flex; flex-wrap: wrap; gap: 4px; }
+</style>
+
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">BUS-A 01A // SOURCE CHANNELS</div>
+    <h1>来源状态</h1>
+    <p>来源清单可插拔：停用后不参与下一次检索但保留在清单中；失效来源显式标记，不自动删除。空结果不判失效，连续失败达到阈值才标「已失效」。</p>
+  </div>
+  <div class="ops">
+    <a class="btn" href="/sources">手动刷新</a>
+    <a class="btn btn-pri" href="/search">去搜盘</a>
+  </div>
+</div>
+
+<div class="sources-stack" style="margin-top:14px">
+  {{if .Msg}}
+  <div class="alert-bar {{if .MsgBad}}ab-crit{{else}}ab-ok{{end}}" role="status">
+    <b>{{if .MsgBad}}操作未生效{{else}}状态回报{{end}}</b>
+    <span class="{{if .MsgBad}}err{{else}}ok{{end}}">{{.Msg}}</span>
+  </div>
+  {{end}}
+
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title"><span class="sq pri"></span>SOURCE MATRIX // 检索来源列表</div>
+      <div class="p-meta">{{len .Sources}} CHANNELS</div>
+    </div>
+    {{if .Sources}}
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>来源名</th><th>类型</th><th>支持渠道</th><th>启停</th><th>健康状态</th><th>连续失败</th><th>最近成功</th><th>最近失败原因</th><th>最近检查</th><th>操作</th></tr>
+        </thead>
+        <tbody>
+          {{range .Sources}}
+          <tr>
+            <td><div class="u-name">{{.Name}}</div>{{if .Tags}}<div class="u-sub">{{.Tags}}</div>{{end}}</td>
+            <td><code>{{.Kind}}</code></td>
+            <td>
+              {{if .SupportedChannels}}<div class="ch-tag-list">{{range .SupportedChannels}}<span class="tl tl-ns tl-plain">{{.}}</span>{{end}}</div>{{else}}<span class="mono">{{.Channels}}</span>{{end}}
+            </td>
+            <td>{{if .Enabled}}<span class="lamp ok"><span class="sq ok"></span>启用</span>{{else}}<span class="lamp ns"><span class="sq ns"></span>停用</span>{{end}}</td>
+            <td>{{if eq .Status "ok"}}<span class="tl tl-ok">{{.StatusLabel}}</span>{{else if eq .Status "degraded"}}<span class="tl tl-warn">{{.StatusLabel}}</span>{{else if eq .Status "failed"}}<span class="tl tl-crit">{{.StatusLabel}}</span>{{else}}<span class="tl tl-ns">{{.StatusLabel}}</span>{{end}}</td>
+            <td class="num">{{.FailCount}}</td>
+            <td class="mono">{{if .LastOKAt}}<span title="{{.LastOKAt}}">{{uiTime .LastOKAt}}</span>{{else}}—{{end}}</td>
+            <td>{{if .LastError}}<span class="bad">{{.LastError}}</span>{{else}}—{{end}}</td>
+            <td class="mono">{{if .LastCheckedAt}}<span title="{{.LastCheckedAt}}">{{uiTime .LastCheckedAt}}</span>{{else}}—{{end}}</td>
+            <td>
+              <div class="ops">
+                {{if .Enabled}}
+                <form class="inline" method="post" action="/sources/toggle" data-confirm="确认停用来源 {{.Name}}？停用后不参与下一次检索。"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="enabled" value="false"><button type="submit" class="btn btn-sm">停用</button></form>
+                {{else}}
+                <form class="inline" method="post" action="/sources/toggle"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="enabled" value="true"><button type="submit" class="btn btn-sm">启用</button></form>
+                {{end}}
+                <form class="inline" method="post" action="/sources/check"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="btn btn-sm">检查</button></form>
+              </div>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="p-body"><div class="empty"><b>暂无来源配置</b>暂无来源配置。请在 config.yaml 的 search.sources 中添加来源后重启。</div></div>
+    {{end}}
+    <div class="p-foot">优先级与启停即时生效；手动「检查」会触发一次真实来源探测并记录耗时。</div>
+  </div>
+
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title">上游来源变更提示</div>
+      <form class="inline" method="post" action="/sources/upstream/sync"><button type="submit" class="btn btn-pri btn-sm">立即同步</button></form>
+    </div>
+    <div class="p-body" style="border-bottom:1px solid var(--border)">
+      <p class="sub" style="margin:0">低频订阅上游仓库 commit（默认每 {{.UpstreamIntervalHours}} 小时同步，当前 {{.UpstreamFeeds}} 个订阅源），只产出新增源 / 移除源 / 修复源提示，不自动改代码。{{if .UpstreamLastSync}}<span class="mono">上次同步：{{.UpstreamLastSync}}</span>{{end}}</p>
+      {{if .UpstreamLastErr}}<p class="f-err" style="margin:6px 0 0">上次同步异常：{{.UpstreamLastErr}}</p>{{end}}
+    </div>
+    {{if .UpstreamNotices}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>时间</th><th>仓库</th><th>类型</th><th>插件</th><th>标题</th><th>commit</th><th>操作</th></tr></thead>
+        <tbody>
+          {{range .UpstreamNotices}}
+          <tr>
+            <td class="mono">{{if .SeenAt}}<span title="{{.SeenAt}}">{{uiTime .SeenAt}}</span>{{else}}—{{end}}</td>
+            <td class="mono">{{.Repo}}</td>
+            <td><span class="{{uiBadge .Kind}}">{{.KindLabel}}</span></td>
+            <td>{{if .Plugin}}<code>{{.Plugin}}</code>{{else}}—{{end}}</td>
+            <td>{{.Title}}</td>
+            <td><code>{{.SHA}}</code></td>
+            <td>
+              {{if .Adopted}}<span class="tl tl-ok">已采纳</span>{{if .AdoptedName}} <code>{{.AdoptedName}}</code>{{end}}
+              {{else}}<form class="inline" method="post" action="/sources/upstream/adopt"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="btn btn-sm">采纳</button></form>{{end}}
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="p-body"><div class="empty"><b>暂无上游变更提示</b>点击「立即同步」拉取上游仓库最新提交。</div></div>
+    {{end}}
+  </div>
+</div>

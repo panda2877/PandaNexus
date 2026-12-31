@@ -1,0 +1,84 @@
+<style>
+  .history-stack > * + * { margin-top: 14px; }
+  .src-hist-list { min-width: 180px; }
+  .src-hist-row { margin-bottom: 4px; font-size: 12px; color: var(--fg-2); }
+  .src-hist-row:last-child { margin-bottom: 0; }
+</style>
+
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">BUS-A 01B // HISTORY TAPE</div>
+    <h1>历史</h1>
+    <p>检索历史（每次检索一条，可按历史重跑并新增记录）与入库历史（每次落地一条，手动粘贴记为「手动粘贴」）。</p>
+  </div>
+  <div class="ops">
+    <a class="btn" href="/history">手动刷新</a>
+    <a class="btn btn-pri" href="/search">发起新检索</a>
+  </div>
+</div>
+
+<div class="history-stack" style="margin-top:14px">
+  {{if .Msg}}<div class="alert-bar ab-ok" role="status"><b>操作回报</b><span>{{.Msg}}</span></div>{{end}}
+
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title"><span class="sq pri"></span>检索历史</div>
+      <div class="p-meta">全部 · {{len .Searches}} 次（最近 100 条）</div>
+    </div>
+    {{if .Searches}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>时间</th><th>关键词</th><th>筛选</th><th>来源</th><th>结果</th><th>耗时</th><th>每源状态</th><th>操作</th></tr></thead>
+        <tbody>
+          {{range .Searches}}
+          <tr>
+            <td class="mono">{{if .StartedAt}}<span title="{{.StartedAt}}">{{uiTime .StartedAt}}</span>{{else}}—{{end}}</td>
+            <td><div class="u-name">{{.Keyword}}</div></td>
+            <td class="sub">{{if .Type}}{{.Type}}{{else}}全部{{end}}{{if .Year}} · {{.Year}}{{end}}</td>
+            <td class="mono">{{.HitSources}}/{{.SourceCount}} 成功</td>
+            <td class="num">{{.Total}} 条</td>
+            <td class="num">{{.ElapsedMS}}ms</td>
+            <td>
+              <div class="src-hist-list">
+                {{range .Sources}}<div class="src-hist-row"><span class="{{uiLamp .Status}}"><span class="{{uiSq .Status}}"></span>{{.Source}}：{{.Status}}</span> · {{.Count}} 条{{if .Error}} · <span class="bad">{{.Error}}</span>{{end}}</div>{{end}}
+              </div>
+            </td>
+            <td><form class="inline" method="post" action="/search/rerun"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="btn btn-sm">重跑</button></form></td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="p-body"><div class="empty"><b>暂无检索历史</b>在搜盘页执行一次检索后，这里会记录关键词与各源状态。</div></div>{{end}}
+    <div class="p-foot">「重跑」使用原关键词与筛选条件重新检索，结果追加为新历史记录，不覆盖旧记录。</div>
+  </div>
+
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title"><span class="sq ok"></span>入库历史</div>
+      <div class="p-meta">LANDING LOG · 最近 100 条</div>
+    </div>
+    {{if .Landings}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>时间</th><th>片名 / 条目</th><th>来源</th><th>渠道类型</th><th>落地方式</th><th>任务</th><th>状态</th><th>原因</th><th>源链接</th></tr></thead>
+        <tbody>
+          {{range .Landings}}
+          <tr>
+            <td class="mono">{{if .At}}<span title="{{.At}}">{{uiTime .At}}</span>{{else}}—{{end}}</td>
+            <td><div class="u-name">{{.Title}}</div></td>
+            <td class="mono">{{.Source}}</td>
+            <td class="mono">{{.PanType}}</td>
+            <td>{{.LandingLabel}}</td>
+            <td class="mono">{{if .TaskID}}#{{.TaskID}}{{else}}—{{end}}</td>
+            <td><span class="{{uiBadge .State}}">{{.StateLabel}}</span></td>
+            <td>{{if .Reason}}{{.Reason}}{{else}}—{{end}}</td>
+            <td>{{if .RawURL}}<code>{{.RawURL}}</code>{{else}}—{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="p-body"><div class="empty"><b>暂无入库历史</b>提交转存或 115 云离线后，每次落地动作都会在此留痕。</div></div>{{end}}
+  </div>
+</div>
