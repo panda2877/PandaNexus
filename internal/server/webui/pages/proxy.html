@@ -57,9 +57,9 @@
   <div class="p-head"><div class="p-title">OPERATIONS // 探活与自愈</div><span class="p-meta">目标站真实请求判定</span></div>
   <div class="p-body">
     <div class="form-row">
-      <form class="inline" method="post" action="/proxy/probe"><button type="submit" class="btn btn-pri">立即探活</button></form>
-      <form class="inline" method="post" action="/proxy/recover"><button type="submit" class="btn">触发自愈（换节点）</button></form>
-      <form class="inline" method="post" action="/proxy/refresh"><button type="submit" class="btn">刷新订阅</button></form>
+      <form class="inline" method="post" action="/proxy/probe" data-busy="探活中…"><button type="submit" class="btn btn-pri">立即探活</button></form>
+      <form class="inline" method="post" action="/proxy/recover" data-busy="自愈换节点中…"><button type="submit" class="btn">触发自愈（换节点）</button></form>
+      <form class="inline" method="post" action="/proxy/refresh" data-busy="刷新订阅中…"><button type="submit" class="btn">刷新订阅</button></form>
     </div>
     <p class="sub" style="margin:10px 0 0">探活按「目标站真实请求」判定；自愈会依次切换候选节点直到目标站可达。</p>
   </div>
@@ -91,7 +91,7 @@
   <div class="panel">
     <div class="p-head"><div class="p-title">手动切换节点</div><span class="p-meta">POST /proxy/switch</span></div>
     <div class="p-body">
-      <form method="post" action="/proxy/switch">
+      <form method="post" action="/proxy/switch" data-busy="切换节点中…">
         <div class="field">
           <label for="sw-group">节点组 group</label>
           <input id="sw-group" type="text" name="group" list="proxy-groups" value="{{.Status.Managed}}" placeholder="组名" required>

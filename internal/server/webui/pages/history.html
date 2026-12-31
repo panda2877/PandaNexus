@@ -43,7 +43,7 @@
                 {{range .Sources}}<div class="src-hist-row"><span class="{{uiLamp .Status}}"><span class="{{uiSq .Status}}"></span>{{.Source}}：{{.Status}}</span> · {{.Count}} 条{{if .Error}} · <span class="bad">{{.Error}}</span>{{end}}</div>{{end}}
               </div>
             </td>
-            <td><form class="inline" method="post" action="/search/rerun"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="btn btn-sm">重跑</button></form></td>
+            <td><form class="inline" method="post" action="/search/rerun" data-busy="重跑中…"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="btn btn-sm">重跑</button></form></td>
           </tr>
           {{end}}
         </tbody>

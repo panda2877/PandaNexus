@@ -15,7 +15,7 @@
     <p>来源清单可插拔：停用后不参与下一次检索但保留在清单中；失效来源显式标记，不自动删除。空结果不判失效，连续失败达到阈值才标「已失效」。</p>
   </div>
   <div class="ops">
-    <form class="inline" method="post" action="/sources/upstream/sync"><button type="submit" class="btn btn-pri">立即同步</button></form>
+    <form class="inline" method="post" action="/sources/upstream/sync" data-busy="正在同步上游…" data-busy-panel="#src-sync-busy"><button type="submit" class="btn btn-pri">立即同步</button></form>
     <a class="btn" href="#upstream-notices">同步记录</a>
     <a class="btn" href="/sources">手动刷新</a>
     <a class="btn" href="/search">去搜盘</a>
@@ -23,6 +23,7 @@
 </div>
 
 <div class="sources-stack" style="margin-top:14px">
+  <div class="alert-bar ab-info busy-panel" id="src-sync-busy" hidden><span class="lamp-dot"></span><b>正在同步上游仓库…</b><span class="sub">已等待 <span data-busy-elapsed>0.0</span> 秒（最长约 60 秒），完成后页面自动刷新，请勿重复点击。</span></div>
   {{if .Msg}}
   <div class="alert-bar {{if .MsgBad}}ab-crit{{else}}ab-ok{{end}}" role="status">
     <b>{{if .MsgBad}}操作未生效{{else}}状态回报{{end}}</b>
@@ -62,7 +63,7 @@
                 {{else}}
                 <form class="inline" method="post" action="/sources/toggle"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="enabled" value="true"><button type="submit" class="btn btn-sm">启用</button></form>
                 {{end}}
-                <form class="inline" method="post" action="/sources/check"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="btn btn-sm">检查</button></form>
+                <form class="inline" method="post" action="/sources/check" data-busy="检查中…"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="btn btn-sm">检查</button></form>
               </div>
             </td>
           </tr>

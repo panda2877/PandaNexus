@@ -44,6 +44,12 @@ func TestSearchPageHitFirstFoldAndPasteModal(t *testing.T) {
 	if !strings.Contains(body, "upstream 503") {
 		t.Errorf("fault detail must still contain original error text")
 	}
+	// 结果筛选属性必须落在真实行上
+	for _, want := range []string{`data-rrow`, `data-result-filter`, `data-hit-group`, `id="search-busy-box"`, `data-busy-panel="#search-busy-box"`, `data-title="星际穿越 4K 国英双语"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("filter markup missing %q", want)
+		}
+	}
 	// 弹窗存在且默认不展开
 	if !strings.Contains(body, `<dialog id="paste-modal" class="modal" aria-labelledby="paste-modal-title">`) {
 		t.Errorf("paste modal should exist and be closed by default")

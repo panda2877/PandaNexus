@@ -138,16 +138,17 @@ func shortClock(raw string) string {
 
 func uiTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"uiZH":    uiZH,
-		"uiBadge": uiBadgeCls,
-		"uiLamp":  uiLampCls,
-		"uiSq":    uiSqCls,
-		"uiWPct":  uiWidthPct,
-		"uiBytes": uiHumanBytes,
-		"uiPct2":  func(v float64) string { return fmt.Sprintf("%.2f%%", v) },
-		"uiPct1":  func(v float64) string { return fmt.Sprintf("%.1f%%", v) },
-		"uiJoin":  strings.Join,
-		"uiTime":  localClock,
+		"uiZH":       uiZH,
+		"uiBadge":    uiBadgeCls,
+		"uiLamp":     uiLampCls,
+		"uiSq":       uiSqCls,
+		"uiWPct":     uiWidthPct,
+		"uiBytes":    uiHumanBytes,
+		"uiSizeText": uiSizeText,
+		"uiPct2":     func(v float64) string { return fmt.Sprintf("%.2f%%", v) },
+		"uiPct1":     func(v float64) string { return fmt.Sprintf("%.1f%%", v) },
+		"uiJoin":     strings.Join,
+		"uiTime":     localClock,
 	}
 }
 
@@ -263,4 +264,17 @@ func handleStaticFavicon(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/svg+xml")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	_, _ = w.Write([]byte(mustWebUIAsset("webui/static/favicon.svg")))
+}
+
+// uiSizeText 把来源返回的纯数字字节串格式化为可读大小；已是 "18GB" 等文本的原样保留。
+func uiSizeText(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return ""
+	}
+	n, err := strconv.ParseInt(t, 10, 64)
+	if err != nil || n <= 0 {
+		return t
+	}
+	return uiHumanBytes(n)
 }

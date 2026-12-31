@@ -13,7 +13,7 @@
     <p>BR-3：待整理目录扫描 → 解析 → TMDB 匹配 → 分类规则 → 移动重命名；未识别条目可人工重匹配。</p>
   </div>
   <div class="ops">
-    <form class="inline" method="post" action="/organize/scan">
+    <form class="inline" method="post" action="/organize/scan" data-busy="扫描网盘中…">
       <button type="submit" class="btn btn-pri">立即扫描</button>
     </form>
     <a class="btn" href="/organize">刷新页面</a>
@@ -176,7 +176,7 @@
           <td><span class="mono">{{if .Genres}}{{uiJoin .Genres ","}}{{else if .GenresCSV}}{{.GenresCSV}}{{else}}—{{end}}</span></td>
           <td class="num">{{printf "%.2f" .Score}}</td>
           <td>
-            <form class="inline" method="post" action="/organize/rematch">
+            <form class="inline" method="post" action="/organize/rematch" data-busy="提交中…">
               <input type="hidden" name="unmatched_id" value="{{$.RematchID}}">
               <input type="hidden" name="title" value="{{.Title}}">
               <input type="hidden" name="original_title" value="{{.OriginalTitle}}">

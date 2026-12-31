@@ -49,7 +49,7 @@
     <div class="p-meta">GET /search · 动漫源独立超时</div>
   </div>
   <div class="p-body">
-    <form method="get" action="/search">
+    <form method="get" action="/search" data-busy="搜索中…" data-busy-panel="#search-busy-box" data-busy-dim="#search-results-zone">
       <div class="form-row">
         <div class="field search-q">
           <label for="search-q">KEYWORD. 片名 / 关键词</label>
@@ -74,7 +74,16 @@
   <div class="p-foot">动漫 RSS 源单源超时上限 6 秒，不再拖慢整页。要排除某个来源可到 <a href="/sources">来源状态</a> 停用；已有链接可点右上「手动粘贴链接」。</div>
 </div>
 
-<div class="search-stack" style="margin-top:12px">
+<div class="search-busy-holder" style="margin-top:12px">
+  <div class="panel busy-panel" id="search-busy-box" hidden>
+    <div class="p-body" style="padding:12px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <span><span class="lamp-dot"></span><b>正在并发检索来源…</b></span>
+      <span class="mono">已等待 <span data-busy-elapsed>0.0</span> 秒</span>
+      <span class="sub" style="font-size:12px">请求已在服务端发出，完成后本页自动刷新结果，无需重复点击。</span>
+    </div>
+  </div>
+</div>
+<div class="search-stack" id="search-results-zone" style="margin-top:12px">
   {{if .Truncated}}<div class="alert-bar" role="status"><b>关键词已截断：</b><span>关键词超过 100 字符，已截断检索。</span></div>{{end}}
   {{if .Err}}<div class="alert-bar ab-crit" role="alert"><b>提示</b><span class="err">{{.Err}}</span></div>{{end}}
 
@@ -116,7 +125,7 @@
         {{if .HitSources}}
         <div class="hit-anchor-row">
           <span class="sub" style="font-size:12px">快速跳转：</span>
-          {{range .HitSources}}<a class="hit-chip" href="#src-{{.Source}}">{{.Source}} ({{.Count}})</a>{{end}}
+          {{range .HitSources}}<a class="hit-chip" data-chip-for="#src-{{.Source}}" href="#src-{{.Source}}">{{.Source}} ({{.Count}})</a>{{end}}
         </div>
         {{end}}
         {{if eq .ResultCount 0}}
@@ -132,10 +141,30 @@
       </div>
     </div>
 
-    {{range .HitSources}}
-    <section class="panel hit-panel" id="src-{{.Source}}">
+    {{if .HitSources}}
+    <div class="panel">
       <div class="p-head">
-        <div class="p-title"><span class="src-name mono">{{.Source}}</span> <span class="{{uiBadge .Status}}">{{.StatusLabel}}</span> <span style="font-family:var(--font-mono);font-weight:500">{{.Count}} 条</span></div>
+        <div class="p-title">RESULT FILTER // 结果内即时筛选（本地过滤，不重新检索）</div>
+        <div class="p-meta" data-filter-count>显示 {{.ResultCount}} / 共 {{.ResultCount}} 条</div>
+      </div>
+      <div class="p-body" style="padding:10px 14px" data-result-filter>
+        <div class="filter-bar">
+          <label class="ff" style="flex:1 1 200px"><span>标题包含</span><input type="text" class="input" data-f="q" placeholder="在已搜出的结果里筛关键词…"></label>
+          <label class="ff"><span>网盘类型</span><select class="select" data-f="pan"><option value="">全部网盘</option><option value="quark">夸克</option><option value="115">115</option><option value="bt">磁力 / 种子</option><option value="baidu">百度</option><option value="other">其他网盘</option></select></label>
+          <label class="ff"><span>清晰度</span><select class="select" data-f="quality"><option value="">全部清晰度</option><option value="4k">4K / 2160p</option><option value="1080p">1080p</option><option value="720p">720p</option></select></label>
+          <label class="ff"><span>入库状态</span><select class="select" data-f="inlib"><option value="">全部状态</option><option value="0">仅未入库</option><option value="1">仅已在库</option></select></label>
+          <label class="ff"><span>落地方式</span><select class="select" data-f="landing"><option value="">全部方式</option><option value="transfer">可转存</option><option value="offline">云离线</option><option value="display">仅展示</option></select></label>
+          <button type="button" class="btn btn-sm" data-f-reset style="height:32px">重置筛选</button>
+        </div>
+      </div>
+    </div>
+    <div class="alert-bar ab-crit" data-filter-empty hidden><b>筛选无结果</b><span>当前筛选条件下没有匹配的条目，可放宽筛选条件或 <button type="button" class="btn btn-sm" data-f-reset>重置筛选</button></span></div>
+    {{end}}
+
+    {{range .HitSources}}
+    <section class="panel hit-panel" data-hit-group id="src-{{.Source}}">
+      <div class="p-head">
+        <div class="p-title"><span class="src-name mono">{{.Source}}</span> <span class="{{uiBadge .Status}}">{{.StatusLabel}}</span> <span style="font-family:var(--font-mono);font-weight:500" data-group-count>{{.Count}} 条</span></div>
         <div class="p-meta">{{.ElapsedMS}}ms{{if .Cached}} · <span class="warn">缓存</span>{{end}}</div>
       </div>
       <div class="tbl-wrap">
@@ -143,14 +172,14 @@
           <thead><tr><th>标题</th><th>类型 / 清晰度</th><th>大小 / 时间</th><th>提取码</th><th>入库</th><th>操作</th></tr></thead>
           <tbody>
             {{range .Items}}
-            <tr>
+            <tr data-rrow data-title="{{.Title}}" data-pan="{{.PanType}}" data-quality="{{.Quality}}" data-inlib="{{if .InLibrary}}1{{else}}0{{end}}" data-landing="{{.Landing}}">
               <td>
                 <div class="u-name">{{.Title}}</div>
                 <div class="u-sub">{{.LandingLabel}}</div>
                 {{if .AlsoInSources}}<div class="u-sub" style="color:var(--fg-2)">其他来源也有：{{.AlsoInSources}}</div>{{end}}
               </td>
               <td><span class="mono">{{.PanTypeLabel}}</span><div class="u-sub">{{.Quality}}</div></td>
-              <td class="mono">{{if .Size}}{{.Size}}{{else}}—{{end}}<div class="u-sub">{{if .PublishedAt}}{{.PublishedAt}}{{else}}—{{end}}</div></td>
+              <td class="mono nw">{{if .Size}}<span title="{{.Size}}">{{uiSizeText .Size}}</span>{{else}}—{{end}}<div class="u-sub">{{if .PublishedAt}}{{.PublishedAt}}{{else}}—{{end}}</div></td>
               <td>{{if .ExtractCode}}<code>{{.ExtractCode}}</code>{{else}}—{{end}}</td>
               <td>{{if .InLibrary}}<span class="tl tl-ok">已在库</span>{{if .InLibraryNote}}<div class="u-sub">{{.InLibraryNote}}</div>{{end}}{{else}}<span class="sub">未入库</span>{{end}}</td>
               <td>
@@ -241,7 +270,7 @@
       </div>
       {{end}}
 
-      <form method="post" action="/search/paste">
+      <form method="post" action="/search/paste" data-busy="识别提交中…">
         <div class="field">
           <label for="paste-raw">RAW LINK. 分享链接 / 磁力 / 种子链接</label>
           <textarea class="textarea" id="paste-raw" name="raw" rows="3" data-modal-focus placeholder="粘贴分享链接、磁力或 .torrent 链接" required>{{.PasteRaw}}</textarea>

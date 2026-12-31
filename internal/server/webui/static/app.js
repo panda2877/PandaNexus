@@ -124,10 +124,164 @@
     });
   }
 
+
+  function ensureTopProgress() {
+    var bar = document.getElementById("pn-top-progress");
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.id = "pn-top-progress";
+      bar.setAttribute("aria-hidden", "true");
+      document.body.appendChild(bar);
+    }
+    return bar;
+  }
+
+  function initBusyForms() {
+    var activeTimers = [];
+    function resetAll() {
+      activeTimers.forEach(function (t) { clearInterval(t); });
+      activeTimers = [];
+      document.querySelectorAll("form[data-busy-active='1']").forEach(function (f) {
+        f.removeAttribute("data-busy-active");
+      });
+      document.querySelectorAll(".is-busy").forEach(function (b) {
+        if (b.getAttribute("data-orig-label")) b.textContent = b.getAttribute("data-orig-label");
+        b.classList.remove("is-busy");
+        b.removeAttribute("aria-disabled");
+      });
+      document.querySelectorAll("[data-busy-shown='1']").forEach(function (p) {
+        p.hidden = true;
+        p.removeAttribute("data-busy-shown");
+      });
+      document.querySelectorAll(".busy-dim").forEach(function (el) { el.classList.remove("busy-dim"); });
+      var bar = document.getElementById("pn-top-progress");
+      if (bar) bar.classList.remove("on");
+    }
+
+    document.addEventListener("submit", function (e) {
+      if (e.defaultPrevented) return;
+      var form = e.target;
+      if (!form || !form.hasAttribute("data-busy")) return;
+      if (form.getAttribute("data-busy-active") === "1") {
+        e.preventDefault();
+        return;
+      }
+      form.setAttribute("data-busy-active", "1");
+      ensureTopProgress().classList.add("on");
+
+      var btn = e.submitter || form.querySelector("button[type='submit'], button:not([type])");
+      if (btn) {
+        btn.setAttribute("data-orig-label", btn.textContent || "");
+        btn.classList.add("is-busy");
+        btn.setAttribute("aria-disabled", "true");
+        // 不设置 disabled 属性，避免浏览器提交时丢掉按钮的 name/value；用 aria-disabled + pointer-events 阻止重复点击
+        btn.textContent = form.getAttribute("data-busy") || "处理中…";
+      }
+
+      var sel = form.getAttribute("data-busy-panel");
+      if (sel) {
+        var panel = document.querySelector(sel);
+        if (panel) {
+          panel.hidden = false;
+          panel.setAttribute("data-busy-shown", "1");
+          var timerEl = panel.querySelector("[data-busy-elapsed]");
+          if (timerEl) {
+            var t0 = Date.now();
+            timerEl.textContent = "0.0";
+            var tm = setInterval(function () {
+              timerEl.textContent = ((Date.now() - t0) / 1000).toFixed(1);
+            }, 100);
+            activeTimers.push(tm);
+          }
+        }
+      }
+      var dimSel = form.getAttribute("data-busy-dim");
+      if (dimSel) {
+        var dimEl = document.querySelector(dimSel);
+        if (dimEl) dimEl.classList.add("busy-dim");
+      }
+    });
+
+    window.addEventListener("pageshow", resetAll);
+  }
+
+  function initResultFilter() {
+    var bar = document.querySelector("[data-result-filter]");
+    if (!bar) return;
+    var rows = Array.prototype.slice.call(document.querySelectorAll("[data-rrow]"));
+    if (!rows.length) return;
+    var groups = Array.prototype.slice.call(document.querySelectorAll("[data-hit-group]"));
+
+    function ctrl(name) { return bar.querySelector("[data-f='" + name + "']"); }
+    function val(name) { var c = ctrl(name); return c ? (c.value || "").trim() : ""; }
+
+    function apply() {
+      var q = val("q").toLowerCase();
+      var pan = val("pan").toLowerCase();
+      var quality = val("quality").toLowerCase();
+      var inlib = val("inlib");
+      var landing = val("landing");
+      var shown = 0;
+
+      rows.forEach(function (r) {
+        var ok = true;
+        var t = (r.getAttribute("data-title") || "").toLowerCase();
+        var rp = (r.getAttribute("data-pan") || "").toLowerCase();
+        var rq = (r.getAttribute("data-quality") || "").toLowerCase();
+        var ri = r.getAttribute("data-inlib") || "";
+        var rl = r.getAttribute("data-landing") || "";
+        if (q && t.indexOf(q) < 0) ok = false;
+        if (ok && pan) {
+          if (pan === "bt") ok = (rp === "magnet" || rp === "torrent");
+          else ok = rp === pan;
+        }
+        if (ok && quality) {
+          if (quality === "4k") ok = (rq.indexOf("4k") >= 0 || rq.indexOf("2160") >= 0);
+          else ok = rq.indexOf(quality) >= 0;
+        }
+        if (ok && inlib && ri !== inlib) ok = false;
+        if (ok && landing && rl !== landing) ok = false;
+        r.hidden = !ok;
+        r.style.display = ok ? "" : "none";
+        if (ok) shown++;
+      });
+
+      groups.forEach(function (g) {
+        var vis = g.querySelectorAll("[data-rrow]:not([hidden])").length;
+        g.hidden = vis === 0;
+        g.style.display = vis === 0 ? "none" : "";
+        var cnt = g.querySelector("[data-group-count]");
+        if (cnt) {
+          var total = g.querySelectorAll("[data-rrow]").length;
+          cnt.textContent = (vis === total) ? (total + " 条") : ("显示 " + vis + " / " + total + " 条");
+        }
+        var chip = document.querySelector("[data-chip-for='#" + g.id + "']");
+        if (chip) chip.hidden = (vis === 0);
+      });
+
+      var counter = document.querySelector("[data-filter-count]") || bar.querySelector("[data-filter-count]");
+      if (counter) counter.textContent = "显示 " + shown + " / 共 " + rows.length + " 条";
+      var emptyBox = document.querySelector("[data-filter-empty]");
+      if (emptyBox) emptyBox.hidden = shown !== 0;
+    }
+
+    bar.addEventListener("input", function (e) { if (e.target.hasAttribute("data-f")) apply(); });
+    bar.addEventListener("change", function (e) { if (e.target.hasAttribute("data-f")) apply(); });
+    document.addEventListener("click", function (e) {
+      var rst = e.target.closest("[data-f-reset]");
+      if (!rst) return;
+      e.preventDefault();
+      bar.querySelectorAll("[data-f]").forEach(function (c) { c.value = ""; if (c.tagName === "SELECT") c.selectedIndex = 0; });
+      apply();
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initDrawer();
     initConfirm();
     initCopy();
     initModal();
+    initBusyForms();
+    initResultFilter();
   });
 })();
