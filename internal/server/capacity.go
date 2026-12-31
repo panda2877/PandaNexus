@@ -162,30 +162,3 @@ func (s *Server) handleCapacityPage(w http.ResponseWriter, r *http.Request) {
 		"HasAny": len(items) > 0,
 	})
 }
-
-func init() {
-	addPage("capacity", `<h1>容量与配额</h1>
-<p class="sub">四类目标（115 配额 / 夸克配额 / 宿主磁盘 / 媒体库索引）的最新快照；无信号源显式标注，不显示 0。</p>
-{{if .HasAny}}
-{{range .Items}}
-<div class="card">
-  <h3 style="margin:0 0 8px;font-size:15px">{{.Label}} <span class="sub">{{.Target}}</span>{{if .NoSignal}} <span class="warn">无信号源</span>{{end}}</h3>
-  {{if .Missing}}
-  <p class="sub" style="margin:0">暂无该目标快照。</p>
-  {{else if .NoSignal}}
-  <p style="margin:0"><span class="warn">无信号源</span>{{if .Detail}}：{{.Detail}}{{else}}：未采集到可用读数{{end}}</p>
-  {{else}}
-  <table>
-    <tr><th>总容量</th><th>已用</th><th>剩余</th><th>已用百分比</th></tr>
-    <tr><td>{{.TotalHuman}}</td><td>{{.UsedHuman}}</td><td>{{.FreeHuman}}</td><td>{{.PercentText}}</td></tr>
-  </table>
-  {{if .Detail}}<p class="sub" style="margin:6px 0 0">{{.Detail}}</p>{{end}}
-  {{end}}
-  <p class="sub" style="margin:6px 0 0">来源：<code>{{if .Source}}{{.Source}}{{else}}—{{end}}</code> · 采集时间：{{if .CapturedAtLocal}}{{.CapturedAtLocal}}{{else}}—{{end}}{{if .CapturedAt}} <span>（{{.CapturedAt}}）</span>{{end}}</p>
-</div>
-{{end}}
-{{else}}
-<div class="card"><p class="sub" style="margin:0">暂无容量快照。</p></div>
-{{end}}
-<p class="sub">结构化数据：<a href="/api/v1/capacity">/api/v1/capacity</a></p>`)
-}

@@ -6,9 +6,9 @@
 ## 1. 模板覆盖机制（避免多人改同一文件）
 
 - 每个页面的 HTML 放在 `internal/server/webui/pages/<页面名>.html`（纯文件内模板片段，**不要**写 `<html>/<head>/<body>`，外层由 `layout.html` 统一套壳）。
-- 页面名与 `addPage` 名字一一对应：
-  `login` `home` `search` `sources` `history` `transfers` `organize` `metadata` `library` `proxy` `health` `capacity` `onboard` `reports` `snapshots` `netdisk`（共 16 个，基础层已交付 `login`、`home`）。
-- `s.render(w, r, name, nav, title, data)` 在渲染时**优先使用 `webui/pages/<name>.html`**，旧 `addPage` 字符串自动作为回退。子代理**不需要也不允许**去删旧 `addPage` 或改 `web.go` / `server.go` / `layout.html` / `app.css`（整合阶段由主代理统一清理旧字符串）。
+- 页面名共 16 个，模板全部在 `webui/pages/` 下：
+  `login` `home` `search` `sources` `history` `transfers` `organize` `metadata` `library` `proxy` `health` `capacity` `onboard` `reports` `snapshots` `netdisk`。
+- `s.render(w, r, name, nav, title, data)` 只从 `uiOverrideTpls`（即嵌入的 `webui/pages/<name>.html`）加载模板，旧的内联 `addPage` 已全部移除；新增或修改页面只需改对应 `.html`（及其专属 handler 视图字段），模板在编译期嵌入、启动时 fail-fast 解析。
 - 需要补充视图字段时：只在你**专属拥有的 `.go` 文件**里改 view struct / handler，绝不改别的组负责的文件。
 
 ## 2. 布局与顶栏（layout.html 已提供，页面内不要重复写）

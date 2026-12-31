@@ -116,9 +116,9 @@
           {{range .Units}}
           <tr>
             <td><div class="u-name">{{.Label}}</div><div class="u-sub">{{if .Port}}{{.Port}}{{else}}本机{{end}}</div></td>
-            <td><span class="{{uiLamp .Alive}}">{{if eq .Alive ""}}<span class="sq ns"></span>—{{else}}<span class="{{uiSq .Alive}}"></span>{{uiZH .Alive}}{{end}}</span></td>
-            <td><span class="{{uiLamp .Function}}">{{if eq .Function ""}}<span class="sq ns"></span>—{{else}}<span class="{{uiSq .Function}}"></span>{{uiZH .Function}}{{end}}</span></td>
-            <td><span class="{{uiLamp .Deep}}">{{if eq .Deep ""}}<span class="sq ns"></span>—{{else}}<span class="{{uiSq .Deep}}"></span>{{uiZH .Deep}}{{end}}</span></td>
+            <td>{{if eq .Alive ""}}<span class="sub">—</span>{{else}}<span class="{{uiLamp .Alive}}"><span class="{{uiSq .Alive}}"></span>{{uiZH .Alive}}</span>{{end}}</td>
+            <td>{{if eq .Function ""}}<span class="sub">—</span>{{else}}<span class="{{uiLamp .Function}}"><span class="{{uiSq .Function}}"></span>{{uiZH .Function}}</span>{{end}}</td>
+            <td>{{if eq .Deep ""}}<span class="sub">—</span>{{else}}<span class="{{uiLamp .Deep}}"><span class="{{uiSq .Deep}}"></span>{{uiZH .Deep}}{{end}}</span></td>
             <td><div class="u-sub">{{if .LastProbeAt}}{{uiTime .LastProbeAt}}{{else}}—{{end}}</div>{{if .LastError}}<div style="font-size:12px;color:var(--warn)">{{.LastError}}</div>{{end}}</td>
           </tr>
           {{end}}

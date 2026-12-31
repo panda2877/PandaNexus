@@ -1,6 +1,6 @@
 // webui.go 嵌入版「暗夜机箱」前端基础层：
 // - webui/layout.html 全局机架布局（分组侧栏 + 状态顶栏）
-// - webui/pages/<name>.html 覆盖旧 addPage 内联模板（存在则优先使用）
+// - webui/pages/<name>.html 16 个页面的模板源（嵌入二进制）
 // - /static/app.css、/static/app.js、/static/favicon.svg 静态资源（内嵌单二进制，无构建链）
 package server
 
@@ -64,12 +64,9 @@ func mustWebUIAsset(path string) string {
 	return string(b)
 }
 
-// s.render 渲染页面模板并套入机架布局。覆盖模板优先于旧 addPage 内联字符串。
+// s.render 使用 webui/pages/<name>.html 嵌入模板渲染页面并套入机架布局。
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, nav string, title string, data any) {
 	t := uiOverrideTpls[name]
-	if t == nil {
-		t = bodyTpls[name]
-	}
 	if t == nil {
 		http.Error(w, "template missing: "+name, http.StatusInternalServerError)
 		return

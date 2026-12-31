@@ -30,8 +30,17 @@ func TestWebUIStaticAssets(t *testing.T) {
 }
 
 func TestWebUIOverridesHealthy(t *testing.T) {
-	if len(uiOverrideTpls) < 2 {
-		t.Fatalf("expected override templates, got %d", len(uiOverrideTpls))
+	expected := []string{
+		"login", "home", "search", "sources", "history", "transfers", "organize", "metadata",
+		"library", "proxy", "health", "capacity", "onboard", "reports", "snapshots", "netdisk",
+	}
+	if len(uiOverrideTpls) != len(expected) {
+		t.Fatalf("expected %d override templates, got %d", len(expected), len(uiOverrideTpls))
+	}
+	for _, name := range expected {
+		if uiOverrideTpls[name] == nil {
+			t.Fatalf("missing page template %s", name)
+		}
 	}
 	for name, tpl := range uiOverrideTpls {
 		if tpl == nil {

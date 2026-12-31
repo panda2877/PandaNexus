@@ -244,6 +244,8 @@ docs/                 # 需求/技术/设计/交付
 
 ### 4.4 页面与数据的对应（SSR 模板 → 数据源）
 
+> 前端实现位置（2026-12-31 暗夜机箱改版）：页面模板已从 Go 字符串常量迁移到 `internal/server/webui/pages/<页面名>.html`（`//go:embed` 嵌入二进制），由 `internal/server/webui.go` 的 `s.render` 加载并套入 `webui/layout.html`（左侧机架分组导航 + 状态/版本/巡检时间顶栏）；共享样式与原生脚本位于 `webui/static/app.css`、`app.js`，通过公开只读路由 `/static/app.css`、`/static/app.js`、`/static/favicon.svg` 提供。仍为 `html/template` SSR + 原生 JS（T-2.6），无 Node/构建链、无框架、无 WebSocket/SSE；视觉规范见 `docs/design/style-proposal/DESIGN.md`（暗夜机箱主题）。
+
 | 路由 | 模板/处理 | 主要数据 |
 |---|---|---|
 | `/` | `internal/server`（页面）+ 模板 | 版本/运行时长/计数（`health`/库/任务概览） |

@@ -258,39 +258,3 @@ func shortSHA(sha string) string {
 	}
 	return sha
 }
-
-func init() {
-	addPage("snapshots", `<h1>配置快照</h1>
-<p class="sub">中枢与 Emby 关键配置快照：脱敏保存、可对比改动前后（BR-11.4）。凭据不进快照。</p>
-{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
-{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
-<div class="card">
-  <h3 style="margin:0 0 8px;font-size:15px">创建快照</h3>
-  <form method="post" action="/snapshots"><button>立即采集快照</button></form>
-  <p class="sub" style="margin:8px 0 0">采集：中枢配置、Emby 关键开关（不变量相关）、暴露面清单、分类规则、代理订阅脱敏摘要（节点/策略组/规则计数）。</p>
-</div>
-<div class="card">
-  <h3 style="margin:0 0 8px;font-size:15px">差异对比</h3>
-  {{if .Snapshots}}
-  <form method="get" action="/snapshots">
-    基准 A <select name="a">{{range .Snapshots}}<option value="{{.ID}}" {{if eq .ID $.DiffA}}selected{{end}}>#{{.ID}} · {{.CreatedAt}} · {{.Short}}</option>{{end}}</select>
-    对比 B <select name="b">{{range .Snapshots}}<option value="{{.ID}}" {{if eq .ID $.DiffB}}selected{{end}}>#{{.ID}} · {{.CreatedAt}} · {{.Short}}</option>{{end}}</select>
-    <button>对比</button>
-  </form>
-  {{if .DiffQueried}}
-    {{if .Diff}}
-    <ul class="sub" style="margin:10px 0 0;padding-left:18px">{{range .Diff}}<li><code>{{.}}</code></li>{{end}}</ul>
-    {{else}}
-    <p class="sub" style="margin:10px 0 0">两份快照无差异（或读取失败）。</p>
-    {{end}}
-  {{end}}
-  {{else}}<p class="sub">暂无快照可对比。</p>{{end}}
-</div>
-<div class="card">
-  <h3 style="margin:0 0 8px;font-size:15px">历史快照</h3>
-  {{if .Snapshots}}
-  <table><tr><th>ID</th><th>时间</th><th>SHA 前缀</th><th>详情</th></tr>
-  {{range .Snapshots}}<tr><td>#{{.ID}}</td><td class="sub">{{.CreatedAt}}</td><td><code>{{.Short}}</code></td><td><a href="/api/v1/snapshots/{{.ID}}">JSON</a></td></tr>{{end}}
-  </table>{{else}}<p class="sub">暂无快照。</p>{{end}}
-</div>`)
-}
