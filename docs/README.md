@@ -8,10 +8,12 @@ docs/
 ├── current-state.md           现状测绘（2026-12-21，只读事实）
 ├── todo.md                    待办总表（待实测 / 待你拍板 / V 验证）
 ├── requirements/              业务需求
-│   ├── v2.md                  业务需求 v2.1（现行）
+│   ├── prd.md                 【前端原型依据】需求整合版（页面级规格 + 状态字典 + 交互规范）
+│   ├── v2.md                  业务需求 v2.1（业务基线）
 │   └── v1.md                  业务需求 v1.0（历史，旁挂监控）
 └── tech/                      技术方案
     ├── README.md              总览：议题清单、前置验证、缺口、进度看板
+    ├── system-design.md       【整合版技术方案】架构 / 数据模型 / API / 流程 / 部署（单入口）
     ├── architecture.md        总架构：运行拓扑、逻辑分层、主干实体、播放链路、故障域
     ├── cross-cutting.md       跨能力域技术基线（运行形态、中枢进程、资源、可观测）
     ├── br-01-resource-discovery.md
@@ -31,6 +33,13 @@ docs/
 ```
 
 ## 阅读顺序
+
+### 做原型 / 做设计（先看这两份）
+
+1. [需求整合版 prd.md](requirements/prd.md) — 页面级原型规格、状态字典、交互规范、原型自检清单
+2. [技术方案整合版 system-design.md](tech/system-design.md) — 架构、数据模型、API 清单、关键流程、部署与迁移
+
+### 完整阅读顺序
 
 1. [现状文档](current-state.md) — 现有栈是什么样
 2. [业务需求 v2.1](requirements/v2.md) — 要做什么、遵守什么、做到什么算完成
