@@ -1,0 +1,50 @@
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">LEVEL METER // BR-9 CAPACITY &amp; QUOTA</div>
+    <h1>容量与配额</h1>
+    <p>四类容量目标最新快照电平表；无信号源显式标注，绝不以零值冒充读数。</p>
+  </div>
+  <div class="ops">
+    <a class="btn" href="/capacity">手动刷新</a>
+    <a class="btn" href="/api/v1/capacity"><code>/api/v1/capacity</code></a>
+  </div>
+</div>
+
+{{if .HasAny}}
+<div class="g2">
+  {{range .Items}}
+  <div class="panel">
+    <div class="p-head"><span class="p-title">{{.Label}}</span>{{if or .NoSignal .Missing}}<span class="tl tl-ns">无信号源</span>{{else}}<span class="{{if ge .UsedPercent 90.0}}tl tl-crit{{else if ge .UsedPercent 80.0}}tl tl-warn{{else}}tl tl-ok{{end}}">{{.Signal}}</span>{{end}}</div>
+    <div class="p-body">
+      <div class="u-sub" style="margin-bottom:8px">TARGET <code>{{.Target}}</code></div>
+      {{if or .NoSignal .Missing}}
+      <div class="cap-v" style="color:var(--ns);font-size:22px"><span class="tl tl-ns">无信号源</span></div>
+      <p class="cap-m" style="margin:10px 0 0;font-size:13px">{{if .Detail}}{{.Detail}}{{else}}未采集到可用读数{{end}}</p>
+      {{else}}
+      <div class="cap-k"><span>已用比例</span><span class="p-meta">USED LEVEL</span></div>
+      <div class="cap-v">{{if eq .PercentText "—"}}{{.UsedHuman}}{{else}}{{.PercentText}}{{end}}{{if eq .PercentText "—"}}<small>索引占用</small>{{end}}</div>
+      <div class="meter"><div class="meter-f{{if ge .UsedPercent 90.0}} bad{{else if ge .UsedPercent 80.0}} warn{{end}}" style="{{uiWPct .UsedPercent}}"></div><div class="meter-ticks"></div></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>已用</th><th>总量</th><th>剩余</th></tr></thead>
+          <tbody><tr><td>{{.UsedHuman}}</td><td>{{.TotalHuman}}</td><td>{{.FreeHuman}}</td></tr></tbody>
+        </table>
+      </div>
+      {{if .Detail}}<p class="cap-m" style="margin:8px 0 0">{{.Detail}}</p>{{end}}
+      {{end}}
+      <div class="cap-s" style="margin-top:12px">来源 <code>{{if .Source}}{{.Source}}{{else}}—{{end}}</code> · 采集时间 {{if .CapturedAtLocal}}{{.CapturedAtLocal}}{{else}}—{{end}}{{if .CapturedAt}}（{{.CapturedAt}}）{{end}}</div>
+    </div>
+  </div>
+  {{end}}
+</div>
+{{else}}
+<div class="panel">
+  <div class="p-body">
+    <div class="empty"><b>暂无容量快照</b><p>尚未采集到任何容量快照记录；采集任务落库后将展示四目标电平。</p></div>
+  </div>
+</div>
+{{end}}
+
+<div class="panel">
+  <div class="p-foot">阈值口径：占用 ≥80% 触发 warning 告警，≥90% 触发 critical 告警，回落自动恢复 · 结构化数据 <a href="/api/v1/capacity"><code>/api/v1/capacity</code></a> · <a href="/capacity">刷新本页</a></div>
+</div>

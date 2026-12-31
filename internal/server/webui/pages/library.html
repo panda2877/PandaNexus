@@ -1,0 +1,195 @@
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">STRM LIBRARY // BR-5.6 · BR-5.7</div>
+    <h1>媒体库</h1>
+    <p>数据来自库索引 DB，不实时扫盘；只展示换链地址，不展示 115 直链原文。</p>
+  </div>
+  <div class="ops">
+    <a class="btn" href="/library">刷新视图</a>
+    <a class="btn" href="/api/v1/library/overview"><code>overview JSON</code></a>
+    <a class="btn" href="/api/v1/library/health"><code>health JSON</code></a>
+  </div>
+</div>
+
+{{if .Err}}<div class="alert-bar ab-crit" role="alert"><span>{{.Err}}</span></div>{{end}}
+
+<div class="readout" aria-label="媒体库核心读数">
+  <div class="ro">
+    <div class="ro-k"><span>条目总数</span><span class="u-idx">LIB.01</span></div>
+    <div class="ro-v">{{.Total}}</div>
+    <div class="ro-sub">库索引在册条目 · 不扫盘</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>分类数</span><span class="u-idx">LIB.02</span></div>
+    <div class="ro-v">{{.CategoryCount}}</div>
+    <div class="ro-sub">整理分类覆盖数</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>已检测链路</span><span class="u-idx">LINK</span></div>
+    <div class="ro-v">{{.Health.Total}}</div>
+    <div class="ro-sub">已检测链路数（失效比例分母）</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>失效比例</span><span class="u-idx" style="{{if .Exceeded}}color:var(--warn){{end}}">{{if .Exceeded}}ALERT{{else}}OK{{end}}</span></div>
+    <div class="ro-v{{if .Exceeded}} warn{{end}}">{{printf "%.2f%%" .RatioPct}}</div>
+    <div class="ro-sub">阈值 {{printf "%.2f%%" .ThresholdPct}}{{if .Exceeded}} · <span class="tl tl-warn">已超阈值</span>{{end}}</div>
+    <div class="ro-ticks"></div>
+  </div>
+</div>
+
+<div class="g2">
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title">分类分布</div>
+      <span class="p-meta">共 {{.CategoryCount}} 个分类</span>
+    </div>
+    {{if .ByCategory}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>分类</th><th class="num">条目数</th></tr></thead>
+        <tbody>
+          {{range $cat, $n := .ByCategory}}
+          <tr><td class="u-name">{{if $cat}}{{$cat}}{{else}}未分类{{end}}</td><td class="num">{{$n}}</td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="p-body"><div class="empty">暂无条目。</div></div>{{end}}
+  </div>
+
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title">状态分布</div>
+      <span class="p-meta">条目状态机</span>
+    </div>
+    {{if .ByState}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>状态</th><th class="num">条目数</th></tr></thead>
+        <tbody>
+          {{range $st, $n := .ByState}}
+          <tr><td><span class="{{uiBadge $st}}">{{uiZH $st}}</span></td><td class="num">{{$n}}</td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="p-body"><div class="empty">暂无条目。</div></div>{{end}}
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">最近新增</div>
+    <span class="p-meta">最近 20 条入库记录</span>
+  </div>
+  {{if .Recent}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>ID</th><th>标题</th><th>年份</th><th>类型</th><th>分类</th><th>状态</th><th>入库时间</th></tr></thead>
+      <tbody>
+        {{range .Recent}}
+        <tr>
+          <td class="u-idx">{{.ID}}</td>
+          <td><div class="u-name">{{.Title}}</div><div class="u-sub"><code>{{.StrmRelPath}}</code></div></td>
+          <td>{{if .Year}}{{.Year}}{{else}}—{{end}}</td>
+          <td>{{if .Kind}}{{.Kind}}{{else}}—{{end}}</td>
+          <td>{{if .Category}}{{.Category}}{{else}}未分类{{end}}</td>
+          <td><span class="{{uiBadge .State}}">{{uiZH .State}}</span></td>
+          <td class="u-sub">{{if .CreatedAt}}{{.CreatedAt}}{{else}}—{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty">暂无入库条目。</div></div>{{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">库内搜索</div>
+    <span class="p-meta">按名称检索 · 仅给换链地址与状态</span>
+  </div>
+  <div class="p-body">
+    <form class="inline" method="get" action="/library">
+      <input class="input" type="text" name="q" value="{{.Query}}" placeholder="按片名搜索" size="30">
+      <button type="submit" class="btn-pri">搜索</button>
+      {{if .HasQuery}}<a class="btn btn-ghost" href="/library">清除条件</a>{{end}}
+    </form>
+  </div>
+  {{if .HasQuery}}
+  <div class="p-body" style="padding-top:0">
+    <p class="u-sub" style="margin:0 0 10px">关键词「{{.Query}}」命中 {{len .Results}} 条。</p>
+    {{if .Results}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>ID</th><th>片名</th><th>年份</th><th>状态</th><th>可播地址</th><th>元数据状态</th><th>链路状态</th></tr></thead>
+        <tbody>
+          {{range .Results}}
+          <tr>
+            <td class="u-idx">{{.ID}}</td>
+            <td><div class="u-name">{{.Title}}</div><div class="u-sub"><code>{{.StrmRelPath}}</code></div></td>
+            <td>{{if .Year}}{{.Year}}{{else}}—{{end}}</td>
+            <td><span class="{{uiBadge .State}}">{{uiZH .State}}</span></td>
+            <td>{{if .PlayableURL}}<code>{{.PlayableURL}}</code>{{else}}{{.PlayableNote}}{{end}}</td>
+            <td>{{if .MetaState}}<span class="{{uiBadge .MetaState}}">{{.MetaState}}</span>{{if .MetaReason}} <span class="u-sub">{{.MetaReason}}</span>{{end}}{{else}}<span class="u-sub">未刮削</span>{{end}}</td>
+            <td>{{if .LinkState}}<span class="{{uiBadge .LinkState}}">{{.LinkState}}</span>{{else}}<span class="u-sub">未检测</span>{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="empty">没有命中的条目。</div>{{end}}
+  </div>
+  {{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">链路健康</div>
+    <span class="p-meta">{{if .Exceeded}}<span class="tl tl-crit">失效比例已超阈值</span>{{else}}<span class="tl tl-ok">链路比例正常</span>{{end}}</span>
+  </div>
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>指标</th><th class="num">读数</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>直链有效（ok）</td><td class="num">{{index .Health.Counts "ok"}}</td><td class="u-sub">最近一次链路探测通过</td></tr>
+        <tr><td>直链失效（link_invalid）</td><td class="num">{{index .Health.Counts "link_invalid"}}</td><td class="u-sub">直链过期或鉴权失效，换链可恢复</td></tr>
+        <tr><td>资源删除（resource_deleted）</td><td class="num">{{index .Health.Counts "resource_deleted"}}</td><td class="u-sub">115 侧资源已删除</td></tr>
+        <tr><td>未知失败（unknown）</td><td class="num">{{index .Health.Counts "unknown"}}</td><td class="u-sub">探测异常但未归类</td></tr>
+        <tr><td>尚未检测</td><td class="num">{{index .Health.Counts ""}}</td><td class="u-sub">尚未产生链路探测结果</td></tr>
+        <tr>
+          <td class="u-name">失效比例</td>
+          <td class="num"><b>{{printf "%.2f%%" .RatioPct}}</b></td>
+          <td>阈值 {{printf "%.2f%%" .ThresholdPct}}{{if .Exceeded}} <span class="tl tl-crit">已超阈值</span>{{else}} <span class="tl tl-ok">未超阈值</span>{{end}}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="p-body">
+    <div class="p-title" style="margin-bottom:10px">失效条目</div>
+    {{if .Invalid}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>ID</th><th>标题</th><th>年份</th><th>分类</th><th>条目状态</th><th>链路状态</th><th>.strm</th></tr></thead>
+        <tbody>
+          {{range .Invalid}}
+          <tr>
+            <td class="u-idx">{{.ID}}</td>
+            <td class="u-name">{{.Title}}</td>
+            <td>{{if .Year}}{{.Year}}{{else}}—{{end}}</td>
+            <td>{{if .Category}}{{.Category}}{{else}}—{{end}}</td>
+            <td><span class="{{uiBadge .State}}">{{uiZH .State}}</span></td>
+            <td><span class="{{uiBadge .LinkState}}">{{uiZH .LinkState}}</span></td>
+            <td><code>{{.StrmRelPath}}</code></td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="empty">没有失效条目。</div>{{end}}
+  </div>
+</div>

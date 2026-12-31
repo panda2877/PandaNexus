@@ -1,0 +1,238 @@
+{{$notifyEnabled := false}}{{$notifyReady := false}}{{range .Notify}}{{if .Enabled}}{{$notifyEnabled = true}}{{end}}{{if .Ready}}{{$notifyReady = true}}{{end}}{{end}}
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">GUARD MATRIX // BR-7 · BR-8 · BR-9 · BR-10</div>
+    <h1>健康与状态</h1>
+    <p>巡检探测、告警、不变量、通知通道、容量与暴露面汇总，数据来自库里最近记录。</p>
+  </div>
+  <div class="ops">
+    <a class="btn btn-pri" href="/health">手动刷新</a>
+    <a class="btn" href="/api/v1/health"><code>/api/v1/health</code></a>
+  </div>
+</div>
+
+{{if .Msg}}<div class="alert-bar ab-ok" role="status"><span>{{.Msg}}</span></div>{{end}}
+{{if .Err}}<div class="alert-bar ab-crit" role="alert"><span>{{.Err}}</span></div>{{end}}
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">应用单元</div>
+    <span class="p-meta">BR-7 · 存活 / 功能 / 深探测分层</span>
+  </div>
+  {{if .Units}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>名称</th><th>存活</th><th>功能</th><th>深探测</th><th>端口</th><th>最近探测</th><th>最近异常</th><th>无信号标记</th></tr></thead>
+      <tbody>
+        {{range .Units}}
+        <tr>
+          <td><div class="u-name">{{.Label}}</div>{{if ne .Name .Label}}<div class="u-sub">{{.Name}}</div>{{end}}</td>
+          <td>{{if eq .Alive ""}}—{{else if eq .Alive "no_signal"}}<span class="tl tl-ns">无信号</span>{{else}}<span class="{{uiBadge .Alive}}">{{uiZH .Alive}}</span>{{end}}</td>
+          <td>{{if eq .Function ""}}—{{else if eq .Function "no_signal"}}<span class="tl tl-ns">无信号</span>{{else}}<span class="{{uiBadge .Function}}">{{uiZH .Function}}</span>{{end}}</td>
+          <td>{{if eq .Deep ""}}—{{else if eq .Deep "no_signal"}}<span class="tl tl-ns">无信号</span>{{else}}<span class="{{uiBadge .Deep}}">{{uiZH .Deep}}</span>{{end}}</td>
+          <td><code>{{if .Port}}{{.Port}}{{else}}—{{end}}</code></td>
+          <td class="u-sub">{{if .LastProbeAt}}{{.LastProbeAt}}{{else}}—{{end}}</td>
+          <td>{{if .LastError}}<span style="color:var(--warn)">{{.LastError}}</span>{{else}}—{{end}}{{if .FirstFailure}}<div class="u-sub">首次异常 {{.FirstFailure}}{{if .FailureDuration}} · 持续 {{.FailureDuration}}{{end}}</div>{{end}}</td>
+          <td>{{if .NoSignal}}<span class="tl tl-ns">无信号</span>{{else}}—{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty">暂无应用单元。</div></div>{{end}}
+  <div class="p-foot">结构化数据：<a href="/api/v1/health/units"><code>/api/v1/health/units</code></a></div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">不变量（BR-8）</div>
+    <span class="p-meta">INV-1..4 · 60s 周期校验 · 只告警不改配置</span>
+  </div>
+  {{if .Invariants}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>不变量</th><th>判定</th><th>字段路径</th><th>取值</th><th>读取时间</th></tr></thead>
+      <tbody>
+        {{range .Invariants}}
+        <tr>
+          <td class="u-name">{{.Invariant}}</td>
+          <td>{{if eq .Verdict "ok"}}<span class="{{uiBadge .Verdict}}">闭合 / 正常</span>{{else if eq .Verdict "violated"}}<span class="{{uiBadge .Verdict}}">破坏</span>{{else}}<span class="{{uiBadge .Verdict}}">{{uiZH .Verdict}}</span>{{end}}</td>
+          <td><code>{{.FieldPath}}</code></td>
+          <td><code>{{.Value}}</code></td>
+          <td class="u-sub">{{if .ReadAt}}{{.ReadAt}}{{else}}—{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty">暂无不变量校验记录。</div></div>{{end}}
+  <div class="p-foot">结构化数据：<a href="/api/v1/invariants"><code>GET /api/v1/invariants</code></a></div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">告警</div>
+    <span class="p-meta">critical / warning / info · open / resolved</span>
+  </div>
+  {{if .Alerts}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>级别</th><th>状态</th><th>标题与详情</th><th>首次</th><th>恢复</th></tr></thead>
+      <tbody>
+        {{range .Alerts}}
+        <tr>
+          <td>{{if eq .Level "critical"}}<span class="tl tl-crit">critical</span>{{else if eq .Level "warning"}}<span class="tl tl-warn">warning</span>{{else}}<span class="tl tl-ns">{{.Level}}</span>{{end}}</td>
+          <td>{{if eq .State "open"}}<span class="{{uiBadge .State}}">未恢复</span>{{else}}<span class="{{uiBadge .State}}">已恢复</span>{{end}}</td>
+          <td><div class="u-name">{{.Title}}</div>{{if .Detail}}<div class="u-sub">{{.Detail}}</div>{{end}}</td>
+          <td class="u-sub">{{if .FirstSeenAt}}{{.FirstSeenAt}}{{else}}—{{end}}</td>
+          <td class="u-sub">{{if .ResolvedAt}}{{.ResolvedAt}}{{else}}—{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty">暂无告警。</div></div>{{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">通知通道（BR-7）</div>
+    <span class="p-meta">AstrBot Open API</span>
+  </div>
+  {{if not $notifyEnabled}}
+  <div class="p-body" style="padding-bottom:0">
+    <div class="alert-bar ab-info"><span><b>外发未开启</b>：通知通道未启用，当前告警仅落库与页面可见，未外发任何消息。</span></div>
+  </div>
+  {{end}}
+  {{if .Notify}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>通道</th><th>启用</th><th>就绪</th><th>地址</th><th>目标会话 umo</th><th>Key 来源</th></tr></thead>
+      <tbody>
+        {{range .Notify}}
+        <tr>
+          <td class="u-name">{{.Name}}</td>
+          <td>{{if .Enabled}}<span class="tl tl-ok">是</span>{{else}}<span class="tl tl-ns">否</span>{{end}}</td>
+          <td>{{if .Ready}}<span class="tl tl-ok">是</span>{{else}}<span class="tl tl-warn">否</span>{{end}}</td>
+          <td><code>{{if .BaseURL}}{{.BaseURL}}{{else}}—{{end}}</code></td>
+          <td><code>{{if .UMO}}{{.UMO}}{{else}}—{{end}}</code></td>
+          <td>{{if .KeySource}}{{.KeySource}}{{else}}none{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty">没有通知通道。</div></div>{{end}}
+  <div class="p-body">
+    <div class="form-row" style="align-items:center;gap:12px;flex-wrap:wrap">
+      <form class="inline" method="post" action="/notify/astrbot/key">
+        <input class="input" type="password" name="api_key" placeholder="输入 Key（只写加密存储，不回显）" size="30" autocomplete="new-password">
+        <button type="submit">绑定 Key（存凭据库）</button>
+      </form>
+      <form class="inline" method="post" action="/notify/test">
+        <button type="submit"{{if or (not $notifyEnabled) (not $notifyReady)}} disabled{{end}}>发送测试消息</button>
+      </form>
+    </div>
+    {{if or (not $notifyEnabled) (not $notifyReady)}}
+    <p class="f-help">通道未启用或未就绪（需 enabled=true、已绑定 Key 且配置 umo），测试发送按钮已禁用，不会外发任何消息。</p>
+    {{end}}
+    <p class="f-help">AstrBot 通道用法：面板「API 密钥」建一把 scope=im 的 Key → 绑定到上面输入框 → 在 config.yaml 填 notifier.astrbot.umo（&lt;平台&gt;:&lt;会话ID&gt;）与 enabled=true → 重启中枢。</p>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">最近探测记录</div>
+    <span class="p-meta">最近 60 条探测样本</span>
+  </div>
+  {{if .Probes}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>目标</th><th>类型</th><th>结果</th><th class="num">耗时</th><th>详情</th><th>时间</th></tr></thead>
+      <tbody>
+        {{range .Probes}}
+        <tr>
+          <td class="u-name">{{.Target}}</td>
+          <td>{{.Kind}}</td>
+          <td>{{if eq .Result "no_signal"}}<span class="tl tl-ns">无信号源</span>{{else}}<span class="{{uiBadge .Result}}">{{if .Result}}{{.Result}}{{else}}—{{end}}</span>{{end}}</td>
+          <td class="num">{{.ElapsedMS}}ms</td>
+          <td>{{if .Detail}}{{.Detail}}{{else}}—{{end}}</td>
+          <td class="u-sub">{{if .CreatedAt}}{{.CreatedAt}}{{else}}—{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty">暂无探测记录。</div></div>{{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">容量（BR-9）</div>
+    <a class="p-meta" href="/capacity" style="color:var(--fg)">容量电平详情 →</a>
+  </div>
+  {{if .Capacity}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>目标</th><th>已用</th><th>总量</th><th>剩余</th><th>来源</th><th>信号</th><th>采集时间</th></tr></thead>
+      <tbody>
+        {{range .Capacity}}
+        {{if .NoSignal}}
+        <tr>
+          <td class="u-name">{{.Label}}</td>
+          <td colspan="3"><span class="tl tl-ns">无信号源</span>{{if .Detail}} <span class="u-sub">{{.Detail}}</span>{{end}}</td>
+          <td><code>{{if .Source}}{{.Source}}{{else}}—{{end}}</code></td>
+          <td><span class="tl tl-ns">无信号源</span></td>
+          <td class="u-sub">{{if .CapturedAtLocal}}{{.CapturedAtLocal}}{{else}}—{{end}}</td>
+        </tr>
+        {{else}}
+        <tr>
+          <td class="u-name">{{.Label}}</td>
+          <td>{{.UsedHuman}}</td>
+          <td>{{.TotalHuman}}</td>
+          <td>{{.FreeHuman}}</td>
+          <td><code>{{if .Source}}{{.Source}}{{else}}—{{end}}</code></td>
+          <td><span class="tl tl-ok">{{if .Signal}}{{.Signal}}{{else}}ok{{end}}</span></td>
+          <td class="u-sub">{{if .CapturedAtLocal}}{{.CapturedAtLocal}}{{else}}—{{end}}</td>
+        </tr>
+        {{end}}
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty">暂无容量快照。</div></div>{{end}}
+  <div class="p-foot">详情页：<a href="/capacity">/capacity</a> · 结构化数据：<a href="/api/v1/capacity"><code>/api/v1/capacity</code></a></div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">暴露面（BR-10）</div>
+    <span class="p-meta">BR-10.5 · 启动自动写入 · 对外可见警示</span>
+  </div>
+  {{if .Exposures}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>服务</th><th>地址</th><th>对外</th><th>认证</th><th>风险</th></tr></thead>
+      <tbody>
+        {{range .Exposures}}
+        <tr>
+          <td class="u-name">{{.Service}}</td>
+          <td><code>{{.Addr}}</code></td>
+          <td>{{if .PublicVisible}}<span class="tl tl-warn">对外可见</span>{{else}}<span class="tl tl-ns">否</span>{{end}}</td>
+          <td>{{if .AuthState}}{{.AuthState}}{{else}}—{{end}}</td>
+          <td>{{if eq .RiskLevel "high"}}<span class="tl tl-crit">{{.RiskLevel}}</span>{{else if eq .RiskLevel "medium"}}<span class="tl tl-warn">{{.RiskLevel}}</span>{{else if .RiskLevel}}<span class="{{uiBadge .RiskLevel}}">{{.RiskLevel}}</span>{{else}}—{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  <div class="p-body">
+    {{if .ExposureProbe}}
+    <div class="alert-bar ab-info"><span><b>暴露面自动探活</b>（写入 BR-7 探测记录）：<span class="{{uiBadge .ExposureProbe.Result}}">{{.ExposureProbe.Result}}</span> · {{.ExposureProbe.Detail}} · {{.ExposureProbe.CreatedAt}}</span></div>
+    {{else}}
+    <p class="u-sub" style="margin:0">暴露面自动探活：尚未执行。</p>
+    {{end}}
+  </div>
+  {{else}}<div class="p-body"><div class="empty">暂无暴露面清单（启动时自动写入）。</div></div>{{end}}
+  <div class="p-foot">人工维护接口：<a href="/api/v1/exposures"><code>GET /api/v1/exposures</code></a> 查询 · <code>POST /api/v1/exposures</code> 写入（字段 service, addr, public_visible, auth_state, risk_level）</div>
+</div>
