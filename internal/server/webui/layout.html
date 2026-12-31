@@ -72,7 +72,7 @@
         <span class="sys-pill sys-{{.Shell.StatusClass}}"><span class="sq {{.Shell.StatusClass}}"></span>{{.Shell.StatusLabel}}</span>
         <span class="top-code top-hide-sm" title="最近巡检记录时间">PATROL {{.Shell.PatrolText}}</span>
         <span class="top-code top-hide-sm" title="版本与运行时长">v{{.Shell.Version}}</span>
-        <span class="top-code top-hide-sm">{{.Shell.Username}}</span>
+        <span class="top-code top-hide-sm">{{if .Shell.Username}}{{.Shell.Username}}{{else}}—{{end}}</span>
         <form class="inline" method="post" action="/logout"><button type="submit" class="btn-sm">退出</button></form>
       </div>
     </div>
