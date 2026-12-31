@@ -1,17 +1,43 @@
 <style>
-  .search-stack > * + * { margin-top: 14px; }
-  .search-q { flex: 1 1 320px; min-width: 0; }
-  .search-meta-line { font-family: var(--font-mono); font-size: 12px; color: var(--mut-fg); display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
-  .src-fault-msg { padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+  .search-stack > * + * { margin-top: 12px; }
+  .search-q { flex: 1 1 280px; min-width: 0; }
+  .search-meta-line { font-family: var(--font-mono); font-size: 12.5px; color: var(--fg-2); display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+  .hit-anchor-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: center; }
+  .hit-chip { font-family: var(--font-mono); font-size: 12px; padding: 2px 8px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--fg); text-decoration: none; }
+  .hit-chip:hover { border-color: var(--primary); color: var(--primary); }
+  .hit-panel { scroll-margin-top: 70px; }
+  .hit-panel .p-head { padding-top: 8px; padding-bottom: 8px; }
+  .result-tbl td { padding: 8px 12px 8px 0; vertical-align: top; }
+  .result-tbl th { padding: 7px 12px 7px 0; }
+  details.fold-panel > summary, details.fault-panel > summary {
+    cursor: pointer; list-style: none; padding: 11px 14px; display: flex; flex-wrap: wrap;
+    align-items: center; gap: 6px 10px; font-size: 13px; user-select: none;
+  }
+  details.fold-panel > summary::-webkit-details-marker, details.fault-panel > summary::-webkit-details-marker { display: none; }
+  details.fold-panel > summary::after, details.fault-panel > summary::after {
+    content: "展开 ▾"; margin-left: auto; font-family: var(--font-mono); font-size: 11.5px; color: var(--mut-fg);
+  }
+  details[open].fold-panel > summary::after, details[open].fault-panel > summary::after { content: "收起 ▴"; }
+  .summary-names { font-family: var(--font-mono); font-size: 12px; color: var(--mut-fg); word-break: break-all; }
+  .empty-chip-grid { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--border); }
+  .empty-chip { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--border); background: var(--bg); font-size: 12px; }
+  .empty-chip .mono { font-weight: 600; }
+  .fault-list { border-top: 1px solid var(--border); }
+  .fault-row { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+  .fault-row:last-child { border-bottom: 0; }
+  .fault-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .err-raw { display: block; margin-top: 2px; color: var(--mut-fg); font-size: 11.5px; word-break: break-all; }
+  .paste-res { border: 1px solid var(--border-strong); background: var(--bg); padding: 10px 12px; margin-bottom: 14px; }
 </style>
 
 <div class="ch-head">
   <div>
     <div class="ch-idx">BUS-A 01 // RESOURCE DISCOVERY</div>
     <h1>搜盘</h1>
-    <p>按来源分组显示结果，不做跨来源排序/加权；已入库与可落地标记逐条展示。「仅展示」类资源只提供复制链接。</p>
+    <p>有结果的来源优先展示，0 条与失败渠道折叠收纳；有货组之间保持原优先级，组内不做跨来源加权排序。</p>
   </div>
   <div class="ops">
+    <button type="button" class="btn btn-pri" data-open-modal="paste-modal">手动粘贴链接</button>
     <a class="btn" href="/sources">来源状态</a>
     <a class="btn" href="/history">检索与入库历史</a>
   </div>
@@ -20,7 +46,7 @@
 <div class="panel">
   <div class="p-head">
     <div class="p-title"><span class="sq pri"></span>QUERY INPUT // 检索条件</div>
-    <div class="p-meta">GET /search · 按源分组</div>
+    <div class="p-meta">GET /search · 动漫源独立超时</div>
   </div>
   <div class="p-body">
     <form method="get" action="/search">
@@ -34,35 +60,23 @@
           <select id="search-type" class="select" name="type">{{range .Types}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
         </div>
         <div class="field">
+          <label for="search-scope">SCOPE. 来源范围</label>
+          <select id="search-scope" class="select" name="scope">{{range .ScopeOptions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+        </div>
+        <div class="field">
           <label for="search-year">YEAR. 年份</label>
-          <input id="search-year" type="text" name="year" value="{{.Year}}" placeholder="年份（可选）" style="width:120px">
+          <input id="search-year" type="text" name="year" value="{{.Year}}" placeholder="年份（可选）" style="width:112px">
         </div>
         <button type="submit" class="btn btn-pri">搜索</button>
       </div>
     </form>
   </div>
-  <div class="p-foot">检索范围：当前已启用的全部来源；要排除某个来源请到 <a href="/sources">来源状态</a> 停用。</div>
+  <div class="p-foot">动漫 RSS 源单源超时上限 6 秒，不再拖慢整页。要排除某个来源可到 <a href="/sources">来源状态</a> 停用；已有链接可点右上「手动粘贴链接」。</div>
 </div>
 
-<div class="search-stack" style="margin-top:14px">
+<div class="search-stack" style="margin-top:12px">
   {{if .Truncated}}<div class="alert-bar" role="status"><b>关键词已截断：</b><span>关键词超过 100 字符，已截断检索。</span></div>{{end}}
-  {{if .Err}}<div class="alert-bar ab-crit" role="alert"><b>检索未执行：</b><span class="err">{{.Err}}</span></div>{{end}}
-
-  {{if .Paste.Message}}
-  <div class="panel">
-    <div class="p-head">
-      <div class="p-title">PASTE RESULT // 手动粘贴结果</div>
-      <span class="{{if .Paste.OK}}tl tl-ok{{else}}tl tl-crit{{end}}">{{if .Paste.OK}}已处理{{else}}已拒绝{{end}}</span>
-    </div>
-    <div class="p-body">
-      <p style="margin:0 0 6px">{{if .Paste.OK}}<span class="ok">已处理</span>{{else}}<span class="bad">已拒绝</span>{{end}}：{{.Paste.Message}}</p>
-      {{if .Paste.Note}}<p class="sub" style="margin:0 0 6px">{{.Paste.Note}}</p>{{end}}
-      {{if .Paste.PanType}}<p class="mono" style="margin:0">识别为：{{.Paste.PanType}} · 落地方式：{{.Paste.Landing}}{{if .Paste.TaskID}} · 任务 #{{.Paste.TaskID}}{{end}}</p>{{end}}
-      {{if .Paste.Error}}<p class="f-err" style="margin:6px 0 0">{{.Paste.Error}}</p>{{end}}
-    </div>
-    {{if .Paste.TaskID}}<div class="p-foot"><a href="/transfers">前往转存任务页查看进度 →</a></div>{{end}}
-  </div>
-  {{end}}
+  {{if .Err}}<div class="alert-bar ab-crit" role="alert"><b>提示</b><span class="err">{{.Err}}</span></div>{{end}}
 
   {{if .Searched}}
     {{if .AllDisabled}}
@@ -70,7 +84,7 @@
       <div class="p-head"><div class="p-title"><span class="sq warn"></span>SOURCE BUS // 来源未启用</div><div class="p-meta">0 ENABLED</div></div>
       <div class="p-body">
         <div class="alert-bar" role="status" style="margin-bottom:10px"><b>当前没有启用的检索来源</b></div>
-        <p class="sub" style="margin:0">请前往 <a href="/sources">来源状态页</a> 启用至少一个来源后再检索；也可以直接在下方「手动粘贴链接」提交资源。</p>
+        <p class="sub" style="margin:0">请前往 <a href="/sources">来源状态页</a> 启用至少一个来源后再检索；也可以 <button type="button" class="btn btn-sm" data-open-modal="paste-modal">手动粘贴链接</button> 直接提交资源。</p>
       </div>
     </div>
     {{else if .AllFailed}}
@@ -80,103 +94,163 @@
         <div class="alert-bar ab-crit" role="alert" style="margin-bottom:12px"><b>检索失败</b><span>本次无法完成检索：{{.Total}} 个来源均不可用</span></div>
         <ul class="sub">{{range .Sources}}<li>{{.Source}}：{{if .Err}}{{.Err}}{{else}}{{.StatusLabel}}{{end}}{{if .FailCount}}（连续失败 {{.FailCount}} 次）{{end}}</li>{{end}}</ul>
       </div>
-      <div class="p-foot">请前往 <a href="/sources">来源状态页</a> 查看原因或手动检查，或直接在下方手动粘贴链接。</div>
+      <div class="p-foot">请前往 <a href="/sources">来源状态页</a> 查看原因或手动检查，或点击右上角「手动粘贴链接」直接提交资源。</div>
     </div>
     {{else}}
     <div class="panel">
       <div class="p-head">
         <div class="p-title">RESULT BUS // 检索摘要</div>
-        <div class="p-meta">GROUPED BY SOURCE · NO CROSS-SOURCE SORT</div>
+        <div class="p-meta">有货组优先 · 组间保持原优先级</div>
       </div>
       <div class="p-body">
         <div class="search-meta-line">
           <span>关键词「{{.Q}}」</span>
-          <span>共 {{.Total}} 个来源，{{.OKCount}} 个成功，{{.FailCount}} 个失败/超时</span>
+          <span>命中 <b style="color:var(--fg)">{{.ResultCount}}</b> 条（{{len .HitSources}} 个来源有货）</span>
+          <span>{{len .EmptySources}} 个源 0 条</span>
+          <span class="{{if .FaultSources}}warn{{end}}">{{len .FaultSources}} 个源失败/超时</span>
           <span>耗时 {{.ElapsedMS}}ms</span>
+          <span>范围：{{.ScopeLabel}}</span>
+          {{if .ExcludedByScope}}<span>已排除 {{.ExcludedByScope}} 个来源</span>{{end}}
           {{if .Cached}}<span class="tl tl-warn tl-plain">缓存</span>{{end}}
         </div>
-        {{if .AllOKEmpty}}
-        <div class="empty" style="margin-top:12px">
-          <b>未找到相关资源</b>
-          <p>已检索 {{.OKCount}} 个来源，未命中「{{.Q}}」。下一步：换更短的关键词再试，或直接在下方「手动粘贴链接」提交资源。</p>
+        {{if .HitSources}}
+        <div class="hit-anchor-row">
+          <span class="sub" style="font-size:12px">快速跳转：</span>
+          {{range .HitSources}}<a class="hit-chip" href="#src-{{.Source}}">{{.Source}} ({{.Count}})</a>{{end}}
         </div>
         {{end}}
+        {{if eq .ResultCount 0}}
+        <div class="empty" style="margin-top:12px">
+          <b>未找到相关资源</b>
+          <p style="margin:8px 0 12px">已检索 {{.OKCount}} 个可用来源，未命中「{{.Q}}」。下一步：换更短的关键词再试，或手动粘贴链接提交资源。</p>
+          <button type="button" class="btn btn-pri" data-open-modal="paste-modal">手动粘贴链接</button>
+        </div>
         {{if .PartialEmpty}}
-        <div class="alert-bar" role="status" style="margin-top:12px"><b>部分结果缺失</b><span>部分来源成功但未找到相关资源；部分来源不可用，结果不完整</span></div>
+        <div class="alert-bar" role="status" style="margin-top:12px"><b>部分结果缺失</b><span>成功来源显示「未找到相关资源」；失败/超时来源状态为「不可用，结果不完整」，请留意结果不全。</span></div>
+        {{end}}
         {{end}}
       </div>
     </div>
 
-    {{range .Sources}}
-    <section class="src-strip{{if and (not .IsOK) (ne .Status "skipped")}} fault{{end}}">
-      <div class="src-gutter"><span>CH</span><span class="v">SOURCE</span></div>
-      <div class="src-body">
-        <div class="src-head">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <span class="src-name">{{.Source}}</span>
-            <span class="{{uiBadge .Status}}">{{.StatusLabel}}</span>
-          </div>
-          <div class="src-meta">{{.Count}} 条 · {{.ElapsedMS}}ms{{if .Cached}} · <span class="warn">缓存</span>{{end}}</div>
-        </div>
-        {{if .Headline}}<div class="src-fault-msg {{.HeadlineClass}}" style="padding-bottom:6px;border-bottom:0">{{.Headline}}</div>{{end}}
-        {{if .Err}}<div class="src-fault-msg sub" style="padding-top:0;border-bottom:0">原因：{{.Err}}</div>{{end}}
-        {{if .Items}}
-        <div class="tbl-wrap">
-          <table>
-            <thead><tr><th>标题</th><th>类型 / 清晰度</th><th>大小 / 时间</th><th>提取码</th><th>入库</th><th>操作</th></tr></thead>
-            <tbody>
-              {{range .Items}}
-              <tr>
-                <td>
-                  <div class="u-name">{{.Title}}</div>
-                  <div class="u-sub">来源：{{.Source}} · {{.LandingLabel}}</div>
-                  {{if .AlsoInSources}}<div class="u-sub" style="color:var(--fg-2)">其他来源也有：{{.AlsoInSources}}</div>{{end}}
-                </td>
-                <td><span class="mono">{{.PanTypeLabel}}</span><div class="u-sub">{{.Quality}}</div></td>
-                <td class="mono">{{if .Size}}{{.Size}}{{else}}—{{end}}<div class="u-sub">{{if .PublishedAt}}{{.PublishedAt}}{{else}}—{{end}}</div></td>
-                <td>{{if .ExtractCode}}<code>{{.ExtractCode}}</code>{{else}}—{{end}}</td>
-                <td>{{if .InLibrary}}<span class="tl tl-ok">已在库</span>{{if .InLibraryNote}}<div class="u-sub">{{.InLibraryNote}}</div>{{end}}{{else}}<span class="sub">未入库</span>{{end}}</td>
-                <td>
-                  <div class="ops">
-                    {{if .CanTransfer}}<form class="inline" method="post" action="/transfers"><input type="hidden" name="share_url" value="{{.ShareURL}}"><input type="hidden" name="target_dir" value="{{$.TargetDir}}"><button type="submit" class="btn btn-pri btn-sm">转存</button></form>{{end}}
-                    {{if .CanOffline}}<form class="inline" method="post" action="/search/offline"><input type="hidden" name="share_url" value="{{.ShareURL}}"><input type="hidden" name="title" value="{{.Title}}"><button type="submit" class="btn btn-sm">离线到 115</button></form>{{end}}
-                    {{if .CanCopy}}<button type="button" class="btn btn-sm" data-copy="{{.ShareURL}}">复制链接</button>{{end}}
-                  </div>
-                  {{if .DisplayOnly}}<div class="u-sub">仅展示，不落地</div>{{end}}
-                </td>
-              </tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
-        {{else}}
-        <div class="p-body">
-          <p class="{{if .IsOK}}sub{{else}}warn{{end}}" style="margin:0">{{.EmptyText}}</p>
-        </div>
-        {{if not .IsOK}}<div class="p-foot">该来源本次未返回可用结果，请前往 <a href="/sources">来源状态页</a> 查看详情或手动检查。</div>{{end}}
-        {{end}}
+    {{range .HitSources}}
+    <section class="panel hit-panel" id="src-{{.Source}}">
+      <div class="p-head">
+        <div class="p-title"><span class="src-name mono">{{.Source}}</span> <span class="{{uiBadge .Status}}">{{.StatusLabel}}</span> <span style="font-family:var(--font-mono);font-weight:500">{{.Count}} 条</span></div>
+        <div class="p-meta">{{.ElapsedMS}}ms{{if .Cached}} · <span class="warn">缓存</span>{{end}}</div>
+      </div>
+      <div class="tbl-wrap">
+        <table class="result-tbl">
+          <thead><tr><th>标题</th><th>类型 / 清晰度</th><th>大小 / 时间</th><th>提取码</th><th>入库</th><th>操作</th></tr></thead>
+          <tbody>
+            {{range .Items}}
+            <tr>
+              <td>
+                <div class="u-name">{{.Title}}</div>
+                <div class="u-sub">{{.LandingLabel}}</div>
+                {{if .AlsoInSources}}<div class="u-sub" style="color:var(--fg-2)">其他来源也有：{{.AlsoInSources}}</div>{{end}}
+              </td>
+              <td><span class="mono">{{.PanTypeLabel}}</span><div class="u-sub">{{.Quality}}</div></td>
+              <td class="mono">{{if .Size}}{{.Size}}{{else}}—{{end}}<div class="u-sub">{{if .PublishedAt}}{{.PublishedAt}}{{else}}—{{end}}</div></td>
+              <td>{{if .ExtractCode}}<code>{{.ExtractCode}}</code>{{else}}—{{end}}</td>
+              <td>{{if .InLibrary}}<span class="tl tl-ok">已在库</span>{{if .InLibraryNote}}<div class="u-sub">{{.InLibraryNote}}</div>{{end}}{{else}}<span class="sub">未入库</span>{{end}}</td>
+              <td>
+                <div class="ops">
+                  {{if .CanTransfer}}<form class="inline" method="post" action="/transfers"><input type="hidden" name="share_url" value="{{.ShareURL}}"><input type="hidden" name="target_dir" value="{{$.TargetDir}}"><button type="submit" class="btn btn-pri btn-sm">转存</button></form>{{end}}
+                  {{if .CanOffline}}<form class="inline" method="post" action="/search/offline"><input type="hidden" name="share_url" value="{{.ShareURL}}"><input type="hidden" name="title" value="{{.Title}}"><button type="submit" class="btn btn-sm">离线到 115</button></form>{{end}}
+                  {{if .CanCopy}}<button type="button" class="btn btn-sm" data-copy="{{.ShareURL}}">复制链接</button>{{end}}
+                </div>
+                {{if .DisplayOnly}}<div class="u-sub">仅展示，不落地</div>{{end}}
+              </td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
       </div>
     </section>
     {{end}}
+
+    {{if .EmptySources}}
+    <details class="panel fold-panel">
+      <summary>
+        <span class="tl tl-ns">0 条来源</span>
+        <b>{{len .EmptySources}} 个来源未找到资源</b>
+        <span class="summary-names">{{range $i, $s := .EmptySources}}{{if $i}}、{{end}}{{$s.Source}}{{end}}</span>
+      </summary>
+      <div class="empty-chip-grid">
+        {{range .EmptySources}}
+        <div class="empty-chip"><span class="mono">{{.Source}}</span><span class="{{uiBadge .Status}}">{{.StatusLabel}}</span><span class="sub">{{.Count}} 条 · {{.EmptyText}}</span></div>
+        {{end}}
+      </div>
+    </details>
+    {{end}}
+
+    {{if .FaultSources}}
+    <details class="panel fault-panel">
+      <summary>
+        <span class="tl tl-warn">来源异常</span>
+        <b>{{len .FaultSources}} 个来源失败 / 超时 / 退避，结果可能不完整</b>
+        <span class="summary-names">{{range $i, $s := .FaultSources}}{{if $i}} · {{end}}{{$s.Source}}（{{$s.ShortReason}}）{{end}}</span>
+      </summary>
+      <div class="fault-list">
+        {{range .FaultSources}}
+        <div class="fault-row">
+          <div class="fault-top">
+            <b class="mono">{{.Source}}</b>
+            <span class="{{uiBadge .Status}}">{{.StatusLabel}}</span>
+            <span class="warn">{{.ShortReason}}</span>
+            {{if .FailCount}}<span class="sub" style="font-size:12px">连续失败 {{.FailCount}} 次</span>{{end}}
+            <a href="/sources" style="margin-left:auto;font-size:12.5px">前往来源状态页 →</a>
+          </div>
+          <div class="sub" style="font-size:12.5px">{{if .Headline}}{{.Headline}} · {{end}}{{.EmptyText}}（{{.StatusLabel}}，耗时 {{.ElapsedMS}}ms）</div>
+          {{if .Err}}<code class="err-raw">原因：{{.Err}}</code>{{end}}
+        </div>
+        {{end}}
+      </div>
+    </details>
+    {{end}}
+
+    {{if .SkippedSources}}
+    <details class="fold-panel" style="border:1px solid var(--border);background:var(--card)">
+      <summary style="padding:8px 14px;font-size:12.5px;color:var(--mut-fg)">已停用 {{len .SkippedSources}} 个来源（本次未请求）</summary>
+      <div class="sub" style="padding:0 14px 10px;font-size:12px">{{range $i, $s := .SkippedSources}}{{if $i}}、{{end}}{{$s.Source}}{{end}} · 如需启用请到 <a href="/sources">来源状态页</a></div>
+    </details>
+    {{end}}
     {{end}}
   {{end}}
+</div>
 
-  <div class="panel">
-    <div class="p-head">
-      <div class="p-title">MANUAL PASTE // 手动粘贴链接</div>
-      <div class="p-meta">POST /search/paste</div>
+<dialog id="paste-modal" class="modal"{{if .OpenPaste}} open{{end}} aria-labelledby="paste-modal-title">
+  <div class="modal-in">
+    <div class="modal-h">
+      <span class="modal-t" id="paste-modal-title">手动粘贴链接</span>
+      <button type="button" class="btn btn-sm" data-close-modal aria-label="关闭弹窗">关闭</button>
     </div>
-    <div class="p-body">
-      <p class="sub" style="margin:0 0 12px">支持 115 / 夸克 / 百度分享链接、磁力、.torrent 链接（可带「提取码：xxxx」）。网盘分享可转存，磁力/种子走 115 云离线；无法识别的文本会被明确拒绝。</p>
+    <div class="modal-b">
+      <p class="sub" style="margin:0 0 12px">支持 115 / 夸克 / 百度分享链接、磁力、.torrent 链接（可带「提取码：xxxx」）。网盘分享转存到 115；磁力/种子走 115 云离线；无法识别的文本会被明确拒绝。</p>
+
+      {{if .Paste.Message}}
+      <div class="paste-res" role="status">
+        <div style="margin-bottom:4px">
+          <span class="{{if .Paste.OK}}tl tl-ok{{else}}tl tl-crit{{end}}">{{if .Paste.OK}}已处理{{else}}已拒绝{{end}}</span>
+          <b style="margin-left:6px">{{.Paste.Message}}</b>
+        </div>
+        {{if .Paste.Note}}<p class="sub" style="margin:4px 0 0">{{.Paste.Note}}</p>{{end}}
+        {{if .Paste.PanType}}<p class="mono" style="margin:4px 0 0;font-size:12.5px">识别为：{{.Paste.PanType}} · 落地方式：{{.Paste.Landing}}{{if .Paste.TaskID}} · 任务 #{{.Paste.TaskID}}{{end}}</p>{{end}}
+        {{if .Paste.Error}}<p class="f-err" style="margin:6px 0 0">{{.Paste.Error}}</p>{{end}}
+        {{if .Paste.TaskID}}<p style="margin:8px 0 0"><a href="/transfers">前往转存任务页查看进度 →</a></p>{{end}}
+      </div>
+      {{end}}
+
       <form method="post" action="/search/paste">
-        <div class="form-row">
-          <div class="field grow">
-            <label for="paste-raw">RAW LINK. 分享链接 / 磁力 / 种子链接</label>
-            <input id="paste-raw" class="input" type="text" name="raw" value="{{.PasteRaw}}" placeholder="粘贴分享链接、磁力或 .torrent 链接" required>
-          </div>
+        <div class="field">
+          <label for="paste-raw">RAW LINK. 分享链接 / 磁力 / 种子链接</label>
+          <textarea class="textarea" id="paste-raw" name="raw" rows="3" data-modal-focus placeholder="粘贴分享链接、磁力或 .torrent 链接" required>{{.PasteRaw}}</textarea>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px">
+          <button type="button" class="btn" data-close-modal>取消</button>
           <button type="submit" class="btn btn-pri">识别并提交</button>
         </div>
       </form>
     </div>
   </div>
-</div>
+</dialog>

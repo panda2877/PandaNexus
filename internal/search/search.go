@@ -149,12 +149,13 @@ func ClassifyShareLink(raw string) (shareURL, panType string, err error) {
 
 // Config 是聚合器参数（BR-1 §3/§5）。
 type Config struct {
-	PerSourceTimeout time.Duration    // 单源独立超时，默认 4s
-	CacheTTL         time.Duration    // 同关键词缓存，默认 10min
-	FailThreshold    int              // 连续失败阈值，默认 3
-	EmptyStreakHint  int              // 空结果连续次数提示阈值，默认 3
-	Now              func() time.Time // 可注入时钟
-	InLibrary        func(Item) bool  // 已在库判定（可选，资源级简单回调；保留兼容）
+	PerSourceTimeout   time.Duration    // 单源独立超时，默认 4s
+	AnimeSourceTimeout time.Duration    // 纯动漫源单源超时上限（秒），默认 6s；仅在小于 PerSourceTimeout 时生效
+	CacheTTL           time.Duration    // 同关键词缓存，默认 10min
+	FailThreshold      int              // 连续失败阈值，默认 3
+	EmptyStreakHint    int              // 空结果连续次数提示阈值，默认 3
+	Now                func() time.Time // 可注入时钟
+	InLibrary          func(Item) bool  // 已在库判定（可选，资源级简单回调；保留兼容）
 	// InLibraryDetail 已在库二级判定（可选）：level=resource|title，note 为提示文案。
 	// 设置后优先于 InLibrary。
 	InLibraryDetail func(Item) (level, note string, ok bool)
@@ -164,6 +165,9 @@ type Config struct {
 func (c *Config) applyDefaults() {
 	if c.PerSourceTimeout <= 0 {
 		c.PerSourceTimeout = 4 * time.Second
+	}
+	if c.AnimeSourceTimeout <= 0 {
+		c.AnimeSourceTimeout = 6 * time.Second
 	}
 	if c.CacheTTL <= 0 {
 		c.CacheTTL = 10 * time.Minute
@@ -195,15 +199,17 @@ type SourceOutcome struct {
 
 // Response 是一次检索的结果。
 type Response struct {
-	RequestID    int64           `json:"request_id"`
-	Keyword      string          `json:"keyword"`
-	Type         string          `json:"type,omitempty"`
-	Year         string          `json:"year,omitempty"`
-	ElapsedMS    int64           `json:"elapsed_ms"`
-	TotalValid   int             `json:"total_valid"`
-	InvalidCount int             `json:"invalid_count"`
-	Cached       bool            `json:"cached"`
-	Sources      []SourceOutcome `json:"sources"`
+	RequestID       int64           `json:"request_id"`
+	Keyword         string          `json:"keyword"`
+	Type            string          `json:"type,omitempty"`
+	Year            string          `json:"year,omitempty"`
+	ElapsedMS       int64           `json:"elapsed_ms"`
+	TotalValid      int             `json:"total_valid"`
+	InvalidCount    int             `json:"invalid_count"`
+	Cached          bool            `json:"cached"`
+	Scope           string          `json:"scope,omitempty"`             // all | pan | anime（检索来源范围）
+	ExcludedByScope int             `json:"excluded_by_scope,omitempty"` // 因 scope 筛选未请求的来源数
+	Sources         []SourceOutcome `json:"sources"`
 }
 
 type cacheEntry struct {
@@ -363,6 +369,34 @@ type Query struct {
 	Keyword string `json:"keyword"`
 	Type    string `json:"type,omitempty"` // "" | movie | tv | anime | variety | documentary | short
 	Year    string `json:"year,omitempty"`
+	Scope   string `json:"scope,omitempty"` // "" | all（默认全部来源）| pan（仅网盘/综合源）| anime（仅动漫源）
+}
+
+// NormalizeScope 归一化来源范围参数（非法值回退全部来源）。
+func NormalizeScope(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "pan":
+		return "pan"
+	case "anime":
+		return "anime"
+	default:
+		return "all"
+	}
+}
+
+// IsAnimeSource 判断是否为纯动漫专用来源（依据 tags 中的 anime 标签或动漫类 kind）。
+// 动漫 RSS 源搜真人影视时命中率低且容易超时，供 scope 过滤与独立超时判断共用。
+func IsAnimeSource(meta SourceMeta) bool {
+	switch strings.ToLower(strings.TrimSpace(meta.Kind)) {
+	case "mikan", "dmhy", "acgrip", "nyaa", "anibt", "animegarden":
+		return true
+	}
+	for _, t := range strings.Split(strings.ToLower(meta.Tags), ",") {
+		if strings.TrimSpace(t) == "anime" {
+			return true
+		}
+	}
+	return false
 }
 
 // Search 执行一次检索（仅关键词；等价于 SearchQuery(Query{Keyword: keyword})）。
@@ -385,7 +419,8 @@ func (a *Aggregator) SearchQuery(ctx context.Context, q Query) (Response, error)
 	keyword := q.Keyword
 	start := a.cfg.Now()
 	norm := NormalizeKeyword(keyword)
-	resp := Response{Keyword: keyword, Type: q.Type, Year: q.Year}
+	scope := NormalizeScope(q.Scope)
+	resp := Response{Keyword: keyword, Type: q.Type, Year: q.Year, Scope: scope}
 
 	type pending struct {
 		meta SourceMeta
@@ -399,6 +434,13 @@ func (a *Aggregator) SearchQuery(ctx context.Context, q Query) (Response, error)
 
 	for _, s := range sourcesCopy {
 		m := s.Meta()
+		if scope != "all" {
+			an := IsAnimeSource(m)
+			if (scope == "anime" && !an) || (scope == "pan" && an) {
+				resp.ExcludedByScope++
+				continue
+			}
+		}
 		if !a.sourceEnabled(m.Name, m.Enabled) {
 			out := SourceOutcome{Source: m.Name, Status: "skipped", Health: SourceHealthDisabled, Items: []Item{}}
 			a.fillSourceHealth(ctx, &out)
@@ -695,7 +737,11 @@ func (a *Aggregator) runFetch(key, name string, s Source, keyword string, run *i
 	defer func() { <-sem }()
 
 	started := a.cfg.Now()
-	fetchCtx, cancel := context.WithTimeout(context.Background(), a.cfg.PerSourceTimeout)
+	timeout := a.cfg.PerSourceTimeout
+	if meta := s.Meta(); IsAnimeSource(meta) && a.cfg.AnimeSourceTimeout > 0 && a.cfg.AnimeSourceTimeout < timeout {
+		timeout = a.cfg.AnimeSourceTimeout
+	}
+	fetchCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	items, err := s.Fetch(fetchCtx, keyword)

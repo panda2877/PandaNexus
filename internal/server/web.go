@@ -656,7 +656,8 @@ func (s *Server) prepareWeb() {
 		}
 		sources := search.BuildSources(specs, s.outboundClient(15*time.Second))
 		s.agg = search.New(s.st, sources, search.Config{
-			PerSourceTimeout: time.Duration(s.cfg.Search.TimeoutSec) * time.Second,
+			PerSourceTimeout:   time.Duration(s.cfg.Search.TimeoutSec) * time.Second,
+			AnimeSourceTimeout: time.Duration(s.cfg.Search.AnimeTimeoutSec) * time.Second,
 		})
 	}
 	if s.onboard.RecommendedBaseURL == "" {

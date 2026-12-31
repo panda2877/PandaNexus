@@ -30,6 +30,57 @@ var searchTypeOptions = []struct{ Value, Label string }{
 	{"short", "短剧"},
 }
 
+var searchScopeOptions = []struct{ Value, Label string }{
+	{"all", "全部来源"},
+	{"pan", "仅网盘综合源"},
+	{"anime", "仅动漫 BT 源"},
+}
+
+func buildScopeOptions(cur string) []typeOption {
+	cur = search.NormalizeScope(cur)
+	out := make([]typeOption, 0, len(searchScopeOptions))
+	for _, o := range searchScopeOptions {
+		out = append(out, typeOption{Value: o.Value, Label: o.Label, Selected: o.Value == cur})
+	}
+	return out
+}
+
+func scopeLabel(v string) string {
+	switch search.NormalizeScope(v) {
+	case "pan":
+		return "仅网盘综合源"
+	case "anime":
+		return "仅动漫 BT 源"
+	default:
+		return "全部来源"
+	}
+}
+
+// faultShortReason 把底层超时/网络错误压成简短中文标签，原始报错放到折叠详情里。
+func faultShortReason(v searchSourceView) string {
+	switch v.Status {
+	case "timeout":
+		return "请求超时"
+	case "backoff":
+		return "退避冷却中"
+	case "skipped":
+		return "已停用"
+	}
+	msg := strings.ToLower(v.Err)
+	switch {
+	case strings.Contains(msg, "403") || strings.Contains(msg, "forbidden"):
+		return "HTTP 403 拒绝访问"
+	case strings.Contains(msg, "404"):
+		return "HTTP 404"
+	case strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline exceeded"):
+		return "连接超时"
+	case v.Status == "failed":
+		return "请求失败"
+	default:
+		return v.StatusLabel
+	}
+}
+
 func buildTypeOptions(cur string) []typeOption {
 	out := make([]typeOption, 0, len(searchTypeOptions))
 	for _, o := range searchTypeOptions {
@@ -171,6 +222,7 @@ type searchSourceView struct {
 	EmptyText     string
 	IsOK          bool
 	Cached        bool
+	ShortReason   string
 }
 
 type pasteResultView struct {
@@ -186,16 +238,19 @@ type pasteResultView struct {
 }
 
 type searchPageView struct {
-	Q         string
-	Type      string
-	Year      string
-	TargetDir string
-	Types     []typeOption
-	Searched  bool
-	Cached    bool
-	Truncated bool
-	ElapsedMS int64
-	Sources   []searchSourceView
+	Q            string
+	Type         string
+	Year         string
+	Scope        string
+	TargetDir    string
+	Types        []typeOption
+	ScopeOptions []typeOption
+	ScopeLabel   string
+	Searched     bool
+	Cached       bool
+	Truncated    bool
+	ElapsedMS    int64
+	Sources      []searchSourceView
 
 	Total        int
 	OKCount      int
@@ -206,9 +261,16 @@ type searchPageView struct {
 	AllOKEmpty   bool
 	PartialEmpty bool
 
-	Err      string
-	Paste    pasteResultView
-	PasteRaw string
+	ExcludedByScope int
+	HitSources      []searchSourceView
+	EmptySources    []searchSourceView
+	FaultSources    []searchSourceView
+	SkippedSources  []searchSourceView
+
+	Err       string
+	Paste     pasteResultView
+	PasteRaw  string
+	OpenPaste bool
 }
 
 func pasteViewOf(resp pasteResponse) pasteResultView {
@@ -300,8 +362,23 @@ func buildSearchPageView(resp search.Response, q, typ, year, targetDir string) s
 			sv.Items = append(sv.Items, iv)
 			v.ResultCount++
 		}
+		sv.ShortReason = faultShortReason(sv)
 		v.Sources = append(v.Sources, sv)
+		switch {
+		case sv.Status == "skipped":
+			v.SkippedSources = append(v.SkippedSources, sv)
+		case sv.Count > 0:
+			v.HitSources = append(v.HitSources, sv)
+		case sv.IsOK:
+			v.EmptySources = append(v.EmptySources, sv)
+		default:
+			v.FaultSources = append(v.FaultSources, sv)
+		}
 	}
+	v.Scope = search.NormalizeScope(resp.Scope)
+	v.ScopeOptions = buildScopeOptions(v.Scope)
+	v.ScopeLabel = scopeLabel(v.Scope)
+	v.ExcludedByScope = resp.ExcludedByScope
 
 	v.AllDisabled = v.Total > 0 && allSkipped
 	v.AllFailed = v.Total > 0 && v.OKCount == 0 && v.FailCount > 0
@@ -317,6 +394,18 @@ func (s *Server) renderSearchPage(w http.ResponseWriter, r *http.Request, v sear
 	if v.Types == nil {
 		v.Types = buildTypeOptions(v.Type)
 	}
+	if v.Scope == "" {
+		v.Scope = search.NormalizeScope(r.URL.Query().Get("scope"))
+	}
+	if v.ScopeOptions == nil {
+		v.ScopeOptions = buildScopeOptions(v.Scope)
+	}
+	if v.ScopeLabel == "" {
+		v.ScopeLabel = scopeLabel(v.Scope)
+	}
+	if v.Paste.Message != "" || r.URL.Query().Get("paste") == "1" {
+		v.OpenPaste = true
+	}
 	s.render(w, r, "search", "search", "搜盘", v)
 }
 
@@ -326,10 +415,11 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 	q, truncated := truncateKeyword(rawQ)
 	typ := validSearchType(strings.TrimSpace(r.URL.Query().Get("type")))
 	year := strings.TrimSpace(r.URL.Query().Get("year"))
+	scope := search.NormalizeScope(r.URL.Query().Get("scope"))
 	targetDir := r.URL.Query().Get("target_dir")
 	v := searchPageView{
-		Q: q, Type: typ, Year: year, TargetDir: targetDir,
-		Types: buildTypeOptions(typ), Truncated: truncated,
+		Q: q, Type: typ, Year: year, Scope: scope, TargetDir: targetDir,
+		Types: buildTypeOptions(typ), ScopeOptions: buildScopeOptions(scope), ScopeLabel: scopeLabel(scope), Truncated: truncated,
 	}
 	if q == "" {
 		if rawQ != "" {
@@ -344,7 +434,7 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 		s.renderSearchPage(w, r, v)
 		return
 	}
-	resp, err := s.agg.SearchQuery(r.Context(), search.Query{Keyword: q, Type: typ, Year: year})
+	resp, err := s.agg.SearchQuery(r.Context(), search.Query{Keyword: q, Type: typ, Year: year, Scope: scope})
 	if err != nil {
 		v.Err = err.Error()
 		s.renderSearchPage(w, r, v)
@@ -357,6 +447,9 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v = buildSearchPageView(resp, q, typ, year, targetDir)
+	v.Scope = scope
+	v.ScopeOptions = buildScopeOptions(scope)
+	v.ScopeLabel = scopeLabel(scope)
 	v.Truncated = truncated
 	s.renderSearchPage(w, r, v)
 }

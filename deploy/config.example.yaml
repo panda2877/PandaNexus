@@ -28,6 +28,7 @@ proxy:
   recover_attempts: 3                    # 自愈最多换几个节点
 
 search:                       # BR-1 检索来源（可插拔；不写则用内置默认清单）
+  anime_timeout_sec: 6      # 纯动漫源（mikan/dmhy 等）独立超时（秒），默认 6；避免个别动漫站超时拖慢整页
   history_days: 90           # 检索历史保留期（天），默认 90；0 或负数表示不清理；启动时与每日定时各清一次
   sources:
     - name: mikan             # 2026-12-28 实测直连可用

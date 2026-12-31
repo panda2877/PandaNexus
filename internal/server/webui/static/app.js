@@ -79,9 +79,55 @@
     document.body.removeChild(ta);
   }
 
+
+  function initModal() {
+    var dlgs = document.querySelectorAll("dialog.modal");
+    if (!dlgs.length) return;
+    function openDlg(d) {
+      if (!d) return;
+      if (typeof d.showModal === "function") {
+        if (d.open) d.close();
+        d.showModal();
+      } else {
+        d.setAttribute("open", "");
+      }
+      var input = d.querySelector("[data-modal-focus], input[type='text'], textarea");
+      if (input) { try { input.focus(); } catch (e) {} }
+    }
+    function closeDlg(d) {
+      if (!d) return;
+      if (typeof d.close === "function" && d.open) d.close();
+      else d.removeAttribute("open");
+    }
+    dlgs.forEach(function (d) {
+      if (d.hasAttribute("open")) {
+        // 服务端回显（如粘贴结果）时升级为真正的模态浮窗
+        setTimeout(function () { openDlg(d); }, 0);
+      }
+      d.addEventListener("click", function (e) {
+        if (e.target === d) closeDlg(d);
+      });
+    });
+    document.addEventListener("click", function (e) {
+      var opener = e.target.closest("[data-open-modal]");
+      if (opener) {
+        e.preventDefault();
+        var id = opener.getAttribute("data-open-modal");
+        openDlg(document.getElementById(id));
+        return;
+      }
+      var closer = e.target.closest("[data-close-modal]");
+      if (closer) {
+        e.preventDefault();
+        closeDlg(closer.closest("dialog.modal"));
+      }
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initDrawer();
     initConfirm();
     initCopy();
+    initModal();
   });
 })();

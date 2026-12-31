@@ -162,8 +162,9 @@ type AstrBot struct {
 
 // Search 是 BR-1 资源发现的来源清单配置（可插拔，支持多源）。
 type Search struct {
-	Sources    []SearchSource `yaml:"sources" json:"sources"`
-	TimeoutSec int            `yaml:"timeout_sec" json:"timeout_sec"` // 单源检索超时（秒），默认 20（AniBT/dyyjv 实测可达 17s+）
+	Sources         []SearchSource `yaml:"sources" json:"sources"`
+	TimeoutSec      int            `yaml:"timeout_sec" json:"timeout_sec"`             // 单源检索超时（秒），默认 20（AniBT/dyyjv 实测可达 17s+）
+	AnimeTimeoutSec int            `yaml:"anime_timeout_sec" json:"anime_timeout_sec"` // 纯动漫源独立检索超时（秒），默认 6，避免拖慢整页；不超过 timeout_sec
 	// HistoryDays 是检索历史保留天数（BR-1 §7.3）：默认 90；显式配 0 或负数表示不清理。
 	// 语义依赖 Load 先取 Default() 再 Unmarshal：未配置时保持 90，显式 0/负数不被 ApplyDefaults 覆写。
 	HistoryDays int `yaml:"history_days" json:"history_days"`
@@ -512,7 +513,7 @@ func Default() Config {
 			ReadConcurrency: 1, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
 			CrossPanFailThreshold: 3,
 		},
-		Search: Search{TimeoutSec: 20, HistoryDays: 90, Sources: DefaultSearchSources()},
+		Search: Search{TimeoutSec: 20, AnimeTimeoutSec: 6, HistoryDays: 90, Sources: DefaultSearchSources()},
 		// Proxy 的 URL/Routes 在下面统一设置（出网代理 + 域名分流 + mihomo 控制口）
 		Metadata: Metadata{
 			Enabled: true, ScrapeOnOrganize: true,
@@ -643,6 +644,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Search.TimeoutSec <= 0 {
 		c.Search.TimeoutSec = d.Search.TimeoutSec
+	}
+	if c.Search.AnimeTimeoutSec <= 0 {
+		c.Search.AnimeTimeoutSec = d.Search.AnimeTimeoutSec
 	}
 	// proxy.routes：nil = 未配置 → 用缺省清单；显式空数组 = 关闭分流（全部直连）。
 	if c.Proxy.Routes == nil {
