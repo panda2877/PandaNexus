@@ -71,9 +71,9 @@
 |---|---|---|---|
 | T-4.1 | 业务数据的存储结构 | BR-R6 不绑定实现、BR-11 配置快照 | 字段级设计、索引、版本演进策略 |
 | T-4.2 | 媒体条目状态机的落地 | BR-3.1、BR-5.4 失效要区分直链失效与资源删除 | 状态与失败原因的存储方式 |
-| T-4.3 | Emby 数据迁移 | BR-12.1 观看记录与收藏保留、BR-A10 保留率 100% | **手段已定并落地工具**：Emby 配置目录整体搬 + 进度/收藏指纹与保留率比对工具（`emby-digest`/`emby-progress`/`progress-diff`，真机同实例 182/182）；跨实例 V-3 实测挂起（迁移时取证） |
-| T-4.4 | 分类规则迁移 | BR-3.4 沿用现有策略、BR-3.6 规则可配置 | **已落地**：`organize.ExportRules`/`ImportRules`（幂等）+ `migrate --action rules-export|rules-import`，规则 JSON 文件原子写回读；旧盒子规则读取随 U-2 挂起 |
-| T-4.5 | 代理配置与订阅迁移 | BR-12.7 迁移范围含代理配置 | **仍挂起**：代理摘要已入迁移快照，但代理规则/节点/订阅导出缺技术信息 4（U-3） |
+| T-4.3 | Emby 数据迁移 | BR-12.1 观看记录与收藏保留、BR-A10 保留率 100% | **手段已定并落地工具**：Emby 配置目录整体搬 + 进度/收藏指纹与保留率比对工具（`emby-digest`/`emby-progress`/`progress-diff`，真机同实例 182/182）；跨实例 V-3 已降级为「迁移验收一步」（2026-12-31 策略复核：同构搬配置目录后比对保留率即可） |
+| T-4.4 | 分类规则迁移 | BR-3.4 沿用现有策略、BR-3.6 规则可配置 | **已落地**：`organize.ExportRules`/`ImportRules`（幂等）+ `migrate --action rules-export|rules-import`，规则 JSON 文件原子写回读；旧盒子规则读取（U-2/M-5）2026-12-31 已取消 |
+| T-4.5 | 代理配置与订阅迁移 | BR-12.7 迁移范围含代理配置 | **已收敛（2026-12-31 策略复核）**：不再另采订阅（U-3 取消）——xibei16g 现网 mihomo 配置 + 订阅 URL 整份搬去盒子；代理摘要已入迁移快照 |
 | T-4.6 | 回滚机制 | BR-12.3 快照、BR-12.4 回滚预案 | **已落地**：`report.BuildMigrationSnapshot` 快照（凭据脱敏）+ `migrate --action snapshot|rollback-plan` 6 步旧环境零写回滚预案；实际回滚执行随迁移挂起 |
 
 ### 1.5 资源与可观测
@@ -114,7 +114,7 @@
 | 3 | 现有二级分类规则的完整配置 | 从现有 MoviePilot 插件配置导出 | T-4.4、BR-3.4 |
 | 4 | 现有代理订阅地址与规则集来源 | 从现有 OpenClash 配置读取 | T-4.5 |
 | 5 | Emby 数据库中观看记录与收藏的存储位置 | 脱敏副本分析 | T-4.3、V-3 |
-| 6 | 盒子磁盘容量与可用空间 | **容量 128G（用户 2026-12-31 确认）**；可用空间迁盒子时一测 | T-5.1 |
+| 6 | 盒子磁盘容量与可用空间 | **容量 128G（用户 2026-12-31 确认）**；可用空间一测按策略复核取消（`df -h` 顺手） | T-5.1 |
 | 7 | Emby 插件的实际名称与职责 | 用户确认 | 插件去留裁定 |
 
 ---
@@ -152,9 +152,9 @@
 | BR-7 | 健康与告警 | [br-07-health-alerting.md](br-07-health-alerting.md) | 🟩 已定 + 已落地并部署验证（commit `ef5e64a`）（出网管理 BR-7.13：控制口/目标站探活/换节点自愈，已真机演练；**周期巡检器** alive 60s/function 5min/deep 10min + 12 个真实探测项 + 退避；**静默故障告警接线**（115 限流/跨盘失败/待整理滞留）；**`/health` 应用单元视图**与 `GET /api/v1/health/units`；**外部 watchdog** 已上机并演练；通知通道：AstrBot 适配器已实现） | **通知通道按用户 2026-12-30 决定先搁置**：保持 `enabled: false`，告警暂只落库与页面可见，不外发；巡检负载与 115 异常分支待线上观察 |
 | BR-8 | 不变量守护 | [br-08-invariant-guard.md](br-08-invariant-guard.md)、[br-08-emby-api-probe.md](br-08-emby-api-probe.md) | 🟩 已定 + 已落地并部署验收（commit `4c340b4`，xibei16g：真实 Emby Inspector 按实测字段路径判定、60s 周期校验、初始化写入审计、运行期转码证据面；上线即抓到并修复两处真实破坏；单开关演练检测 12.4s、恢复 57.4s） | 已采真实 DirectPlay 会话样本（无 TranscodingInfo、不误报）；TranscodingInfo 真实转码样本按用户决定不触发，降级待补录 |
 | BR-9 | 容量与配额 | [br-09-capacity-quota.md](br-09-capacity-quota.md) | 🟩 已定 + 已落地（容量快照覆盖 115/夸克/宿主盘/索引体积、周期采集 `capacity.Service.Loop` + `capacity.*` 配置段、配额 TTL 以快照表为准（失败也计窗口）、宿主盘与配额同口径阈值告警（`capacity:host_disk`/`capacity:p115`/`capacity:quark`）；`/capacity` 页面 + `GET /api/v1/capacity` + `/health` 容量卡片（人类可读、来源、采集时间、无信号源显式标注）；115/夸克真实配额适配器已实现并由 `capacity.quota_probe` 按供应商开关控制（默认 p115/quark 均 false）；115 `GET /user/space` 与夸克 `GET /member` 字段 2026-12-30 均真机实测命中、生产两家均已开启（M-11 关闭）；`verify` BR-9 断言 12 条） | M-10 已关闭（盒子磁盘容量 **128G**，用户 2026-12-31 确认；可用空间迁盒子时一测）；磁盘阈值 80%/90% 待实测调参（I-6） |
-| BR-10 | 统一入口与认证 | [br-10-entry-auth.md](br-10-entry-auth.md) | 🟩 已定 + 已落地并部署验证（xibei16g；内置 `pandanexus gateway` 入口、`/setup` 首次建号、`pn_session` 7 天会话、15min/5 次起步指数退避锁定、暴露面清单启动 seed + 自动探活（BR-7 `exposure` 深探测）+ `GET/POST /api/v1/exposures` 人工维护、可信代理感知登录 IP、登录日志；入口 60725 → gateway 8080 → 中枢 8081 → Emby 8096） | M-13 已关闭（`/setup` 自设凭据，无初始凭据交付）；BR-10.6 SSH 仅局域网留待迁回盒子时收窄（公网服务器阶段 SSH 对外 48871 已登记暴露面）；TOTP 未实现（可选） |
+| BR-10 | 统一入口与认证 | [br-10-entry-auth.md](br-10-entry-auth.md) | 🟩 已定 + 已落地并部署验证（xibei16g；内置 `pandanexus gateway` 入口、`/setup` 首次建号、`pn_session` 7 天会话、15min/5 次起步指数退避锁定、暴露面清单启动 seed + 自动探活（BR-7 `exposure` 深探测）+ `GET/POST /api/v1/exposures` 人工维护、可信代理感知登录 IP、登录日志；入口 60725 → gateway 8080 → 中枢 8081 → Emby 8096） | M-13 已关闭（`/setup` 自设凭据，无初始凭据交付）；BR-10.6 SSH 仅局域网已按 2026-12-31 策略复核取消（frpc 只映射入口 8080 天然满足）；公网服务器阶段 SSH 对外 48871 已登记暴露面；TOTP 未实现（可选） |
 | BR-11 | 报告、留存与配置快照 | [br-11-reporting-snapshot.md](br-11-reporting-snapshot.md) | 🟩 已定 + 已落地并部署验证（主干 `ff1cc86`，xibei16g；BR-7 周期巡检与 patrol 每轮落报告、`/api/v1/reports/day\|export` + `/reports` 回看 + CLI `report`、健康摘要导出按服务过滤、配置快照真实采集脱敏 + `/api/v1/snapshots` + `/snapshots` + CLI `snapshot` + diff、留存配置段 `report.*` + 每日清理文件与 DB + `retention_policy` 落库；`verify` BR-11 28 条 / 落地时全量 PASS=210、当前全量 PASS=221） | **无剩余待办**（I-5 已实测关闭：默认 200MB 余量 >5×，保持不改；M-10 已关闭：盒子 128G） |
-| BR-12 | 迁移与切换 | [br-12-migration.md](br-12-migration.md) | ⏸ **挂起**（2026-12-31 用户定：当前阶段只在 xibei16g 公网部署、不迁盒子）；方案已定稿，**实现能力已就绪并完成真机烟测**（快照/回滚预案/Emby 目录摘要/进度指纹与保留率/路径失配检查/规则导出导入 + `migrate` CLI，verify BR-12 14 条断言 / 全量 PASS=221 FAIL=0，已部署 xibei16g） | 恢复时再推：实际迁移执行与切流、非生产演练（BR-12.5）、迁移窗口、演练环境、代理订阅地址、V-3 跨实例实测 |
+| BR-12 | 迁移与切换 | [br-12-migration.md](br-12-migration.md) | ⏸ **挂起（2026-12-31 策略复核后实质仅剩 1 项：BR-12 同构搬运 + frp 切流）**；方案已定稿，**实现能力已就绪并完成真机烟测**（快照/回滚预案/Emby 目录摘要/进度指纹与保留率/路径失配检查/规则导出导入 + `migrate` CLI，verify BR-12 14 条断言 / 全量 PASS=221 FAIL=0，已部署 xibei16g） | 新策略：公网 xibei16g 做到可用 → 迁回盒子 → 盒子启 frpc 出向连 xibei16g frps（只映射入口 8080，公网 `103.39.66.167:60725` 不变）。恢复时只做：盒子装同构环境 + 搬 SQLite/媒体/Emby 配置目录（版本对齐 4.10.3.0）+ 装 frpc 切流；**已取消** U-2/U-3/U-4/U-5/M-5/BR-10.6/Samba 导出/M-10，**并入** BR-12.5 演练、**降级** V-3 为验收步 |
 
 ### 议题归属对照
 
