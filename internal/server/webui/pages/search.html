@@ -236,7 +236,7 @@
         </div>
         {{if .Paste.Note}}<p class="sub" style="margin:4px 0 0">{{.Paste.Note}}</p>{{end}}
         {{if .Paste.PanType}}<p class="mono" style="margin:4px 0 0;font-size:12.5px">识别为：{{.Paste.PanType}} · 落地方式：{{.Paste.Landing}}{{if .Paste.TaskID}} · 任务 #{{.Paste.TaskID}}{{end}}</p>{{end}}
-        {{if .Paste.Error}}<p class="f-err" style="margin:6px 0 0">{{.Paste.Error}}</p>{{end}}
+        {{if and .Paste.Error (ne .Paste.Error .Paste.Message)}}<p class="f-err" style="margin:6px 0 0">{{.Paste.Error}}</p>{{end}}
         {{if .Paste.TaskID}}<p style="margin:8px 0 0"><a href="/transfers">前往转存任务页查看进度 →</a></p>{{end}}
       </div>
       {{end}}
