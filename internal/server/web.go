@@ -34,70 +34,6 @@ const sessionCookie = "pn_session"
 
 // ---------- 布局与共享资源 ----------
 
-const layoutHead = `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{.Title}} · PandaNexus</title>
-<style>
-  :root { color-scheme: light dark; }
-  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; padding: 0 24px 40px; line-height: 1.6; }
-  main { max-width: 860px; margin: 0 auto; }
-  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px; padding: 18px 0 10px; border-bottom: 1px solid rgba(127,127,127,.25); margin-bottom: 20px; }
-  header h1 { margin: 0; font-size: 18px; }
-  nav a { margin-right: 12px; font-size: 14px; color: inherit; text-decoration: none; opacity: .8; }
-  nav a.cur { opacity: 1; font-weight: 600; text-decoration: underline; }
-  .sub { opacity: .6; font-size: 13px; }
-  table { border-collapse: collapse; width: 100%; font-size: 14px; }
-  td, th { padding: 6px 8px 6px 0; border-bottom: 1px solid rgba(127,127,127,.2); text-align: left; vertical-align: top; }
-  th { opacity: .6; font-weight: 600; }
-  code { font-size: 12px; padding: 1px 5px; border-radius: 4px; background: rgba(127,127,127,.18); word-break: break-all; }
-  a { color: inherit; }
-  form.inline { display: inline; }
-  input[type=text], input[type=password], input[type=url] { font: inherit; padding: 6px 8px; border: 1px solid rgba(127,127,127,.4); border-radius: 6px; background: transparent; color: inherit; }
-  button { font: inherit; padding: 6px 14px; border: 1px solid rgba(127,127,127,.4); border-radius: 6px; background: rgba(127,127,127,.12); color: inherit; cursor: pointer; }
-  .ok { color: #2e7d32; } .warn { color: #b26a00; } .bad { color: #c62828; }
-  .card { border: 1px solid rgba(127,127,127,.25); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
-  .big { font-size: 22px; font-weight: 600; }
-  .err { color: #c62828; }
-</style>
-</head>
-<body>
-<main>
-{{if .Nav}}<header>
-  <h1>PandaNexus 中枢</h1>
-  <nav>
-    <a href="/" class="{{if eq .Nav "home"}}cur{{end}}">总览</a>
-    <a href="/netdisk" class="{{if eq .Nav "netdisk"}}cur{{end}}">网盘</a>
-    <a href="/search" class="{{if eq .Nav "search"}}cur{{end}}">搜盘</a>
-    <a href="/sources" class="{{if eq .Nav "sources"}}cur{{end}}">来源状态</a>
-    <a href="/history" class="{{if eq .Nav "history"}}cur{{end}}">历史</a>
-    <a href="/transfers" class="{{if eq .Nav "transfers"}}cur{{end}}">转存</a>
-    <a href="/organize" class="{{if eq .Nav "organize"}}cur{{end}}">整理</a>
-    <a href="/proxy" class="{{if eq .Nav "proxy"}}cur{{end}}">出网</a>
-    <a href="/metadata" class="{{if eq .Nav "metadata"}}cur{{end}}">刮削</a>
-    <a href="/library" class="{{if eq .Nav "library"}}cur{{end}}">媒体库</a>
-    <a href="/health" class="{{if eq .Nav "health"}}cur{{end}}">健康</a>
-    <a href="/capacity" class="{{if eq .Nav "capacity"}}cur{{end}}">容量</a>
-    <a href="/onboard" class="{{if eq .Nav "onboard"}}cur{{end}}">客户端接入</a>
-    <a href="/reports" class="{{if eq .Nav "reports"}}cur{{end}}">报告</a>
-    <a href="/snapshots" class="{{if eq .Nav "snapshots"}}cur{{end}}">快照</a>
-  </nav>
-  <form class="inline" method="post" action="/logout" style="margin-left:auto"><button>退出</button></form>
-</header>{{end}}
-{{.Body}}
-</main>
-</body>
-</html>`
-
-type layoutData struct {
-	Title string
-	Nav   string
-	Body  template.HTML
-}
-
 type viewData struct {
 	Title string
 	Nav   string
@@ -106,25 +42,8 @@ type viewData struct {
 
 var bodyTpls = map[string]*template.Template{}
 
-func render(w http.ResponseWriter, name string, nav string, title string, data any) {
-	t := bodyTpls[name]
-	if t == nil {
-		http.Error(w, "template missing: "+name, http.StatusInternalServerError)
-		return
-	}
-	var body strings.Builder
-	if err := t.Execute(&body, data); err != nil {
-		http.Error(w, fmt.Sprintf("模板渲染失败: %v", err), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = layoutTpl.Execute(w, layoutData{Title: title, Nav: nav, Body: template.HTML(body.String())})
-}
-
-var layoutTpl = template.Must(template.New("layout").Parse(layoutHead))
-
 func addPage(name, src string) {
-	bodyTpls[name] = template.Must(template.New(name).Parse(src))
+	bodyTpls[name] = template.Must(template.New(name).Funcs(uiTemplateFuncs()).Parse(src))
 }
 
 func init() {
@@ -366,7 +285,7 @@ func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	render(w, "login", "", "登录", loginView{Setup: !s.auth.HasAccount(r.Context())})
+	s.render(w, r, "login", "", "登录", loginView{Setup: !s.auth.HasAccount(r.Context())})
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
@@ -379,7 +298,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	password := r.FormValue("password")
 	if err := s.auth.CreateAccount(r.Context(), username, password); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
-		render(w, "login", "", "首次设置", loginView{Setup: true, Err: err.Error()})
+		s.render(w, r, "login", "", "首次设置", loginView{Setup: true, Err: err.Error()})
 		return
 	}
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -397,7 +316,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			msg = "登录失败次数过多，请稍后再试"
 		}
 		w.WriteHeader(http.StatusUnauthorized)
-		render(w, "login", "", "登录", loginView{Err: msg})
+		s.render(w, r, "login", "", "登录", loginView{Err: msg})
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -470,6 +389,27 @@ type homeView struct {
 	Unmatched     int
 	MetaMissing   int
 	IndexTasks    int
+
+	LibTotal        int
+	LinkChecked     int
+	InvalidLinks    int
+	PlayableText    string
+	LinkWarn        bool
+	MiddleCount     int
+	ActiveTransfers int
+	OrgPending      int
+	MetaPending     int
+	EnabledSources  int
+	SourcesWarn     bool
+	InvText         string
+	InvOKCount      int
+	InvTotalCount   int
+
+	Units      []HealthUnitJSON
+	Invariants []invItem
+	Alerts     []alertItem
+	Recent     []store.RecentMediaItem
+	Capacity   []capRow
 }
 
 func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
@@ -477,20 +417,88 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}
+	ctx := r.Context()
 	red := s.cfg.Redacted()
 	v := homeView{
 		Version: s.version, Uptime: time.Since(s.started).Round(time.Second).String(),
 		Addr: s.cfg.Server.Addr, BaseURL: s.cfg.Server.BaseURL,
 		DataDir: s.cfg.Data.Dir, MediaRoot: s.cfg.Media.Root,
 		HasProxy: red.Proxy.URL != "", HasEmby: red.Emby.BaseURL != "", HasTMDB: red.TMDB.APIKey != "",
+		PlayableText: "—", InvText: "—",
 	}
 	if s.st != nil {
-		v.TransferCount, _ = s.st.CountTransferTasks(r.Context())
-		v.Unmatched, _ = s.st.CountUnmatchedItems(r.Context())
-		v.MetaMissing, _ = s.st.CountMetadataMissing(r.Context())
-		v.IndexTasks, _ = s.st.CountLibraryIndexTasks(r.Context())
+		v.TransferCount, _ = s.st.CountTransferTasks(ctx)
+		v.Unmatched, _ = s.st.CountUnmatchedItems(ctx)
+		v.MetaMissing, _ = s.st.CountMetadataMissing(ctx)
+		v.IndexTasks, _ = s.st.CountLibraryIndexTasks(ctx)
+		v.LibTotal, _ = s.st.CountMediaItemsTotal(ctx)
+
+		if tasks, err := s.st.ListTransferTasksByState(ctx, "pending", "running"); err == nil {
+			v.ActiveTransfers = len(tasks)
+		}
+		if m, err := s.st.CountOrganizeTasksByState(ctx); err == nil {
+			for _, st := range []string{"pending", "parsing", "matching", "moving"} {
+				v.OrgPending += m[st]
+			}
+		}
+		if mts, err := s.st.ListMetadataTasks(ctx, 200); err == nil {
+			for _, mt := range mts {
+				if mt.State == "pending" {
+					v.MetaPending++
+				}
+			}
+		}
+		v.MiddleCount = v.ActiveTransfers + v.OrgPending + v.Unmatched
+
+		if srcs, err := s.st.ListSources(ctx); err == nil {
+			for _, src := range srcs {
+				if src.Enabled {
+					v.EnabledSources++
+					if src.Status == "failed" || src.Status == "degraded" {
+						v.SourcesWarn = true
+					}
+				}
+			}
+		}
+		if sum, err := s.st.SummarizeStrmLinkHealth(ctx); err == nil {
+			v.LinkChecked = sum.Total
+			v.InvalidLinks = sum.Counts["link_invalid"] + sum.Counts["resource_deleted"]
+			if sum.Total > 0 {
+				v.PlayableText = fmt.Sprintf("%.2f%%", (1-sum.Ratio)*100)
+			}
+			v.LinkWarn = v.InvalidLinks > 0 || sum.Ratio > s.cfg.Playback.InvalidAlertRatio
+		}
+		if cs, err := s.st.LatestInvariantChecks(ctx, ""); err == nil {
+			for _, c := range cs {
+				iv := invItem{Invariant: c.Invariant, Verdict: c.Verdict, FieldPath: c.FieldPath, Value: c.Value, ReadAt: c.ReadAt}
+				v.Invariants = append(v.Invariants, iv)
+				v.InvTotalCount++
+				if c.Verdict == "ok" {
+					v.InvOKCount++
+				}
+			}
+			if v.InvTotalCount > 0 {
+				v.InvText = fmt.Sprintf("%d/%d", v.InvOKCount, v.InvTotalCount)
+			}
+		}
+		if as, err := s.st.ListAlertStates(ctx, "open"); err == nil {
+			for _, a := range as {
+				if len(v.Alerts) >= 6 {
+					break
+				}
+				v.Alerts = append(v.Alerts, alertItem{Level: a.Level, State: a.State, Title: a.Title, Detail: a.Detail, FirstSeenAt: a.FirstSeenAt, ResolvedAt: a.ResolvedAt})
+			}
+		}
+		if rows, err := s.st.ListRecentMediaItems(ctx, 6); err == nil {
+			v.Recent = rows
+		}
+		v.Units = s.healthUnits(ctx)
+		if len(v.Units) > 8 {
+			v.Units = v.Units[:8]
+		}
+		v.Capacity = s.capacityViews(ctx)
 	}
-	render(w, "home", "home", "总览", v)
+	s.render(w, r, "home", "home", "总览", v)
 }
 
 type transfersView struct {
@@ -550,7 +558,7 @@ func (s *Server) handleTransfersPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	render(w, "transfers", "transfers", "转存", v)
+	s.render(w, r, "transfers", "transfers", "转存", v)
 }
 
 func (s *Server) handleTransferSubmit(w http.ResponseWriter, r *http.Request) {
@@ -562,7 +570,7 @@ func (s *Server) handleTransferSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, _, err := s.transfer.Submit(r.Context(), shareURL, targetDir, r.FormValue("kind")); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
-		render(w, "transfers", "transfers", "转存", transfersView{TargetDir: targetDir, Err: err.Error()})
+		s.render(w, r, "transfers", "transfers", "转存", transfersView{TargetDir: targetDir, Err: err.Error()})
 		return
 	}
 	http.Redirect(w, r, "/transfers", http.StatusSeeOther)
@@ -648,7 +656,7 @@ func (s *Server) handleHealthPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	render(w, "health", "health", "健康", v)
+	s.render(w, r, "health", "health", "健康", v)
 }
 
 type onboardView struct {
@@ -663,7 +671,7 @@ func (s *Server) handleOnboardPage(w http.ResponseWriter, r *http.Request) {
 	if png, err := qrcode.Encode(info.QRPayload, qrcode.Medium, 256); err == nil {
 		v.QRDataURI = template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(png))
 	}
-	render(w, "onboard", "onboard", "客户端接入", v)
+	s.render(w, r, "onboard", "onboard", "客户端接入", v)
 }
 
 type reportsView struct {
@@ -704,7 +712,7 @@ func (s *Server) handleReportsPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	render(w, "reports", "reports", "报告", v)
+	s.render(w, r, "reports", "reports", "报告", v)
 }
 
 func (s *Server) handleReportExport(w http.ResponseWriter, r *http.Request) {

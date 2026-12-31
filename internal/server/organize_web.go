@@ -278,7 +278,7 @@ func (s *Server) organizeViewFor(r *http.Request, rulesOverride string) organize
 
 // GET /organize
 func (s *Server) handleOrganizePage(w http.ResponseWriter, r *http.Request) {
-	render(w, "organize", "organize", "整理", s.organizeViewFor(r, ""))
+	s.render(w, r, "organize", "organize", "整理", s.organizeViewFor(r, ""))
 }
 
 func redirectOrganize(w http.ResponseWriter, r *http.Request, msg, errMsg string) {
@@ -352,7 +352,7 @@ func (s *Server) handleOrganizeRulesPage(w http.ResponseWriter, r *http.Request)
 		v := s.organizeViewFor(r, raw)
 		v.Err = "整理服务未配置"
 		w.WriteHeader(http.StatusBadRequest)
-		render(w, "organize", "organize", "整理", v)
+		s.render(w, r, "organize", "organize", "整理", v)
 		return
 	}
 	rs, err := parseRuleSetJSON(raw)
@@ -360,14 +360,14 @@ func (s *Server) handleOrganizeRulesPage(w http.ResponseWriter, r *http.Request)
 		v := s.organizeViewFor(r, raw)
 		v.Err = "规则 JSON 解析失败: " + err.Error()
 		w.WriteHeader(http.StatusBadRequest)
-		render(w, "organize", "organize", "整理", v)
+		s.render(w, r, "organize", "organize", "整理", v)
 		return
 	}
 	if err := svc.SetRules(r.Context(), rs); err != nil {
 		v := s.organizeViewFor(r, raw)
 		v.Err = "规则校验失败: " + err.Error()
 		w.WriteHeader(http.StatusBadRequest)
-		render(w, "organize", "organize", "整理", v)
+		s.render(w, r, "organize", "organize", "整理", v)
 		return
 	}
 	redirectOrganize(w, r, fmt.Sprintf("分类规则已保存（共 %d 条）", len(rs.Rules)), "")

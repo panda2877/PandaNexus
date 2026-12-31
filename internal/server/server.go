@@ -106,6 +106,9 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 
 	// 公开（不需会话）：探活、登录/设置/退出、Emby 协议路径（Emby 自认证，BR-10.3）。
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /static/app.css", handleStaticCSS)
+	s.mux.HandleFunc("GET /static/app.js", handleStaticJS)
+	s.mux.HandleFunc("GET /static/favicon.svg", handleStaticFavicon)
 	s.mux.HandleFunc("GET /api/v1/health", s.handleAPIHealth)
 	s.mux.HandleFunc("GET /login", s.handleLoginPage)
 	s.mux.HandleFunc("POST /login", s.handleLogin)

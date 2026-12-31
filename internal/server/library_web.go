@@ -195,5 +195,5 @@ func (s *Server) libraryViewFor(r *http.Request) libraryView {
 
 // GET /library
 func (s *Server) handleLibraryPage(w http.ResponseWriter, r *http.Request) {
-	render(w, "library", "library", "媒体库", s.libraryViewFor(r))
+	s.render(w, r, "library", "library", "媒体库", s.libraryViewFor(r))
 }

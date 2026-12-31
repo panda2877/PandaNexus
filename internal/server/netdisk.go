@@ -46,7 +46,7 @@ type p115DirSlotView struct {
 }
 
 func (s *Server) handleNetdiskPage(w http.ResponseWriter, r *http.Request) {
-	render(w, "netdisk", "netdisk", "网盘", s.netdiskView(r))
+	s.render(w, r, "netdisk", "netdisk", "网盘", s.netdiskView(r))
 }
 
 func (s *Server) netdiskView(r *http.Request) netdiskView {

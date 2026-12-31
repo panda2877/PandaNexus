@@ -1,0 +1,217 @@
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">MASTER OVERVIEW // 全链路信号与联锁</div>
+    <h1>信号路由台</h1>
+    <p>找片、转存、整理、刮削、入库到换链播放的真实落库状态；数据为巡检快照，手动刷新查看。</p>
+  </div>
+  <div class="ops">
+    <a class="btn" href="/">手动刷新</a>
+    <a class="btn btn-pri" href="/health">健康与联锁详情</a>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title"><span class="sq pri"></span>SIGNAL BUS // 六段跨接拓扑</div>
+    <div class="p-meta">FLOW: SRC → XFER → ORG → META → STRM → PLAY</div>
+  </div>
+  <div class="bus-canvas">
+    <div class="bus-grid">
+      <a class="xpt{{if .SourcesWarn}} is-warn{{else}} is-ok{{end}}" href="/search">
+        <div class="xpt-top"><span>XPT-01</span><span>BR-1</span></div>
+        <div class="xpt-code">SOURCE</div>
+        <div class="xpt-cn">找片检索</div>
+        <div class="xpt-num">{{.EnabledSources}}<small>源启用</small></div>
+        <div class="xpt-st">{{if .SourcesWarn}}<span class="sq warn"></span>部分来源异常{{else}}<span class="sq ok"></span>来源就绪{{end}}</div>
+      </a>
+      <a class="xpt is-ok" href="/transfers">
+        <div class="xpt-top"><span>XPT-02</span><span>BR-2</span></div>
+        <div class="xpt-code">TRANSFER</div>
+        <div class="xpt-cn">115 转存</div>
+        <div class="xpt-num">{{.ActiveTransfers}}<small>在途</small></div>
+        <div class="xpt-st"><span class="sq ok"></span>串行 worker · 幂等</div>
+      </a>
+      <a class="xpt{{if .Unmatched}} is-warn{{else}} is-ok{{end}}" href="/organize">
+        <div class="xpt-top"><span>XPT-03</span><span>BR-3</span></div>
+        <div class="xpt-code">ORGANIZE</div>
+        <div class="xpt-cn">整理分类</div>
+        <div class="xpt-num">{{.OrgPending}}<small>待办</small></div>
+        <div class="xpt-st">{{if .Unmatched}}<span class="sq warn"></span>未识别 {{.Unmatched}}{{else}}<span class="sq ok"></span>无积压{{end}}</div>
+      </a>
+      <a class="xpt{{if .MetaPending}} is-warn{{else}} is-ok{{end}}" href="/metadata">
+        <div class="xpt-top"><span>XPT-04</span><span>BR-4</span></div>
+        <div class="xpt-code">METADATA</div>
+        <div class="xpt-cn">元数据刮削</div>
+        <div class="xpt-num">{{.MetaPending}}<small>队列</small></div>
+        <div class="xpt-st">{{if .MetaMissing}}<span class="sq warn"></span>缺失记录 {{.MetaMissing}}{{else}}<span class="sq ok"></span>无缺失记录{{end}}</div>
+      </a>
+      <a class="xpt is-ok" href="/library">
+        <div class="xpt-top"><span>XPT-05</span><span>BR-5</span></div>
+        <div class="xpt-code">STRM LIB</div>
+        <div class="xpt-cn">原子写入库</div>
+        <div class="xpt-num">{{.LibTotal}}<small>在册</small></div>
+        <div class="xpt-st"><span class="sq ok"></span>原子写 · 已刷新</div>
+      </a>
+      <a class="xpt is-pri" href="/onboard">
+        <div class="xpt-top"><span>XPT-06</span><span>GATEWAY</span></div>
+        <div class="xpt-code">PLAY 302</div>
+        <div class="xpt-cn">换链播放</div>
+        <div class="xpt-num">302<small>redirect</small></div>
+        <div class="xpt-st"><span class="sq ok"></span>直连 115 CDN</div>
+      </a>
+    </div>
+    <div class="bypass-rail">
+      <span class="bp-tag"><span class="sq ok"></span>BYPASS // 独立播放总线</span>
+      <span class="bp-desc">客户端 → gateway:8080 → /play/{pickcode} 302 → 115 CDN（不经过中枢进程）</span>
+      <span class="tl tl-ok tl-plain">D-2 架构保证</span>
+    </div>
+  </div>
+</div>
+
+<div class="readout" aria-label="总线核心读数">
+  <div class="ro">
+    <div class="ro-k"><span>已入库条目</span><span class="u-idx">REG.01</span></div>
+    <div class="ro-v"><a href="/library" style="color:inherit">{{.LibTotal}}</a></div>
+    <div class="ro-sub">链路已检测 {{.LinkChecked}} · 索引任务 {{.IndexTasks}}</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>可播比例</span><span class="u-idx" style="{{if .LinkWarn}}color:var(--warn){{end}}">{{if .LinkWarn}}DEGRADED{{else}}OK{{end}}</span></div>
+    <div class="ro-v{{if .LinkWarn}} warn{{end}}">{{.PlayableText}}</div>
+    <div class="ro-sub">失效 / 被删链路 {{.InvalidLinks}} 条</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>卡在中间态</span><span class="u-idx">QUEUE</span></div>
+    <div class="ro-v">{{.MiddleCount}}</div>
+    <div class="ro-sub">转存 {{.ActiveTransfers}} · 整理 {{.OrgPending}} · 未识别 {{.Unmatched}}</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>不变量联锁</span><span class="u-idx" style="color:var(--ok)">GUARD</span></div>
+    <div class="ro-v{{if eq .InvText "—"}} warn{{else}} ok{{end}}">{{.InvText}}</div>
+    <div class="ro-sub">60s 周期校验 · 只告警不改配置</div>
+    <div class="ro-ticks"></div>
+  </div>
+</div>
+
+{{if .LinkWarn}}
+<div class="alert-bar" role="status">
+  <span><b>■ 链路提醒：</b>存在直链失效或资源删除的条目，系统会按巡检策略自动换链续签；降级条目可恢复，.strm 保留不删。</span>
+  <a href="/library" class="mono" style="background:none;color:var(--warn);font-weight:700">前往媒体库 →</a>
+</div>
+{{end}}
+
+<div class="split-7-5">
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title">PROBE MATRIX // 应用单元</div>
+      <a href="/health" class="p-meta" style="color:var(--fg)">全部单元 →</a>
+    </div>
+    {{if .Units}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>单元 / 端口</th><th>存活</th><th>功能</th><th>深探测</th><th>最近探测 / 异常</th></tr></thead>
+        <tbody>
+          {{range .Units}}
+          <tr>
+            <td><div class="u-name">{{.Label}}</div><div class="u-sub">{{if .Port}}{{.Port}}{{else}}本机{{end}}</div></td>
+            <td><span class="{{uiLamp .Alive}}">{{if eq .Alive ""}}<span class="sq ns"></span>—{{else}}<span class="{{uiSq .Alive}}"></span>{{uiZH .Alive}}{{end}}</span></td>
+            <td><span class="{{uiLamp .Function}}">{{if eq .Function ""}}<span class="sq ns"></span>—{{else}}<span class="{{uiSq .Function}}"></span>{{uiZH .Function}}{{end}}</span></td>
+            <td><span class="{{uiLamp .Deep}}">{{if eq .Deep ""}}<span class="sq ns"></span>—{{else}}<span class="{{uiSq .Deep}}"></span>{{uiZH .Deep}}{{end}}</span></td>
+            <td><div class="u-sub">{{if .LastProbeAt}}{{uiTime .LastProbeAt}}{{else}}—{{end}}</div>{{if .LastError}}<div style="font-size:12px;color:var(--warn)">{{.LastError}}</div>{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="p-body"><div class="empty"><b>暂无应用单元数据</b>尚未产生巡检探测记录。</div></div>{{end}}
+  </div>
+
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title">INTERLOCK // 四道联锁</div>
+      <a href="/health" class="p-meta" style="color:var(--fg)">详情 →</a>
+    </div>
+    {{if .Invariants}}
+    <div class="lock-list">
+      {{range .Invariants}}
+      <div class="lock{{if ne .Verdict "ok"}} broken{{end}}">
+        <div class="lock-h"><span class="lock-code">{{.Invariant}}</span><span class="lock-name">{{.FieldPath}}</span><span class="{{uiBadge .Verdict}}">{{if eq .Verdict "ok"}}闭合{{else}}{{uiZH .Verdict}}{{end}}</span></div>
+        <div class="lock-m">取值 {{.Value}} · {{.ReadAt}}</div>
+      </div>
+      {{end}}
+    </div>
+    {{else}}<div class="p-body"><div class="empty"><b>暂无不变量校验记录</b>巡检启动后每 60s 写入一次。</div></div>{{end}}
+  </div>
+</div>
+
+<div class="split-1-1">
+  <div class="panel">
+    <div class="p-head"><div class="p-title">EVENT TAPE // 未恢复告警</div><a href="/health" class="p-meta" style="color:var(--fg)">全部 →</a></div>
+    {{if .Alerts}}
+      {{range .Alerts}}
+      <div class="log-row">
+        <span class="log-t">{{uiTime .FirstSeenAt}}</span>
+        <span class="log-lv {{if eq .Level "critical"}}c{{else}}w{{end}}">{{if eq .Level "critical"}}CRIT{{else}}WARN{{end}}</span>
+        <div class="log-msg"><b>{{.Title}}</b><small>{{if .Detail}}{{.Detail}} · {{end}}{{uiZH .State}}</small></div>
+      </div>
+      {{end}}
+    {{else}}<div class="p-body"><div class="empty"><b>当前没有未恢复的告警</b>告警只落库与页面显示；AstrBot 外发通道未启用。</div></div>{{end}}
+    <div class="p-foot">通知外发未启用时，告警仅在库内与页面可见。</div>
+  </div>
+
+  <div class="panel">
+    <div class="p-head"><div class="p-title">RECENT IN // 最近入库</div><a href="/library" class="p-meta" style="color:var(--fg)">媒体库 →</a></div>
+    {{if .Recent}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>条目</th><th>分类</th><th>状态</th></tr></thead>
+        <tbody>
+          {{range .Recent}}
+          <tr>
+            <td><div class="u-name">{{.Title}} {{if .Year}}({{.Year}}){{end}}</div><div class="u-sub">{{.StrmRelPath}}</div></td>
+            <td>{{.Category}}</td>
+            <td><span class="{{uiBadge .State}}">{{uiZH .State}}</span></td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="p-body"><div class="empty"><b>暂无入库条目</b>从搜盘提交转存后，整理与刮削会自动推进到入库。</div></div>{{end}}
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head"><div class="p-title">LEVEL METER // 容量电平</div><a href="/capacity" class="p-meta" style="color:var(--fg)">容量详情 →</a></div>
+  {{if .Capacity}}
+  <div class="cap-grid">
+    {{range .Capacity}}
+    <div class="cap-cell">
+      <div class="cap-k"><span>{{.Label}}</span>{{if .NoSignal}}<span class="tl tl-ns">无信号源</span>{{else}}<span class="u-idx">{{.Signal}}</span>{{end}}</div>
+      {{if .NoSignal}}
+        <div class="cap-v" style="font-size:18px;color:var(--ns)">无信号源</div>
+        <div class="cap-m">{{.Detail}}</div>
+      {{else}}
+        <div class="cap-v">{{.TotalHuman}}</div>
+        <div class="meter"><div class="meter-f{{if ge .UsedPercent 90.0}} bad{{else if ge .UsedPercent 80.0}} warn{{end}}" style="{{uiWPct .UsedPercent}}"></div><div class="meter-ticks"></div></div>
+        <div class="cap-m">已用 {{.PercentText}} · 剩 {{.FreeHuman}}</div>
+      {{end}}
+      <div class="cap-s">{{.Source}} · {{if .CapturedAtLocal}}{{.CapturedAtLocal}}{{else}}—{{end}}</div>
+    </div>
+    {{end}}
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>暂无容量快照</b>可前往容量页查看采集状态。</div></div>{{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head"><div class="p-title">RUNTIME // 运行参数</div><span class="p-meta">v{{.Version}} · uptime {{.Uptime}}</span></div>
+  <div class="p-body">
+    <dl class="kv">
+      <dt>监听地址</dt><dd><code>{{.Addr}}</code>{{if .BaseURL}} · 对外入口 <code>{{.BaseURL}}</code>{{end}}</dd>
+      <dt>数据目录</dt><dd><code>{{.DataDir}}</code> · 媒体库根 <code>{{.MediaRoot}}</code></dd>
+      <dt>依赖配置</dt><dd>代理 {{if .HasProxy}}<span class="ok">已配置</span>{{else}}<span class="warn">未配置</span>{{end}} · Emby {{if .HasEmby}}<span class="ok">已配置</span>{{else}}<span class="warn">未配置</span>{{end}} · TMDB {{if .HasTMDB}}<span class="ok">已配置</span>{{else}}<span class="warn">未配置</span>{{end}}</dd>
+      <dt>接口</dt><dd><a href="/api/v1/health"><code>/api/v1/health</code></a> · <a href="/api/v1/config"><code>/api/v1/config（脱敏）</code></a> · 转存任务累计 {{.TransferCount}}</dd>
+    </dl>
+  </div>
+</div>

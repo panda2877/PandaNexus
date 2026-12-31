@@ -317,7 +317,7 @@ func (s *Server) renderSearchPage(w http.ResponseWriter, r *http.Request, v sear
 	if v.Types == nil {
 		v.Types = buildTypeOptions(v.Type)
 	}
-	render(w, "search", "search", "搜盘", v)
+	s.render(w, r, "search", "search", "搜盘", v)
 }
 
 // GET /search
@@ -452,7 +452,7 @@ func (s *Server) handleSourcesPage(w http.ResponseWriter, r *http.Request) {
 	v := s.sourcesPageData(r)
 	v.Msg = r.URL.Query().Get("msg")
 	v.MsgBad = r.URL.Query().Get("bad") == "1"
-	render(w, "sources", "sources", "来源状态", v)
+	s.render(w, r, "sources", "sources", "来源状态", v)
 }
 
 // POST /sources/toggle — 表单启用/停用来源。
@@ -573,7 +573,7 @@ func (s *Server) handleHistoryPage(w http.ResponseWriter, r *http.Request) {
 	if m := strings.TrimSpace(r.URL.Query().Get("msg")); m != "" && v.Msg == "" {
 		v.Msg = m
 	}
-	render(w, "history", "history", "历史", v)
+	s.render(w, r, "history", "history", "历史", v)
 }
 
 // POST /search/rerun — 历史页「重跑」按钮（新增历史，不覆盖旧记录）。

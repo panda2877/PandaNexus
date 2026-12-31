@@ -209,7 +209,7 @@ type snapshotsView struct {
 func (s *Server) handleSnapshotsPage(w http.ResponseWriter, r *http.Request) {
 	v := snapshotsView{Msg: r.URL.Query().Get("msg"), Err: r.URL.Query().Get("err")}
 	if s.st == nil {
-		render(w, "snapshots", "snapshots", "配置快照", v)
+		s.render(w, r, "snapshots", "snapshots", "配置快照", v)
 		return
 	}
 	if rows, err := s.st.LatestConfigSnapshots(r.Context(), 50); err == nil {
@@ -234,7 +234,7 @@ func (s *Server) handleSnapshotsPage(w http.ResponseWriter, r *http.Request) {
 			v.Diff = resp.Diff
 		}
 	}
-	render(w, "snapshots", "snapshots", "配置快照", v)
+	s.render(w, r, "snapshots", "snapshots", "配置快照", v)
 }
 
 func (s *Server) handleSnapshotCreatePage(w http.ResponseWriter, r *http.Request) {

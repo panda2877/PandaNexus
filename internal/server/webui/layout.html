@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>{{.Title}} · PandaNexus</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+{{if .Nav}}
+<div class="pn-rack" id="pnRack">
+  <aside class="pn-side" aria-label="主导航">
+    <div class="nameplate">
+      <a href="/" class="np-row" style="color:inherit">
+        <span class="np-badge">PN</span>
+        <div>
+          <div class="np-name">PANDANEXUS</div>
+          <div class="np-sub">ROUTING CORE</div>
+        </div>
+      </a>
+      <div class="np-rev"><span>AV-01</span><span>REV {{.Shell.VersionShort}}</span></div>
+    </div>
+    <nav class="rack-nav">
+      <div class="rn-group">
+        <div class="rn-label">MASTER / 主控</div>
+        <a class="rn-item{{if eq .Nav "home"}} on{{end}}" href="/"><span class="rn-num">00</span><span>总线总览</span></a>
+      </div>
+      <div class="rn-group">
+        <div class="rn-label">BUS-A / 找片与入库</div>
+        <a class="rn-item{{if eq .Nav "search"}} on{{end}}" href="/search"><span class="rn-num">01</span><span>搜盘检索</span></a>
+        <a class="rn-item{{if eq .Nav "sources"}} on{{end}}" href="/sources"><span class="rn-num">02</span><span>来源状态</span></a>
+        <a class="rn-item{{if eq .Nav "history"}} on{{end}}" href="/history"><span class="rn-num">03</span><span>历史记录</span></a>
+        <a class="rn-item{{if eq .Nav "transfers"}} on{{end}}" href="/transfers"><span class="rn-num">04</span><span>转存任务</span></a>
+        <a class="rn-item{{if eq .Nav "organize"}} on{{end}}" href="/organize"><span class="rn-num">05</span><span>整理分类</span></a>
+        <a class="rn-item{{if eq .Nav "metadata"}} on{{end}}" href="/metadata"><span class="rn-num">06</span><span>元数据刮削</span></a>
+        <a class="rn-item{{if eq .Nav "library"}} on{{end}}" href="/library"><span class="rn-num">07</span><span>媒体库</span></a>
+      </div>
+      <div class="rn-group">
+        <div class="rn-label">BUS-B / 网络与账号</div>
+        <a class="rn-item{{if eq .Nav "netdisk"}} on{{end}}" href="/netdisk"><span class="rn-num">08</span><span>网盘账号</span></a>
+        <a class="rn-item{{if eq .Nav "proxy"}} on{{end}}" href="/proxy"><span class="rn-num">09</span><span>出网与节点</span></a>
+      </div>
+      <div class="rn-group">
+        <div class="rn-label">GUARD / 运维监控</div>
+        <a class="rn-item{{if eq .Nav "health"}} on{{end}}" href="/health"><span class="rn-num">10</span><span>健康与状态</span></a>
+        <a class="rn-item{{if eq .Nav "capacity"}} on{{end}}" href="/capacity"><span class="rn-num">11</span><span>容量与配额</span></a>
+        <a class="rn-item{{if eq .Nav "reports"}} on{{end}}" href="/reports"><span class="rn-num">12</span><span>巡检报告</span></a>
+        <a class="rn-item{{if eq .Nav "snapshots"}} on{{end}}" href="/snapshots"><span class="rn-num">13</span><span>配置快照</span></a>
+      </div>
+      <div class="rn-group">
+        <div class="rn-label">EXT / 客户端接入</div>
+        <a class="rn-item{{if eq .Nav "onboard"}} on{{end}}" href="/onboard"><span class="rn-num">14</span><span>客户端接入</span></a>
+      </div>
+    </nav>
+    <div class="pn-side-foot">
+      <div class="bypass-box">
+        <b><span class="sq ok"></span>BYPASS ACTIVE</b>
+        播放旁路独立运行。中枢维护或重启时，已入库片源照常 302 换链播放。
+      </div>
+      <div class="paused-line"><span>BR-12 迁移</span><span class="tl tl-ns" style="height:18px;font-size:10px">挂起</span></div>
+    </div>
+  </aside>
+
+  <div class="pn-main">
+    <div class="pn-top">
+      <button type="button" class="btn btn-sm menu-toggle" data-drawer-toggle="pnRack" aria-expanded="false">≡ 菜单</button>
+      <span class="top-code">{{.Title}} // PANDANEXUS</span>
+      <div class="top-right">
+        <span class="sys-pill sys-{{.Shell.StatusClass}}"><span class="sq {{.Shell.StatusClass}}"></span>{{.Shell.StatusLabel}}</span>
+        <span class="top-code top-hide-sm" title="最近巡检记录时间">PATROL {{.Shell.PatrolText}}</span>
+        <span class="top-code top-hide-sm" title="版本与运行时长">v{{.Shell.Version}}</span>
+        <span class="top-code top-hide-sm">{{.Shell.Username}}</span>
+        <form class="inline" method="post" action="/logout"><button type="submit" class="btn-sm">退出</button></form>
+      </div>
+    </div>
+    <main class="pn-body">
+{{.Body}}
+    </main>
+  </div>
+</div>
+{{else}}
+<div class="login-wrap">
+  <main class="login-card">
+{{.Body}}
+  </main>
+</div>
+{{end}}
+</body>
+</html>

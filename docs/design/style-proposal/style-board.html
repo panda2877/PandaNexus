@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+:root {
+  --background: #1C1917;
+  --foreground: #F8FAFC;
+  --muted: #2C1E16;
+  --muted-foreground: #A8A29E;
+  --card: #262321;
+  --popover: #262321;
+  --secondary: #44403C;
+  --border: #44403C;
+  --ring: #EA580C;
+  --primary: #EA580C;
+  --primary-foreground: #1C1917;
+  --accent: #EA580C;
+  --destructive: #DC2626;
+  --warning: #FBBF24;
+  --success: #4ADE80;
+  --info: #D6D3D1;
+  --code-background: #2C1E16;
+  --radius: 2px;
+  --font-sans: "IBM Plex Sans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+
+  --bd-strong: #57534E;
+  --fg2: #D6D3D1;
+  --ok-solid: #22C55E;
+  --crit-txt: #F87171;
+  --paper: #F5F1E8;
+  --paper-mut: #EFEAE0;
+  --paper-ok: #15803D;
+  --paper-warn: #B45309;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; color: var(--foreground); font-family: var(--font-sans); font-size: 13px; line-height: 1.5; }
+.board { display: flex; flex-direction: column; gap: 14px; }
+.lbl { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--muted-foreground); margin: 0 2px 6px; }
+.lbl span:last-child { font-weight: 400; }
+
+.panel { background: var(--card); border: 1px solid var(--bd-strong); border-radius: var(--radius); overflow: hidden; }
+.p-head { background: var(--muted); border-bottom: 1px solid var(--bd-strong); padding: 7px 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 11px; font-weight: 700; }
+
+.tl { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 6px; border: 1px solid currentColor; font-family: var(--font-mono); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.tl::before { content: ""; width: 6px; height: 6px; background: currentColor; }
+.tl-ok { color: var(--warning-ok, var(--success)); }
+.tl-warn { color: var(--warning); }
+.tl-crit { color: var(--crit-txt); }
+.tl-ns { color: var(--muted-foreground); border-color: var(--bd-strong); }
+.tl-ns::before { background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
+.tl-pri { color: var(--primary); }
+.sq { width: 7px; height: 7px; display: inline-block; background: currentColor; flex: none; }
+.sq.hollow { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+
+.swatches { display: grid; grid-template-columns: repeat(6, 1fr); border: 1px solid var(--bd-strong); }
+.sw { border-right: 1px solid var(--bd-strong); background: var(--card); }
+.sw:last-child { border-right: 0; }
+.sw i { display: block; height: 34px; }
+.sw span { display: block; font-family: var(--font-mono); font-size: 10.5px; padding: 3px 6px; }
+
+.xpts { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.xpt { background: var(--card); border: 1px solid var(--bd-strong); border-top: 3px solid var(--c, var(--success)); padding: 8px 8px 9px; }
+.xpt .code { font-family: var(--font-mono); font-weight: 700; font-size: 11px; margin-top: 4px; }
+.xpt .cn { font-size: 11.5px; font-weight: 600; color: var(--fg2); }
+.xpt .num { font-family: var(--font-mono); font-size: 22px; font-weight: 800; margin-top: 4px; line-height: 1.15; letter-spacing: -0.03em; }
+.xpt .num small { font-size: 10px; font-weight: 400; color: var(--muted-foreground); margin-left: 2px; }
+
+.bypass { margin-top: 10px; border: 1px dashed var(--success); padding: 6px 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 11px; color: var(--success); }
+
+.ro-grid { display: grid; grid-template-columns: repeat(4, 1fr); }
+.ro { padding: 10px 12px; border-right: 1px solid var(--bd-strong); }
+.ro:last-child { border-right: 0; }
+.ro-k { font-size: 11.5px; color: var(--muted-foreground); }
+.ro-v { font-family: var(--font-mono); font-size: 26px; font-weight: 800; letter-spacing: -0.03em; margin-top: 4px; line-height: 1.15; }
+
+.split { display: grid; grid-template-columns: 1.3fr 1fr; gap: 12px; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th { text-align: left; font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; color: var(--muted-foreground); padding: 6px 9px; border-bottom: 1px solid var(--bd-strong); background: var(--background); }
+td { padding: 7px 9px; border-bottom: 1px solid var(--border); }
+tr:last-child td { border-bottom: 0; }
+.mono { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted-foreground); }
+.lamp { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; white-space: nowrap; }
+
+.inv { padding: 8px 10px; border-bottom: 1px solid var(--border); border-left: 3px solid var(--ok-solid); }
+.inv:last-child { border-bottom: 0; }
+.inv-h { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-weight: 700; font-size: 12px; }
+.inv-c { font-family: var(--font-mono); font-weight: 800; margin-right: 5px; }
+
+.btn { display: inline-flex; align-items: center; border-radius: var(--radius); padding: 6px 12px; font-size: 12px; font-weight: 600; border: 1px solid var(--bd-strong); background: var(--card); color: var(--foreground); }
+.btn-pri { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
+
+.paper-box { background: var(--paper); color: var(--background); border: 1px solid var(--background); padding: 12px 14px; box-shadow: 4px 4px 0 var(--background); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .xpts { grid-template-columns: repeat(3, 1fr); }
+  .ro-grid { grid-template-columns: repeat(2, 1fr); }
+  .ro:nth-child(2) { border-right: 0; }
+  .split { grid-template-columns: 1fr; }
+  .swatches { grid-template-columns: repeat(3, 1fr); }
+}
+</style>
+</head>
+<body>
+<div class="board">
+
+  <div>
+    <div class="lbl"><span>PALETTE // CSV #116 暖石黑 + 信号橙</span><span>JetBrains Mono + IBM Plex Sans</span></div>
+    <div class="swatches">
+      <div class="sw"><i style="background:#EA580C"></i><span>#EA580C 信号橙</span></div>
+      <div class="sw"><i style="background:#1C1917"></i><span>#1C1917 机箱底</span></div>
+      <div class="sw"><i style="background:#262321"></i><span>#262321 面板</span></div>
+      <div class="sw"><i style="background:#4ADE80"></i><span>#4ADE80 LED绿</span></div>
+      <div class="sw"><i style="background:#FBBF24"></i><span>#FBBF24 琥珀黄</span></div>
+      <div class="sw"><i style="background:#F87171"></i><span>#F87171 LED红</span></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="p-head"><span>SIGNAL BUS // 六段跨接 + 独立播放旁路</span><span>REV 859fc83</span></div>
+    <div style="padding:12px">
+      <div class="xpts">
+        <div class="xpt" style="--c:var(--warning)"><div class="mono">XPT-01</div><div class="code">SOURCE</div><div class="cn">找片</div><div class="num">16<small>源</small></div></div>
+        <div class="xpt"><div class="mono">XPT-02</div><div class="code">XFER</div><div class="cn">转存</div><div class="num">2<small>队列</small></div></div>
+        <div class="xpt" style="--c:var(--warning)"><div class="mono">XPT-03</div><div class="code">ORG</div><div class="cn">整理</div><div class="num">3<small>待办</small></div></div>
+        <div class="xpt" style="--c:var(--warning)"><div class="mono">XPT-04</div><div class="code">META</div><div class="cn">刮削</div><div class="num">2<small>队列</small></div></div>
+        <div class="xpt"><div class="mono">XPT-05</div><div class="code">STRM</div><div class="cn">入库</div><div class="num">182</div></div>
+        <div class="xpt" style="--c:var(--primary)"><div class="mono">XPT-06</div><div class="code">PLAY</div><div class="cn">换链</div><div class="num">302</div></div>
+      </div>
+      <div class="bypass"><span><span class="sq"></span> BYPASS // 独立播放总线</span><span style="color:var(--fg2)">/play/{pickcode} 302 → 115 CDN · 不经中枢</span></div>
+    </div>
+    <div class="ro-grid" style="border-top:1px solid var(--bd-strong)">
+      <div class="ro"><div class="ro-k">已入库总量</div><div class="ro-v">182</div></div>
+      <div class="ro"><div class="ro-k">可播比例</div><div class="ro-v" style="color:var(--warning)">99.45%</div></div>
+      <div class="ro"><div class="ro-k">卡在中间态</div><div class="ro-v">6</div></div>
+      <div class="ro"><div class="ro-k">联锁闭合</div><div class="ro-v" style="color:var(--success)">4/4</div></div>
+    </div>
+  </div>
+
+  <div class="split">
+    <div class="panel">
+      <div class="p-head">PROBE MATRIX // 裸灯矩阵</div>
+      <table>
+        <thead><tr><th>单元</th><th>功能</th><th>深探</th></tr></thead>
+        <tbody>
+          <tr><td><b>入口网关</b><div class="mono">:8080</div></td><td><span class="lamp" style="color:var(--success)"><span class="sq"></span>通</span></td><td><span class="lamp" style="color:var(--success)"><span class="sq"></span>通</span></td></tr>
+          <tr><td><b>TMDB 出网</b><div class="mono">:7890</div></td><td><span class="lamp" style="color:var(--warning)"><span class="sq"></span>降级</span></td><td><span class="lamp" style="color:var(--muted-foreground)"><span class="sq hollow"></span>未到期</span></td></tr>
+          <tr><td><b>夸克配额</b><div class="mono">quota</div></td><td><span class="lamp" style="color:var(--muted-foreground)"><span class="sq hollow"></span>无信号</span></td><td><span class="lamp" style="color:var(--muted-foreground)"><span class="sq hollow"></span>未采集</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <div class="p-head">INTERLOCK // 四道联锁</div>
+      <div class="inv"><div class="inv-h"><span><span class="inv-c">INV-1</span>不刮削</span><span class="tl tl-ok">闭合</span></div></div>
+      <div class="inv"><div class="inv-h"><span><span class="inv-c">INV-2</span>不转码</span><span class="tl tl-ok">闭合</span></div></div>
+      <div class="inv"><div class="inv-h"><span><span class="inv-c">INV-3</span>代理出网</span><span class="tl tl-ok">闭合</span></div></div>
+      <div class="inv"><div class="inv-h"><span><span class="inv-c">INV-4</span>统一入口</span><span class="tl tl-ok">闭合</span></div></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="p-head">STAMPS &amp; KEYCAPS // 章戳与键帽</div>
+    <div style="padding:12px;display:flex;flex-direction:column;gap:10px">
+      <div style="display:flex;flex-wrap:wrap;gap:7px;align-items:center">
+        <span class="tl tl-ok">已入库</span><span class="tl tl-warn">降级</span><span class="tl tl-crit">失效</span><span class="tl tl-ns">无信号源</span><span class="tl tl-pri">执行中</span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <span class="btn btn-pri">提交转存</span><span class="btn">立即扫描</span><span class="btn" style="border-color:var(--destructive);color:#FFFFFF;background:var(--destructive)">解绑</span>
+        <span class="mono" style="font-size:11.5px">凭据只写不回显 · 直角灯框</span>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <div class="lbl"><span>PAPER MODE // 一键切到「暖纸台账」</span><span>同一 DOM · 仅换 CSS 变量</span></div>
+    <div class="paper-box">
+      <span style="font-family:var(--font-mono);font-weight:800">PANDANEXUS / PAPER LEDGER</span>
+      <span style="display:inline-flex;gap:8px">
+        <span class="tl" style="color:#15803D">已入库</span>
+        <span class="tl" style="color:#B45309">降级</span>
+      </span>
+      <span class="btn" style="background:#EA580C;color:#1C1917;border-color:#EA580C">主按钮 4.91:1</span>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

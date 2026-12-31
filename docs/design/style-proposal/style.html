@@ -1,0 +1,1215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PandaNexus · 信号总线控制台风格页 v2</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root {
+  --primary: #EA580C;
+  --on-primary: #1C1917;
+  --secondary: #F97316;
+  --on-secondary: #1C1917;
+  --accent: #EA580C;
+  --bg: #1C1917;
+  --fg: #F8FAFC;
+  --fg-2: #D6D3D1;
+  --card: #262321;
+  --muted: #2C1E16;
+  --mut-fg: #A8A29E;
+  --border: #44403C;
+  --border-strong: #57534E;
+  --destructive: #DC2626;
+  --on-destructive: #FFFFFF;
+  --ring: #EA580C;
+
+  --ok: #4ADE80;
+  --ok-solid: #22C55E;
+  --warn: #FBBF24;
+  --crit: #F87171;
+  --ns: #A8A29E;
+  --blue: #F8FAFC;
+  --brand-cyan: #0891B2;
+  --paper-bg: #F5F1E8;
+  --paper-mut: #EFEAE0;
+
+  --shadow-2: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-hard: none;
+  --font-sans: "IBM Plex Sans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --r-panel: 2px;
+  --r-ctrl: 2px;
+  --r-stamp: 0px;
+}
+
+[data-theme="paper"] {
+  --primary: #EA580C;
+  --on-primary: #1C1917;
+  --bg: #F5F1E8;
+  --fg: #1C1917;
+  --fg-2: #44403C;
+  --card: #FFFFFF;
+  --muted: #EFEAE0;
+  --mut-fg: #44403C;
+  --border: #1C1917;
+  --border-strong: #1C1917;
+  --ring: #EA580C;
+  --ok: #15803D;
+  --ok-solid: #15803D;
+  --warn: #B45309;
+  --crit: #B91C1C;
+  --ns: #44403C;
+  --blue: #1C1917;
+  --shadow-hard: 4px 4px 0 #1C1917;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
+  transition: background-color 160ms ease-out, color 160ms ease-out;
+}
+a { color: var(--fg); text-decoration: none; }
+a:hover { color: var(--primary); }
+code, .mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--muted);
+  color: var(--fg);
+  padding: 1px 5px;
+  border-radius: var(--r-stamp);
+}
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+.text-xs { font-size: 12px; }
+.text-sm { font-size: 14px; }
+.text-base { font-size: 16px; }
+.text-lg { font-size: 17px; font-weight: 700; }
+.text-xl { font-size: 22px; font-weight: 700; }
+.text-2xl { font-size: 28px; font-weight: 700; font-family: var(--font-mono); }
+
+.sq { width: 8px; height: 8px; display: inline-block; flex: none; background: currentColor; }
+.sq.ok { color: var(--ok); } .sq.warn { color: var(--warn); } .sq.crit { color: var(--crit); } .sq.pri { color: var(--primary); }
+.sq.ns { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; color: var(--ns); }
+
+.tl {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 22px; padding: 0 7px; border: 1px solid currentColor;
+  border-radius: var(--r-stamp);
+  font-family: var(--font-mono); font-size: 11.5px; font-weight: 500; line-height: 1;
+  white-space: nowrap; background: transparent;
+}
+.tl::before { content: ""; width: 7px; height: 7px; background: currentColor; flex: none; }
+.tl-ns { color: var(--ns); border-color: var(--border-strong); }
+.tl-ns::before { background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
+.tl-ok { color: var(--ok); }
+.tl-warn { color: var(--warn); }
+.tl-crit { color: var(--crit); }
+.tl-pri { color: var(--primary); }
+.tl-plain::before { display: none; }
+
+.guide-bar {
+  border-bottom: 1px solid var(--border); background: var(--bg);
+}
+.guide-bar-in {
+  max-width: 1280px; margin: 0 auto; padding: 10px 24px;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+}
+.brand-mini { font-family: var(--font-mono); font-weight: 700; font-size: 12.5px; letter-spacing: 0.06em; display: flex; align-items: center; gap: 10px; }
+.brand-mini i { width: 12px; height: 12px; background: var(--primary); display: inline-block; }
+.gnav { display: flex; gap: 2px; flex-wrap: wrap; }
+.gnav a { font-family: var(--font-mono); font-size: 12px; color: var(--mut-fg); padding: 5px 9px; }
+.gnav a:hover { color: var(--primary); background: var(--card); }
+
+.theme-switch {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: var(--card); color: var(--fg); border: 1px solid var(--border-strong);
+  padding: 5px 10px; border-radius: var(--r-ctrl); font-family: var(--font-mono); font-size: 12px;
+  transition: transform 100ms ease-out;
+}
+.theme-switch:active { transform: translate(1px, 1px); }
+
+.shell { max-width: 1280px; margin: 0 auto; padding: 36px 24px 72px; }
+
+.masthead {
+  display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 32px;
+  padding-bottom: 32px; border-bottom: 2px solid var(--fg); margin-bottom: 40px;
+}
+.kicker { font-family: var(--font-mono); font-size: 12px; color: var(--primary); letter-spacing: 0.08em; font-weight: 600; margin-bottom: 14px; }
+.wordmark {
+  margin: 0; font-family: var(--font-mono); font-weight: 800;
+  font-size: clamp(34px, 5.2vw, 64px); line-height: 0.98; letter-spacing: -0.045em;
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+}
+.wordmark .bar { width: 22px; height: 0.8em; background: var(--primary); display: inline-block; }
+.mast-sub { margin: 14px 0 12px; font-size: 22px; font-weight: 700; letter-spacing: 0.02em; }
+.mast-lead { margin: 0; color: var(--fg-2); max-width: 56ch; font-size: 14.5px; line-height: 1.7; }
+.mast-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+
+.spec-sheet { border-left: 2px solid var(--primary); padding-left: 20px; align-self: center; }
+.spec-row { display: grid; grid-template-columns: 84px 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.spec-row:last-child { border-bottom: 0; }
+.spec-k { font-family: var(--font-mono); color: var(--mut-fg); font-size: 11.5px; }
+
+.sec-block { margin-bottom: 56px; }
+.sec-head { display: grid; grid-template-columns: 74px 1fr; gap: 16px; align-items: start; margin-bottom: 20px; }
+.sec-no { font-family: var(--font-mono); font-size: 38px; font-weight: 800; line-height: 1; color: var(--primary); letter-spacing: -0.04em; }
+.sec-head h2 { margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: 0; }
+.sec-head p { margin: 0; color: var(--fg-2); font-size: 13.5px; max-width: 78ch; }
+
+.bp-frame { border: 1px solid var(--border-strong); background: var(--bg); position: relative; box-shadow: var(--shadow-hard); }
+.bp-caption {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 14px; border-bottom: 1px solid var(--border-strong);
+  font-family: var(--font-mono); font-size: 11.5px; color: var(--mut-fg); background: var(--card);
+}
+.bp-caption b { color: var(--fg); font-weight: 600; }
+
+.rack { display: flex; min-height: 860px; background: var(--bg); position: relative; }
+.rack-side {
+  width: 220px; flex: none; background: var(--card); border-right: 1px solid var(--border-strong);
+  display: flex; flex-direction: column;
+}
+.nameplate { padding: 18px 16px 16px; border-bottom: 1px solid var(--border-strong); }
+.np-row { display: flex; align-items: center; gap: 10px; }
+.np-badge {
+  width: 36px; height: 36px; background: var(--primary); color: var(--on-primary);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-family: var(--font-mono); font-weight: 800; font-size: 17px; border-radius: var(--r-stamp); flex: none;
+}
+.np-name { font-family: var(--font-mono); font-weight: 800; font-size: 15px; letter-spacing: -0.02em; color: var(--fg); }
+.np-sub { font-family: var(--font-mono); font-size: 10.5px; color: var(--mut-fg); letter-spacing: 0.08em; margin-top: 2px; }
+.np-rev { margin-top: 12px; font-family: var(--font-mono); font-size: 10.5px; color: var(--mut-fg); display: flex; justify-content: space-between; }
+
+.rack-nav { padding: 12px 10px; flex: 1; }
+.rn-group { margin-bottom: 14px; }
+.rn-label { font-family: var(--font-mono); font-size: 10.5px; color: var(--mut-fg); letter-spacing: 0.08em; padding: 0 8px 6px; }
+.rn-item {
+  display: flex; align-items: center; gap: 10px; padding: 7px 8px;
+  color: var(--fg-2); font-size: 13px; text-decoration: none;
+  border-left: 2px solid transparent; border-radius: 0;
+  transition: background-color 160ms ease-out, color 160ms ease-out;
+}
+.rn-item:hover { background: var(--muted); color: var(--fg); }
+.rn-item.on { background: var(--muted); color: var(--fg); border-left-color: var(--primary); font-weight: 700; }
+.rn-item.on .rn-num { color: var(--primary); }
+.rn-num { font-family: var(--font-mono); font-size: 11.5px; color: var(--mut-fg); width: 20px; flex: none; }
+.rn-tail { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-family: var(--font-mono); font-size: 11px; color: var(--mut-fg); }
+.rn-box { background: var(--bg); border: 1px solid var(--border-strong); padding: 0 5px; font-family: var(--font-mono); font-size: 11px; color: var(--fg); line-height: 17px; }
+.rn-box.w { border-color: var(--warn); color: var(--warn); }
+
+.rack-side-foot { padding: 12px; border-top: 1px solid var(--border-strong); }
+.bypass-box { background: var(--bg); border: 1px solid var(--ok); padding: 10px; font-size: 12px; color: var(--fg-2); line-height: 1.5; }
+.bypass-box b { display: flex; align-items: center; gap: 6px; color: var(--ok); font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.04em; margin-bottom: 4px; }
+.paused-line { margin-top: 10px; display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--mut-fg); font-family: var(--font-mono); }
+
+.rack-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.rack-top {
+  min-height: 56px; border-bottom: 1px solid var(--border-strong); background: var(--card);
+  display: flex; align-items: center; gap: 12px; padding: 10px 20px; flex-wrap: wrap;
+}
+.sys-pill {
+  display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--warn);
+  color: var(--warn); padding: 3px 9px; font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em;
+}
+.top-code { font-family: var(--font-mono); font-size: 12px; color: var(--mut-fg); }
+.top-right { margin-left: auto; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+
+.rack-body { padding: 20px 22px 26px; display: flex; flex-direction: column; gap: 18px; }
+.ch-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.ch-idx { font-family: var(--font-mono); font-size: 12px; color: var(--primary); font-weight: 600; letter-spacing: 0.06em; margin-bottom: 4px; }
+.ch-head h3 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: 0; }
+.ch-head p { margin: 4px 0 0; color: var(--mut-fg); font-size: 13px; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 34px; padding: 6px 14px; border-radius: var(--r-ctrl);
+  font-size: 13px; font-weight: 600; line-height: 1.2; white-space: nowrap;
+  border: 1px solid var(--border-strong); background: var(--card); color: var(--fg);
+  transition: background-color 160ms ease-out, border-color 160ms ease-out, transform 100ms ease-out;
+}
+.btn:hover { background: var(--muted); border-color: var(--mut-fg); }
+.btn:active { transform: translate(1px, 1px); }
+.btn-pri { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.btn-pri:hover { background: var(--primary); opacity: 0.92; color: var(--on-primary); }
+.btn-danger { background: var(--destructive); border-color: var(--destructive); color: var(--on-destructive); }
+.btn-danger:hover { background: var(--destructive); color: var(--on-destructive); opacity: 0.9; }
+.btn-ghost { background: transparent; border-color: transparent; color: var(--fg-2); font-family: var(--font-mono); font-size: 12px; padding-left: 8px; padding-right: 8px; }
+.btn-ghost:hover { background: var(--muted); color: var(--primary); }
+.btn-sm { min-height: 28px; padding: 4px 10px; font-size: 12px; }
+.btn:disabled { background: var(--muted); border-color: var(--border); color: var(--mut-fg); cursor: not-allowed; transform: none; }
+.btn-demo-focus { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+.menu-toggle { display: none; }
+
+.panel { background: var(--card); border: 1px solid var(--border-strong); border-radius: var(--r-panel); min-width: 0; }
+.p-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 11px 14px; border-bottom: 1px solid var(--border-strong); background: var(--muted);
+}
+.p-title { font-family: var(--font-mono); font-size: 12px; font-weight: 700; letter-spacing: 0.04em; display: flex; align-items: center; gap: 8px; color: var(--fg); }
+.p-meta { font-family: var(--font-mono); font-size: 11px; color: var(--mut-fg); }
+.p-body { padding: 14px; }
+.p-foot { padding: 9px 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--mut-fg); background: var(--bg); }
+
+.bus-canvas {
+  padding: 22px 18px 16px;
+  background-image: radial-gradient(rgba(168, 162, 158, 0.16) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+[data-theme="paper"] .bus-canvas { background-image: radial-gradient(rgba(28, 25, 23, 0.12) 1px, transparent 1px); }
+.bus-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; position: relative; padding-top: 12px; }
+.bus-grid::before { content: ""; position: absolute; left: 20px; right: 20px; top: 0; height: 3px; background: var(--border-strong); }
+.xpt {
+  position: relative; display: block; background: var(--card); color: var(--fg);
+  border: 1px solid var(--border-strong); border-top: 3px solid var(--st, var(--ok));
+  border-radius: var(--r-stamp); padding: 11px 11px 12px;
+  transition: background-color 160ms ease-out, transform 100ms ease-out;
+}
+.xpt::before { content: ""; position: absolute; top: -12px; left: calc(50% - 1px); width: 2px; height: 12px; background: var(--border-strong); }
+.xpt:hover { background: var(--muted); color: var(--fg); }
+.xpt.is-warn { --st: var(--warn); }
+.xpt.is-ok { --st: var(--ok-solid); }
+.xpt.is-pri { --st: var(--primary); }
+.xpt-top { display: flex; justify-content: space-between; align-items: center; font-family: var(--font-mono); font-size: 10.5px; color: var(--mut-fg); }
+.xpt-code { font-family: var(--font-mono); font-weight: 700; font-size: 13px; color: var(--fg); margin-top: 6px; letter-spacing: 0.02em; }
+.xpt-cn { font-size: 13px; font-weight: 700; margin-top: 2px; }
+.xpt-num { font-family: var(--font-mono); font-size: 28px; font-weight: 800; line-height: 1.1; margin-top: 10px; letter-spacing: -0.03em; color: var(--fg); }
+.xpt-num small { font-size: 11px; font-weight: 500; color: var(--mut-fg); margin-left: 3px; letter-spacing: 0; }
+.xpt-st { margin-top: 7px; font-size: 11.5px; display: flex; align-items: center; gap: 5px; font-family: var(--font-mono); color: var(--fg-2); }
+
+.bypass-rail {
+  margin-top: 16px; border: 1px dashed var(--ok); background: var(--card);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px;
+}
+.bp-tag { font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--ok); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.bp-desc { font-size: 12px; color: var(--fg-2); font-family: var(--font-mono); }
+
+.readout { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--border-strong); background: var(--card); }
+.ro { padding: 14px 18px 12px; border-right: 1px solid var(--border-strong); position: relative; min-width: 0; }
+.ro:last-child { border-right: 0; }
+.ro-k { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 6px; font-size: 12px; color: var(--mut-fg); font-weight: 500; }
+.ro-k > span:first-child { white-space: nowrap; }
+.ro-v { font-family: var(--font-mono); font-size: 34px; font-weight: 800; letter-spacing: -0.035em; line-height: 1.15; margin: 8px 0 4px; font-variant-numeric: tabular-nums; color: var(--fg); }
+.ro-v.warn { color: var(--warn); }
+.ro-sub { font-size: 11.5px; color: var(--fg-2); font-family: var(--font-mono); }
+.ro-ticks { height: 7px; margin-top: 10px; background-image: linear-gradient(90deg, var(--border-strong) 1px, transparent 1px); background-size: 8px 100%; border-bottom: 1px solid var(--border-strong); }
+
+.tbl-wrap { overflow-x: auto; width: 100%; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th {
+  text-align: left; font-family: var(--font-mono); font-weight: 500; font-size: 11px;
+  color: var(--mut-fg); background: var(--bg); padding: 8px 12px;
+  border-bottom: 1px solid var(--border-strong); white-space: nowrap; letter-spacing: 0.03em;
+}
+td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; color: var(--fg); }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--muted); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
+.u-idx { font-family: var(--font-mono); font-size: 11.5px; color: var(--mut-fg); }
+td.mono { background: transparent; padding: 10px 12px; }
+.u-name { font-weight: 600; white-space: nowrap; }
+.u-sub { font-family: var(--font-mono); font-size: 11px; color: var(--mut-fg); margin-top: 2px; white-space: nowrap; }
+.lamp { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
+.lamp.ok { color: var(--ok); } .lamp.warn { color: var(--warn); } .lamp.crit { color: var(--crit); } .lamp.ns { color: var(--ns); }
+
+.lock-list { display: flex; flex-direction: column; }
+.lock {
+  padding: 12px 14px; border-bottom: 1px solid var(--border);
+  border-left: 4px solid var(--ok-solid); background: var(--card);
+}
+.lock:last-child { border-bottom: 0; }
+.lock.broken { border-left-color: var(--destructive); background: var(--muted); }
+.lock-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lock-code { font-family: var(--font-mono); font-weight: 800; font-size: 14px; color: var(--fg); }
+.lock-name { font-weight: 700; font-size: 13px; margin-right: auto; }
+.lock-m { margin-top: 5px; font-family: var(--font-mono); font-size: 11px; color: var(--mut-fg); }
+
+.log-row { display: grid; grid-template-columns: 64px 52px minmax(0, 1fr); gap: 10px; padding: 11px 14px; border-bottom: 1px solid var(--border); font-size: 12.5px; align-items: baseline; }
+.log-row:last-child { border-bottom: 0; }
+.log-t { font-family: var(--font-mono); font-size: 11.5px; color: var(--mut-fg); }
+.log-lv { font-family: var(--font-mono); font-weight: 700; font-size: 11px; }
+.log-lv.w { color: var(--warn); } .log-lv.i { color: var(--mut-fg); }
+.log-msg small { display: block; color: var(--mut-fg); font-size: 11.5px; font-family: var(--font-mono); margin-top: 2px; }
+
+.cap-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cap-cell { padding: 14px 16px; border-right: 1px solid var(--border-strong); min-width: 0; }
+.cap-cell:last-child { border-right: 0; }
+.cap-k { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--mut-fg); gap: 6px; }
+.cap-v { font-family: var(--font-mono); font-size: 24px; font-weight: 800; margin-top: 8px; letter-spacing: -0.03em; }
+.cap-v small { font-size: 11.5px; font-weight: 500; color: var(--mut-fg); margin-left: 4px; letter-spacing: 0; }
+.meter { position: relative; height: 14px; background: var(--muted); border: 1px solid var(--border-strong); margin: 10px 0 8px; overflow: hidden; }
+.meter-f { height: 100%; background: var(--ok-solid); position: relative; }
+.meter-ticks { position: absolute; inset: 0; background-image: linear-gradient(90deg, var(--bg) 2px, transparent 2px); background-size: 8px 100%; pointer-events: none; }
+.cap-m { font-family: var(--font-mono); font-size: 11.5px; color: var(--fg-2); }
+.cap-s { margin-top: 4px; font-family: var(--font-mono); font-size: 10.5px; color: var(--mut-fg); }
+
+.split-7-5 { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 16px; align-items: start; }
+.split-1-1 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+
+.alert-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--warn); border-left-width: 5px; background: var(--card); padding: 11px 14px; font-size: 13px; }
+.alert-bar b { color: var(--warn); }
+
+.src-strip { display: grid; grid-template-columns: 56px minmax(0, 1fr); border: 1px solid var(--border-strong); background: var(--card); border-radius: var(--r-stamp); }
+.src-strip + .src-strip { margin-top: 14px; }
+.src-gutter {
+  background: var(--muted); border-right: 1px solid var(--border-strong);
+  display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 12px 0; gap: 10px;
+  font-family: var(--font-mono); font-weight: 700; font-size: 12px; color: var(--fg);
+}
+.src-gutter span.v { writing-mode: vertical-rl; font-size: 10.5px; letter-spacing: 0.12em; color: var(--mut-fg); font-weight: 500; }
+.src-body { min-width: 0; }
+.src-strip.fault { border-color: var(--crit); }
+.src-strip.fault .src-gutter { background: var(--destructive); color: #FFFFFF; border-right-color: var(--destructive); }
+.src-strip.fault .src-gutter span.v { color: #FFFFFF; }
+.src-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--border-strong); }
+.src-name { font-family: var(--font-mono); font-weight: 700; font-size: 13.5px; }
+.src-meta { font-family: var(--font-mono); font-size: 11.5px; color: var(--mut-fg); }
+
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field label { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; color: var(--fg-2); letter-spacing: 0.03em; }
+.input, .select, .textarea {
+  width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border-strong);
+  border-radius: var(--r-ctrl); padding: 8px 10px; font-size: 13px; min-height: 36px;
+  transition: border-color 160ms ease-out;
+}
+.input::placeholder, .textarea::placeholder { color: var(--mut-fg); }
+.input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+.input.err { border-color: var(--crit); }
+.input.efocus { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+.textarea { min-height: 74px; resize: vertical; }
+.f-help { font-size: 12px; color: var(--mut-fg); margin: 0; }
+.f-err { font-size: 12px; color: var(--crit); margin: 0; font-weight: 500; }
+
+.sw-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 1px solid var(--border-strong); }
+.sw-cell { border-right: 1px solid var(--border-strong); background: var(--card); }
+.sw-cell:nth-child(6n) { border-right: 0; }
+.sw-cell:nth-child(-n+6) { border-bottom: 1px solid var(--border-strong); }
+.sw-chip { height: 52px; border-bottom: 1px solid var(--border); }
+.sw-meta { padding: 8px 10px; }
+.sw-h { font-family: var(--font-mono); font-size: 12px; font-weight: 700; }
+.sw-n { font-size: 11.5px; color: var(--mut-fg); margin-top: 2px; }
+
+.dict-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.dict-card { padding: 14px; }
+.dict-card h3 { margin: 0 0 2px; font-size: 14px; font-weight: 700; }
+.dict-sub { font-family: var(--font-mono); font-size: 11px; color: var(--mut-fg); padding-bottom: 10px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+.dict-list { display: flex; flex-direction: column; gap: 8px; }
+.dict-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.dict-key { font-family: var(--font-mono); font-size: 11px; color: var(--mut-fg); }
+
+.type-line { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.type-line:last-child { border-bottom: 0; }
+.type-tag { font-family: var(--font-mono); font-size: 11px; color: var(--mut-fg); white-space: nowrap; }
+
+.skeleton { display: flex; flex-direction: column; gap: 10px; }
+.sk { height: 11px; background: var(--border); }
+.sk.a1 { width: 36%; } .sk.a2 { width: 92%; } .sk.a3 { width: 68%; }
+
+.empty-stamp { border: 1px dashed var(--border-strong); padding: 20px 16px; text-align: center; background: var(--bg); }
+.empty-stamp b { display: block; font-size: 14px; margin-bottom: 4px; }
+.empty-stamp p { margin: 0 0 12px; font-size: 12.5px; color: var(--mut-fg); }
+
+.mono-note { font-family: var(--font-mono); font-size: 11.5px; color: var(--mut-fg); line-height: 1.7; }
+footer.g-foot { border-top: 2px solid var(--fg); margin-top: 24px; padding-top: 18px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 11.5px; color: var(--mut-fg); }
+
+@media (max-width: 1100px) {
+  .bus-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bus-grid::before, .xpt::before { display: none; }
+  .sw-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .sw-cell:nth-child(6n) { border-right: 1px solid var(--border-strong); }
+  .sw-cell:nth-child(4n) { border-right: 0; }
+}
+@media (max-width: 980px) {
+  .masthead { grid-template-columns: 1fr; gap: 20px; }
+  .rack-side { position: absolute; top: 0; bottom: 0; left: 0; z-index: 40; transform: translateX(-100%); transition: transform 160ms ease-in-out; box-shadow: var(--shadow-2); min-height: 100%; }
+  .rack.drawer-on .rack-side { transform: translateX(0); }
+  .rack.drawer-on::after { content: ""; position: absolute; inset: 0; background: rgba(28, 25, 23, 0.6); z-index: 30; }
+  .btn.menu-toggle { display: inline-flex; }
+  .split-7-5, .split-1-1 { grid-template-columns: 1fr; }
+  .dict-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 680px) {
+  .guide-bar-in { padding: 8px 14px; }
+  .gnav { display: none; }
+  .shell { padding: 24px 14px 48px; }
+  .sec-head { grid-template-columns: 1fr; gap: 6px; }
+  .sec-no { font-size: 28px; }
+  .rack-body { padding: 14px 12px 18px; }
+  .rack-top { padding: 10px 12px; }
+  .top-hide-sm { display: none; }
+  .readout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ro:nth-child(2) { border-right: 0; }
+  .ro:nth-child(1), .ro:nth-child(2) { border-bottom: 1px solid var(--border-strong); }
+  .ro-v { font-size: 28px; }
+  .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cap-cell:nth-child(2) { border-right: 0; }
+  .cap-cell:nth-child(1), .cap-cell:nth-child(2) { border-bottom: 1px solid var(--border-strong); }
+  .sw-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sw-cell:nth-child(4n) { border-right: 1px solid var(--border-strong); }
+  .sw-cell:nth-child(2n) { border-right: 0; }
+  .sw-cell { border-bottom: 1px solid var(--border-strong); }
+  .dict-grid { grid-template-columns: 1fr; }
+  .bus-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .src-strip { grid-template-columns: 40px minmax(0, 1fr); }
+  .patch-grid, .form-4, .src-query { grid-template-columns: 1fr !important; }
+  .type-line { flex-direction: column; gap: 4px; }
+  .btn { min-height: 40px; }
+  .btn-sm { min-height: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+</style>
+</head>
+<body data-theme="dark">
+
+<div class="guide-bar">
+  <div class="guide-bar-in">
+    <div class="brand-mini"><i></i>PANDANEXUS // UI SYSTEM 02</div>
+    <nav class="gnav" aria-label="风格页目录">
+      <a href="#s-bus">01 总线控制台</a>
+      <a href="#s-search">02 输入源搜盘</a>
+      <a href="#s-tokens">03 色板与字阶</a>
+      <a href="#s-dict">04 状态章戳</a>
+      <a href="#s-comp">05 键帽与接线</a>
+      <a href="#s-impl">06 双主题落地</a>
+    </nav>
+    <button type="button" class="theme-switch" id="themeBtn" aria-pressed="false">[ 拨到：暖纸台账 ]</button>
+  </div>
+</div>
+
+<div class="shell">
+
+  <header class="masthead">
+    <div>
+      <div class="kicker">SIGNAL ROUTING &amp; MEDIA ARCHIVE CONSOLE</div>
+      <h1 class="wordmark">PANDANEXUS <span class="bar" aria-hidden="true"></span></h1>
+      <div class="mast-sub">影音中枢 · 播出矩阵与总线台账</div>
+      <p class="mast-lead">把中枢当成一台播出切换台来造。六段信号跨接标明流量去向，播放旁路单独拉轨，四条不变量做成联锁闸门。没有圆角药丸、没有四宫格白卡，只有硬朗的面板线、等宽编号和真实状态灯。</p>
+      <div class="mast-tags">
+        <span class="tl tl-pri">SIGNAL ORANGE #EA580C</span>
+        <span class="tl">JETBRAINS MONO</span>
+        <span class="tl tl-ok">WARM STONE CHASSIS</span>
+        <span class="tl tl-ns">SQUARE CHASSIS</span>
+      </div>
+    </div>
+    <div class="spec-sheet" aria-label="设计参数表">
+      <div class="spec-row"><span class="spec-k">PALETTE</span><span>CSV #116 · #1C1917 / #262321 / #EA580C</span></div>
+      <div class="spec-row"><span class="spec-k">TYPE</span><span>JetBrains Mono + IBM Plex Sans（CSV #9）</span></div>
+      <div class="spec-row"><span class="spec-k">DIALS</span><span>VARIANCE 7 · MOTION 2 · DENSITY 7</span></div>
+      <div class="spec-row"><span class="spec-k">GEOMETRY</span><span>面板/键帽 2px 圆角 · 章戳与灯全直角</span></div>
+      <div class="spec-row"><span class="spec-k">MODES</span><span>暗夜机箱（默认） / 暖纸台账（一键切换）</span></div>
+    </div>
+  </header>
+
+  <section class="sec-block" id="s-bus">
+    <div class="sec-head">
+      <div class="sec-no">01</div>
+      <div>
+        <h2>总线控制台 · 总览 <code>/</code></h2>
+        <p>首屏先回答「信号通到哪了、哪段降级、旁路是否在线」。六段跨接节点（XPT-01 至 XPT-06）串起整条流水线，底部独立虚线轨画出不经中枢的 gateway 播放旁路；右上角可切换「暖纸台账」对比亮色质感。</p>
+      </div>
+    </div>
+
+    <div class="bp-frame">
+      <div class="bp-caption"><span><b>RIG-01</b> · 主控机架视图</span><span>1440 桌面自适应 · 原型示意数据</span></div>
+      <div class="rack" id="rack">
+        <aside class="rack-side" aria-label="机架导航">
+          <div class="nameplate">
+            <div class="np-row">
+              <span class="np-badge">PN</span>
+              <div>
+                <div class="np-name">PANDANEXUS</div>
+                <div class="np-sub">ROUTING CORE</div>
+              </div>
+            </div>
+            <div class="np-rev"><span>UNIT: AV-01</span><span>REV 859fc83</span></div>
+          </div>
+
+          <nav class="rack-nav">
+            <div class="rn-group">
+              <div class="rn-label">MASTER / 主控</div>
+              <a class="rn-item on" href="#s-bus"><span class="rn-num">00</span><span>总线总览</span></a>
+            </div>
+            <div class="rn-group">
+              <div class="rn-label">BUS-A / 找片与入库</div>
+              <a class="rn-item" href="#s-search"><span class="rn-num">01</span><span>搜盘检索</span></a>
+              <a class="rn-item" href="#s-search"><span class="rn-num">02</span><span>输入源状态</span><span class="rn-tail"><span class="rn-box w">2</span></span></a>
+              <a class="rn-item" href="#s-impl"><span class="rn-num">03</span><span>检索与落地历史</span></a>
+              <a class="rn-item" href="#s-comp"><span class="rn-num">04</span><span>转存队列</span><span class="rn-tail"><span class="rn-box">2</span></span></a>
+              <a class="rn-item" href="#s-comp"><span class="rn-num">05</span><span>整理分类</span><span class="rn-tail"><span class="rn-box">3</span></span></a>
+              <a class="rn-item" href="#s-dict"><span class="rn-num">06</span><span>元数据刮削</span></a>
+              <a class="rn-item" href="#s-bus"><span class="rn-num">07</span><span>媒体库</span></a>
+            </div>
+            <div class="rn-group">
+              <div class="rn-label">BUS-B / 账号与出口</div>
+              <a class="rn-item" href="#s-impl"><span class="rn-num">08</span><span>网盘凭据</span></a>
+              <a class="rn-item" href="#s-dict"><span class="rn-num">09</span><span>出网与节点</span></a>
+            </div>
+            <div class="rn-group">
+              <div class="rn-label">GUARD / 监控与闸门</div>
+              <a class="rn-item" href="#s-dict"><span class="rn-num">10</span><span>健康与状态</span><span class="rn-tail"><span class="sq warn"></span></span></a>
+              <a class="rn-item" href="#s-bus"><span class="rn-num">11</span><span>容量电平</span></a>
+              <a class="rn-item" href="#s-impl"><span class="rn-num">12</span><span>巡检报告</span></a>
+              <a class="rn-item" href="#s-impl"><span class="rn-num">13</span><span>配置快照</span></a>
+            </div>
+            <div class="rn-group">
+              <div class="rn-label">EXT / 客户端</div>
+              <a class="rn-item" href="#s-impl"><span class="rn-num">14</span><span>客户端接入</span></a>
+            </div>
+          </nav>
+
+          <div class="rack-side-foot">
+            <div class="bypass-box">
+              <b><span class="sq ok"></span>BYPASS ACTIVE</b>
+              播放旁路独立运行。中枢维护或重启时，已入库片源照常 302 换链播放。
+            </div>
+            <div class="paused-line"><span>BR-12 迁移</span><span class="tl tl-ns" style="height:18px;font-size:10px">挂起</span></div>
+          </div>
+        </aside>
+
+        <div class="rack-main">
+          <div class="rack-top">
+            <button type="button" class="btn btn-sm menu-toggle" id="menuBtn" aria-expanded="false">≡ 菜单</button>
+            <span class="top-code">CH 00 // BUS MASTER</span>
+            <div class="top-right">
+              <span class="sys-pill"><span class="sq warn"></span>SYS: DEGRADED</span>
+              <span class="top-code top-hide-sm">PATROL 12:41:07 · 38s</span>
+              <span class="top-code top-hide-sm">panda</span>
+              <button type="button" class="btn btn-sm">退出</button>
+            </div>
+          </div>
+
+          <div class="rack-body">
+            <div class="ch-head">
+              <div>
+                <div class="ch-idx">MASTER OVERVIEW / 总线信号与联锁状态</div>
+                <h3>信号路由台</h3>
+                <p>串行 worker 处理入库链路；播放流量走独立 gateway 旁路，不经控制面。</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn">手动刷新</button>
+                <button type="button" class="btn btn-pri">执行不变量校验</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="p-head">
+                <div class="p-title"><span class="sq pri"></span>SIGNAL BUS // 六段跨接拓扑</div>
+                <div class="p-meta">FLOW: SRC → XFER → ORG → META → STRM → PLAY</div>
+              </div>
+              <div class="bus-canvas">
+                <div class="bus-grid">
+                  <a class="xpt is-warn" href="#s-search">
+                    <div class="xpt-top"><span>XPT-01</span><span>BR-1</span></div>
+                    <div class="xpt-code">SOURCE</div>
+                    <div class="xpt-cn">找片检索</div>
+                    <div class="xpt-num">16<small>源</small></div>
+                    <div class="xpt-st"><span class="sq warn"></span>2 源失效（示意）</div>
+                  </a>
+                  <a class="xpt is-ok" href="#s-comp">
+                    <div class="xpt-top"><span>XPT-02</span><span>BR-2</span></div>
+                    <div class="xpt-code">TRANSFER</div>
+                    <div class="xpt-cn">115 转存</div>
+                    <div class="xpt-num">2<small>队列</small></div>
+                    <div class="xpt-st"><span class="sq ok"></span>worker 串行就绪</div>
+                  </a>
+                  <a class="xpt is-warn" href="#s-comp">
+                    <div class="xpt-top"><span>XPT-03</span><span>BR-3</span></div>
+                    <div class="xpt-code">ORGANIZE</div>
+                    <div class="xpt-cn">整理分类</div>
+                    <div class="xpt-num">3<small>待办</small></div>
+                    <div class="xpt-st"><span class="sq warn"></span>含 1 条未识别</div>
+                  </a>
+                  <a class="xpt is-warn" href="#s-dict">
+                    <div class="xpt-top"><span>XPT-04</span><span>BR-4</span></div>
+                    <div class="xpt-code">METADATA</div>
+                    <div class="xpt-cn">元数据刮削</div>
+                    <div class="xpt-num">2<small>队列</small></div>
+                    <div class="xpt-st"><span class="sq warn"></span>TMDB 探测抖动</div>
+                  </a>
+                  <a class="xpt is-ok" href="#s-bus">
+                    <div class="xpt-top"><span>XPT-05</span><span>BR-5</span></div>
+                    <div class="xpt-code">STRM LIB</div>
+                    <div class="xpt-cn">原子写入库</div>
+                    <div class="xpt-num">182<small>在册</small></div>
+                    <div class="xpt-st"><span class="sq ok"></span>原子写 · 已刷新</div>
+                  </a>
+                  <a class="xpt is-pri" href="#s-bus">
+                    <div class="xpt-top"><span>XPT-06</span><span>GATEWAY</span></div>
+                    <div class="xpt-code">PLAY 302</div>
+                    <div class="xpt-cn">换链播放</div>
+                    <div class="xpt-num">302<small>redirect</small></div>
+                    <div class="xpt-st"><span class="sq ok"></span>直连 115 CDN</div>
+                  </a>
+                </div>
+
+                <div class="bypass-rail">
+                  <span class="bp-tag"><span class="sq ok"></span>BYPASS // 独立播放总线</span>
+                  <span class="bp-desc">客户端 → gateway:8080 → /play/{pickcode} 302 → 115 CDN（不经过中枢进程）</span>
+                  <span class="tl tl-ok tl-plain">D-2 架构保证</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="readout" aria-label="总线读数">
+              <div class="ro">
+                <div class="ro-k"><span>已入库总量</span><span class="u-idx">REG.01</span></div>
+                <div class="ro-v">182</div>
+                <div class="ro-sub">STRM 182 · FILES 409</div>
+                <div class="ro-ticks"></div>
+              </div>
+              <div class="ro">
+                <div class="ro-k"><span>可播比例</span><span class="u-idx" style="color:var(--warn)">DEGRADED</span></div>
+                <div class="ro-v warn">99.45%</div>
+                <div class="ro-sub">181/182 OK · 1 LINK_INVALID</div>
+                <div class="ro-ticks"></div>
+              </div>
+              <div class="ro">
+                <div class="ro-k"><span>卡在中间态</span><span class="u-idx">QUEUE</span></div>
+                <div class="ro-v">6</div>
+                <div class="ro-sub">ORG 3 · META 2 · UNMATCH 1</div>
+                <div class="ro-ticks"></div>
+              </div>
+              <div class="ro">
+                <div class="ro-k"><span>联锁闭合</span><span class="u-idx" style="color:var(--ok)">CLOSED</span></div>
+                <div class="ro-v" style="color:var(--ok)">4/4</div>
+                <div class="ro-sub">60S CHECK · LAST 38S AGO</div>
+                <div class="ro-ticks"></div>
+              </div>
+            </div>
+
+            <div class="alert-bar" role="status">
+              <span><b>■ 链路告警：</b>《流浪地球 2》返回 <code>link_invalid</code> 已进入降级；自动续签中，<code>.strm</code> 保留不删。</span>
+              <a href="#s-bus" class="mono" style="background:none;color:var(--warn);font-weight:700">GOTO /LIBRARY →</a>
+            </div>
+
+            <div class="split-7-5">
+              <div class="panel">
+                <div class="p-head">
+                  <div class="p-title">PROBE MATRIX // 应用单元矩阵</div>
+                  <div class="p-meta">60s / 5min / 10min</div>
+                </div>
+                <div class="tbl-wrap">
+                  <table>
+                    <thead><tr><th>#</th><th>单元 / 端口</th><th>存活</th><th>功能</th><th>深探</th><th>读数与信号</th></tr></thead>
+                    <tbody>
+                      <tr><td class="u-idx">U01</td><td><div class="u-name">入口网关</div><div class="u-sub">0.0.0.0:8080</div></td><td><span class="lamp ok"><span class="sq ok"></span>通</span></td><td><span class="lamp ok"><span class="sq ok"></span>通</span></td><td><span class="lamp ok"><span class="sq ok"></span>通</span></td><td class="mono-note">38s · 302 正常</td></tr>
+                      <tr><td class="u-idx">U02</td><td><div class="u-name">中枢 DB</div><div class="u-sub">sqlite / wal</div></td><td><span class="lamp ok"><span class="sq ok"></span>通</span></td><td><span class="lamp ok"><span class="sq ok"></span>通</span></td><td><span class="lamp ns"><span class="sq ns"></span>未到期</span></td><td class="mono-note">22s · 读写正常</td></tr>
+                      <tr><td class="u-idx">U03</td><td><div class="u-name">Emby 服务</div><div class="u-sub">127.0.0.1:8096</div></td><td><span class="lamp ok"><span class="sq ok"></span>通</span></td><td><span class="lamp ok"><span class="sq ok"></span>通</span></td><td><span class="lamp ok"><span class="sq ok"></span>通</span></td><td class="mono-note">41s · API 可达</td></tr>
+                      <tr><td class="u-idx">U04</td><td><div class="u-name">TMDB 出网</div><div class="u-sub">proxy:7890</div></td><td><span class="lamp ok"><span class="sq ok"></span>通</span></td><td><span class="lamp warn"><span class="sq warn"></span>降级</span></td><td><span class="lamp ns"><span class="sq ns"></span>未到期</span></td><td class="mono-note" style="color:var(--warn)">12s · 超时 1 次</td></tr>
+                      <tr><td class="u-idx">U05</td><td><div class="u-name">夸克配额</div><div class="u-sub">quark quota</div></td><td><span class="lamp ok"><span class="sq ok"></span>通</span></td><td><span class="lamp ns"><span class="sq ns"></span>无信号</span></td><td><span class="lamp ns"><span class="sq ns"></span>未采集</span></td><td class="mono-note">冷却中 · 不显示 0</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="p-foot">实心方灯 = 有信号判定；空心方框 = 无信号 / 未到期，绝不以 0 冒充。</div>
+              </div>
+
+              <div class="panel">
+                <div class="p-head">
+                  <div class="p-title">INTERLOCK // 四道联锁</div>
+                  <span class="tl tl-ok">4/4 CLOSED</span>
+                </div>
+                <div class="lock-list">
+                  <div class="lock">
+                    <div class="lock-h"><span class="lock-code">INV-1</span><span class="lock-name">Emby 侧不刮削</span><span class="tl tl-ok">闭合</span></div>
+                    <div class="lock-m">LibraryOptions.EnableGrabbing = false · 38s 前</div>
+                  </div>
+                  <div class="lock">
+                    <div class="lock-h"><span class="lock-code">INV-2</span><span class="lock-name">禁止资源转码</span><span class="tl tl-ok">闭合</span></div>
+                    <div class="lock-m">Sessions 无 TranscodingInfo · 38s 前</div>
+                  </div>
+                  <div class="lock">
+                    <div class="lock-h"><span class="lock-code">INV-3</span><span class="lock-name">元数据经代理</span><span class="tl tl-ok">闭合</span></div>
+                    <div class="lock-m">mihomo:7890 可达 · 连败 0/2 · 38s 前</div>
+                  </div>
+                  <div class="lock">
+                    <div class="lock-h"><span class="lock-code">INV-4</span><span class="lock-name">统一入口校验</span><span class="tl tl-ok">闭合</span></div>
+                    <div class="lock-m">:8080/emby ServerId 一致 · 38s 前</div>
+                  </div>
+                </div>
+                <div class="p-foot">联锁断开只告警，绝不自动改 Emby 配置。</div>
+              </div>
+            </div>
+
+            <div class="split-1-1">
+              <div class="panel">
+                <div class="p-head"><div class="p-title">EVENT TAPE // 告警事件带</div><span class="p-meta">DB ONLY · NO PUSH</span></div>
+                <div class="log-row"><span class="log-t">12:38:10</span><span class="log-lv w">WRN</span><div class="log-msg"><b>直链失效率触发关注阈值</b><small>OPEN · 持续 3m · 去重键 link:182</small></div></div>
+                <div class="log-row"><span class="log-t">11:52:04</span><span class="log-lv i">INF</span><div class="log-msg"><b>代理节点自动切换已恢复</b><small>RESOLVED 11:53:19 · mihomo recover</small></div></div>
+                <div class="p-foot">通知通道 AstrBot：enabled = false。告警仅落库与页面显示，未外发任何消息。</div>
+              </div>
+
+              <div class="panel">
+                <div class="p-head"><div class="p-title">RECENT IN // 最近入库信号</div><span class="p-meta">.STRM / 302</span></div>
+                <div class="tbl-wrap">
+                  <table>
+                    <thead><tr><th>条目</th><th>分类</th><th>状态</th><th>链路</th></tr></thead>
+                    <tbody>
+                      <tr><td><div class="u-name">坑王驾到 (2016)</div><div class="u-sub">tmdbid=74747</div></td><td>综艺</td><td><span class="tl tl-ok">已入库</span></td><td><span class="lamp ok"><span class="sq ok"></span>ok</span></td></tr>
+                      <tr><td><div class="u-name">漫长的季节 S01E03</div><div class="u-sub">国产剧</div></td><td>剧集</td><td><span class="tl tl-ok">已入库</span></td><td><span class="lamp ok"><span class="sq ok"></span>ok</span></td></tr>
+                      <tr><td><div class="u-name">流浪地球 2 (2023)</div><div class="u-sub">华语电影</div></td><td>电影</td><td><span class="tl tl-warn">降级</span></td><td><span class="lamp warn"><span class="sq warn"></span>失效</span></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="p-head"><div class="p-title">LEVEL METER // 容量电平表</div><span class="p-meta">阈值 80% WARN · 90% CRIT</span></div>
+              <div class="cap-grid">
+                <div class="cap-cell">
+                  <div class="cap-k"><span>115 配额</span><span class="u-idx">DEMO</span></div>
+                  <div class="cap-v">66.4<small>TiB</small></div>
+                  <div class="meter"><div class="meter-f" style="width:28%"></div><div class="meter-ticks"></div></div>
+                  <div class="cap-m">USED 28% · FREE 47.8 TiB</div>
+                  <div class="cap-s">src p115 · 示意占用 · 30min TTL</div>
+                </div>
+                <div class="cap-cell">
+                  <div class="cap-k"><span>夸克配额</span><span class="u-idx">DEMO</span></div>
+                  <div class="cap-v">6<small>TiB</small></div>
+                  <div class="meter"><div class="meter-f" style="width:12%"></div><div class="meter-ticks"></div></div>
+                  <div class="cap-m">USED 12% · FREE 5.28 TiB</div>
+                  <div class="cap-s">src quark · 示意占用 · 跨盘中转</div>
+                </div>
+                <div class="cap-cell">
+                  <div class="cap-k"><span>宿主磁盘</span><span class="tl tl-ok" style="height:18px;font-size:10px">正常</span></div>
+                  <div class="cap-v">25.7<small>% used</small></div>
+                  <div class="meter"><div class="meter-f" style="width:25.7%"></div><div class="meter-ticks"></div></div>
+                  <div class="cap-m">63.19 GB · 剩 41.3 GiB</div>
+                  <div class="cap-s">statfs: /opt/pandanexus/media</div>
+                </div>
+                <div class="cap-cell">
+                  <div class="cap-k"><span>库索引占用</span><span class="tl tl-ok" style="height:18px;font-size:10px">正常</span></div>
+                  <div class="cap-v">2.9<small>MiB</small></div>
+                  <div class="meter"><div class="meter-f" style="width:24px"></div><div class="meter-ticks"></div></div>
+                  <div class="cap-m">182 STRM · 409 FILES</div>
+                  <div class="cap-s">media_walk · 只读遍历</div>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec-block" id="s-search">
+    <div class="sec-head">
+      <div class="sec-no">02</div>
+      <div>
+        <h2>输入源通道 · 搜盘 <code>/search</code></h2>
+        <p>把每个搜盘来源做成独立输入通道（CH-01、CH-02…），左侧带通道竖标槽。源失效时整条通道变红保留槽位，绝不静默消失；操作按钮分「转存」「离线到 115」「复制链接」三种明确语义。</p>
+      </div>
+    </div>
+
+    <div class="bp-frame">
+      <div class="bp-caption"><span><b>RIG-02</b> · 输入通道面板</span><span>按源分组 · 不跨源排序 · 原型示意数据</span></div>
+      <div style="padding:20px;display:flex;flex-direction:column;gap:16px">
+
+        <div class="panel">
+          <div class="p-head"><div class="p-title">INPUT QUERY // 检索控制台</div><span class="p-meta">SCOPE: ENABLED SOURCES (16)</span></div>
+          <div class="p-body">
+            <form class="src-query" style="display:grid;grid-template-columns:minmax(180px,2fr) 130px 120px auto;gap:12px;align-items:end" onsubmit="return false">
+              <div class="field">
+                <label for="q1">Q. 关键词</label>
+                <input class="input" id="q1" value="流浪地球">
+              </div>
+              <div class="field">
+                <label for="q2">TYPE. 类型</label>
+                <select class="select" id="q2"><option selected>全部</option><option>电影</option><option>剧集</option><option>动漫</option><option>综艺</option></select>
+              </div>
+              <div class="field">
+                <label for="q3">YEAR. 年份</label>
+                <input class="input" id="q3" placeholder="可选" inputmode="numeric">
+              </div>
+              <button type="submit" class="btn btn-pri" style="height:36px">执行检索</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="mono-note">QUERY="流浪地球" · 16 源响应：14 OK / 2 FAULT（示意） · 耗时 842 ms · 命中缓存组不重复计时 · 下方顺序不代表优劣排序</div>
+
+        <div class="src-strip">
+          <div class="src-gutter">01<span class="v">INPUT CHANNEL</span></div>
+          <div class="src-body">
+            <div class="src-head">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="src-name">site_main</span><span class="tl tl-ok">SOURCE OK</span></div>
+              <div class="src-meta">3 HITS · 186ms · CACHE</div>
+            </div>
+            <div class="tbl-wrap">
+              <table>
+                <thead><tr><th>片名 / 分享源</th><th>规格</th><th class="num">体积 / 时间</th><th>提取码</th><th>库内比对</th><th>落地动作</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><div class="u-name">流浪地球 2 (2023) 115 分享</div><div class="u-sub">share type: p115</div></td>
+                    <td class="mono">1080p</td><td class="num">12.4 GiB · 3d</td>
+                    <td><code>8k2m</code></td><td class="mono-note">未在库</td>
+                    <td><button type="button" class="btn btn-pri btn-sm">转存到 115</button></td>
+                  </tr>
+                  <tr>
+                    <td><div class="u-name">流浪地球 4K 原盘收藏</div><div class="u-sub">share type: p115</div></td>
+                    <td class="mono">2160p</td><td class="num">61.8 GiB · 7d</td>
+                    <td><code>n5pd</code></td><td><span class="tl tl-ok">在库 · 条目级</span></td>
+                    <td><button type="button" class="btn btn-sm">查看库内</button></td>
+                  </tr>
+                  <tr>
+                    <td><div class="u-name">流浪地球系列合集（夸克）</div><div class="u-sub">cross-pan: quark → 115</div></td>
+                    <td class="mono">1080p</td><td class="num">48.2 GiB · 2d</td>
+                    <td class="mono-note">-</td><td class="mono-note">跨盘复制</td>
+                    <td><div style="display:flex;gap:6px;align-items:center"><button type="button" class="btn btn-pri btn-sm">转存</button><span class="tl tl-pri tl-plain">跨盘</span></div></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-1-1" style="margin-top:14px">
+          <div class="src-strip" style="margin-top:0">
+            <div class="src-gutter">02<span class="v">TG CHANNEL</span></div>
+            <div class="src-body">
+              <div class="src-head"><span class="src-name">tg_115_channel</span><span class="tl tl-ok">OK</span></div>
+              <div class="p-body">
+                <div class="u-name">流浪地球磁力资源包</div>
+                <div class="u-sub" style="margin:4px 0 10px">18.0 GiB · magnet 已脱敏 · 落地：云离线</div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button type="button" class="btn btn-sm">离线到 115</button><span class="tl tl-pri tl-plain">同名在库 · 剧集级</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="src-strip" style="margin-top:0">
+            <div class="src-gutter">03<span class="v">VIEW ONLY</span></div>
+            <div class="src-body">
+              <div class="src-head"><span class="src-name">baidu_share_only</span><span class="tl tl-ns">仅展示</span></div>
+              <div class="p-body">
+                <div class="u-name">流浪地球（百度分享）</div>
+                <div class="u-sub" style="margin:4px 0 10px">提取码 <code>7f9x</code> · 不支持直接转存</div>
+                <button type="button" class="btn btn-sm">复制链接</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="src-strip fault">
+          <div class="src-gutter">04<span class="v">FAULT SLOT</span></div>
+          <div class="src-body">
+            <div class="src-head" style="background:var(--muted)">
+              <div style="display:flex;align-items:center;gap:10px"><span class="src-name">tg_bak_channel</span><span class="tl tl-crit">SOURCE FAULT</span></div>
+              <a href="#s-dict" class="mono" style="color:var(--crit);font-weight:700">GOTO SOURCES →</a>
+            </div>
+            <div class="p-body" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+              <span style="font-size:12.5px">连续失败 4 次 · 原因 <code>context deadline exceeded</code> · 保留槽位，不画成「0 条结果」</span>
+              <button type="button" class="btn btn-sm">单独检查源</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="p-head"><div class="p-title">MANUAL PATCH // 手动跨接入口</div><span class="p-meta">IDEMPOTENT</span></div>
+          <div class="p-body patch-grid" style="display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:20px;align-items:stretch">
+            <div class="field">
+              <label for="patch-in">PATCH-IN. 分享链接 / 磁力 / 种子（支持多行）</label>
+              <textarea class="textarea" id="patch-in" placeholder="粘贴 115、夸克分享链接（可带提取码）或磁力链接…"></textarea>
+              <p class="f-help">同一链接 + 目标目录幂等复用；115 风控冷却时自动排队，不硬冲接口。</p>
+            </div>
+            <div style="background:var(--bg);border:1px solid var(--border-strong);padding:14px;display:flex;flex-direction:column;justify-content:space-between;gap:12px">
+              <div class="mono-note">ROUTE MAP<br>PAN SHARE → P115 待整理<br>MAGNET / TORRENT → P115 云离线 (remove_way=2)</div>
+              <div><button type="button" class="btn btn-pri">识别并接通</button></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <section class="sec-block" id="s-tokens">
+    <div class="sec-head">
+      <div class="sec-no">03</div>
+      <div>
+        <h2>色板与字阶</h2>
+        <p>色板取自 omp-designer 库第 116 行（暖石黑 + 信号橙），状态灯用高亮 LED 色保证暗底对比度。主行动橙配深墨字（4.91:1），绝不使用白字配橙底（3.56:1 不达标）。</p>
+      </div>
+    </div>
+
+    <div class="sw-grid">
+      <div class="sw-cell"><div class="sw-chip" style="background:#EA580C"></div><div class="sw-meta"><div class="sw-h">#EA580C</div><div class="sw-n">Primary 信号橙</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#1C1917"></div><div class="sw-meta"><div class="sw-h">#1C1917</div><div class="sw-n">BG 机箱暖黑</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#262321"></div><div class="sw-meta"><div class="sw-h">#262321</div><div class="sw-n">Card 面板面</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#2C1E16"></div><div class="sw-meta"><div class="sw-h">#2C1E16</div><div class="sw-n">Muted 凹槽底</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#44403C"></div><div class="sw-meta"><div class="sw-h">#44403C</div><div class="sw-n">Border 硬分隔</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#57534E"></div><div class="sw-meta"><div class="sw-h">#57534E</div><div class="sw-n">Border Strong</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#4ADE80"></div><div class="sw-meta"><div class="sw-h">#4ADE80</div><div class="sw-n">LED OK 绿</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#FBBF24"></div><div class="sw-meta"><div class="sw-h">#FBBF24</div><div class="sw-n">LED WARN 琥珀</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#F87171"></div><div class="sw-meta"><div class="sw-h">#F87171</div><div class="sw-n">LED CRIT 红</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#A8A29E"></div><div class="sw-meta"><div class="sw-h">#A8A29E</div><div class="sw-n">LED 无信号灰</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#F8FAFC"></div><div class="sw-meta"><div class="sw-h">#F8FAFC</div><div class="sw-n">FG 主文字白</div></div></div>
+      <div class="sw-cell"><div class="sw-chip" style="background:#0891B2"></div><div class="sw-meta"><div class="sw-h">#0891B2</div><div class="sw-n">原品牌青蓝</div></div></div>
+    </div>
+
+    <div class="panel" style="margin-top:18px">
+      <div class="p-head"><div class="p-title">TYPE SPECIMEN // JetBrains Mono + IBM Plex Sans</div><span class="p-meta">CSV ROW #9</span></div>
+      <div class="p-body">
+        <div class="type-line"><span style="font-family:var(--font-mono);font-weight:800;font-size:30px;letter-spacing:-0.03em">XPT-06 / 302 REDIRECT · 182</span><span class="type-tag">JetBrains Mono 800</span></div>
+        <div class="type-line"><span class="text-2xl">不变量联锁 4/4 · 99.45%</span><span class="type-tag">.text-2xl</span></div>
+        <div class="type-line"><span class="text-xl">信号路由台（中文黑体回退粗字）</span><span class="type-tag">.text-xl</span></div>
+        <div class="type-line"><span class="text-lg">输入源状态与通道检查</span><span class="type-tag">.text-lg</span></div>
+        <div class="type-line"><span class="text-base">把中枢当成一台播出切换台来造，信号去向一目了然。</span><span class="type-tag">.text-base</span></div>
+        <div class="type-line"><span class="text-sm">常规正文与表格单元：找片、转存、整理、刮削、入库到换链播放（14px IBM Plex Sans / PingFang SC）</span><span class="type-tag">.text-sm</span></div>
+        <div class="type-line"><span class="text-xs">辅助编号与元数据 · LAST PATROL 38s AGO（12px，最小辅助字号）</span><span class="type-tag">.text-xs</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec-block" id="s-dict">
+    <div class="sec-head">
+      <div class="sec-no">04</div>
+      <div>
+        <h2>状态章戳字典（全量枚举映射）</h2>
+        <p>0px 直角方框 + 方灯前缀 + 等宽字体。灯亮代表有信号判定；「无信号源 / 未知」统一用空心方框 <span class="tl tl-ns" style="height:18px;font-size:10px">无信号源</span>，一眼区分于故障。</p>
+      </div>
+    </div>
+
+    <div class="dict-grid">
+      <div class="panel dict-card">
+        <h3>媒体条目</h3><div class="dict-sub">media_item.state</div>
+        <div class="dict-list">
+          <div class="dict-row"><span class="dict-key">未识别初始</span><span class="tl tl-ns">待识别</span></div>
+          <div class="dict-row"><span class="dict-key">matched</span><span class="tl">已识别</span></div>
+          <div class="dict-row"><span class="dict-key">moved</span><span class="tl">已整理</span></div>
+          <div class="dict-row"><span class="dict-key">nfo ready</span><span class="tl">已刮削</span></div>
+          <div class="dict-row"><span class="dict-key">in lib</span><span class="tl tl-ok">已入库</span></div>
+          <div class="dict-row"><span class="dict-key">link_invalid</span><span class="tl tl-warn">降级</span></div>
+          <div class="dict-row"><span class="dict-key">resource_deleted</span><span class="tl tl-crit">失效</span></div>
+        </div>
+      </div>
+
+      <div class="panel dict-card">
+        <h3>转存任务与子任务</h3><div class="dict-sub">transfer_task / subtask</div>
+        <div class="dict-list">
+          <div class="dict-row"><span class="dict-key">pending</span><span class="tl tl-ns">待执行</span></div>
+          <div class="dict-row"><span class="dict-key">running</span><span class="tl tl-pri">执行中</span></div>
+          <div class="dict-row"><span class="dict-key">done</span><span class="tl tl-ok">成功</span></div>
+          <div class="dict-row"><span class="dict-key">failed</span><span class="tl tl-crit">失败</span></div>
+          <div class="dict-row"><span class="dict-key">rate_limited</span><span class="tl tl-warn">风控限流</span></div>
+          <div class="dict-row"><span class="dict-key">auth_invalid</span><span class="tl tl-crit">凭据失效</span></div>
+          <div class="dict-row"><span class="dict-key">skipped</span><span class="tl tl-ns">已跳过</span></div>
+        </div>
+      </div>
+
+      <div class="panel dict-card">
+        <h3>整理与刮削任务</h3><div class="dict-sub">organize_task / metadata_task</div>
+        <div class="dict-list">
+          <div class="dict-row"><span class="dict-key">parsing/matching</span><span class="tl tl-pri">处理中</span></div>
+          <div class="dict-row"><span class="dict-key">unmatched</span><span class="tl tl-warn">未识别</span></div>
+          <div class="dict-row"><span class="dict-key">meta done</span><span class="tl tl-ok">已刮削</span></div>
+          <div class="dict-row"><span class="dict-key">meta missing</span><span class="tl tl-warn">缺失</span></div>
+          <div class="dict-row"><span class="dict-key">meta failed</span><span class="tl tl-crit">刮削失败</span></div>
+          <div class="dict-row"><span class="dict-key">suspended_network</span><span class="tl tl-warn">出网挂起</span></div>
+          <div class="dict-row"><span class="dict-key">skip</span><span class="tl tl-ns">跳过</span></div>
+        </div>
+      </div>
+
+      <div class="panel dict-card">
+        <h3>探测、联锁与告警</h3><div class="dict-sub">probe_record / invariant / alert</div>
+        <div class="dict-list">
+          <div class="dict-row"><span class="dict-key">ok</span><span class="tl tl-ok">正常</span></div>
+          <div class="dict-row"><span class="dict-key">fail / critical</span><span class="tl tl-crit">失败 / 严重</span></div>
+          <div class="dict-row"><span class="dict-key">warning</span><span class="tl tl-warn">警告</span></div>
+          <div class="dict-row"><span class="dict-key">info</span><span class="tl">提示</span></div>
+          <div class="dict-row"><span class="dict-key">violated</span><span class="tl tl-crit">联锁断开</span></div>
+          <div class="dict-row"><span class="dict-key">no_signal</span><span class="tl tl-ns">无信号源</span></div>
+          <div class="dict-row"><span class="dict-key">open / resolved</span><span><span class="tl tl-warn">未恢复</span> <span class="tl tl-ok">已恢复</span></span></div>
+        </div>
+      </div>
+
+      <div class="panel dict-card">
+        <h3>链路检查与输入源</h3><div class="dict-sub">strm_link / source</div>
+        <div class="dict-list">
+          <div class="dict-row"><span class="dict-key">ok</span><span class="tl tl-ok">链路正常</span></div>
+          <div class="dict-row"><span class="dict-key">link_invalid</span><span class="tl tl-warn">直链失效</span></div>
+          <div class="dict-row"><span class="dict-key">resource_deleted</span><span class="tl tl-crit">资源已删</span></div>
+          <div class="dict-row"><span class="dict-key">unknown</span><span class="tl tl-ns">未知</span></div>
+          <div class="dict-row"><span class="dict-key">source ok</span><span class="tl tl-ok">正常</span></div>
+          <div class="dict-row"><span class="dict-key">source degraded</span><span class="tl tl-warn">降级</span></div>
+          <div class="dict-row"><span class="dict-key">source failed</span><span class="tl tl-crit">失效</span></div>
+        </div>
+      </div>
+
+      <div class="panel dict-card">
+        <h3>缺失 kind 与凭据</h3><div class="dict-sub">metadata_missing.kind / credential</div>
+        <div class="dict-list">
+          <div class="dict-row"><span class="dict-key">not_found</span><span class="tl tl-crit">TMDB 无此片</span></div>
+          <div class="dict-row"><span class="dict-key">fetch_error</span><span class="tl tl-warn">取数失败</span></div>
+          <div class="dict-row"><span class="dict-key">write_error</span><span class="tl tl-warn">落盘失败</span></div>
+          <div class="dict-row"><span class="dict-key">unknown</span><span class="tl tl-ns">未知原因</span></div>
+          <div class="dict-row"><span class="dict-key">cred ok</span><span class="tl tl-ok">凭据有效</span></div>
+          <div class="dict-row"><span class="dict-key">cooldown</span><span class="tl tl-warn">限流冷却</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec-block" id="s-comp">
+    <div class="sec-head">
+      <div class="sec-no">05</div>
+      <div>
+        <h2>键帽按钮、接线输入与反馈态</h2>
+        <p>所有控件统一 2px 小圆角 + 硬描边，按压时位移 1px 模拟实体键程。凭据只写不读，破坏动作必须二次确认。</p>
+      </div>
+    </div>
+
+    <div class="split-1-1">
+      <div class="panel">
+        <div class="p-head"><div class="p-title">KEYCAPS // 按钮键位</div><span class="p-meta">PRESS 1PX</span></div>
+        <div class="p-body" style="display:flex;flex-direction:column;gap:14px">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-pri">主键 · 提交转存</button>
+            <button type="button" class="btn">次键 · 立即扫描</button>
+            <button type="button" class="btn btn-ghost">JUMP →</button>
+            <button type="button" class="btn btn-danger">解绑凭据</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="btn btn-pri btn-demo-focus">键盘 Focus</button>
+            <button type="button" class="btn" disabled>队列占用中</button>
+            <button type="button" class="btn btn-sm">行内小键</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="p-head"><div class="p-title">EMPTY &amp; SIGNAL LOSS // 空态与无信号</div><span class="p-meta">NO FAKE ZERO</span></div>
+        <div class="p-body" style="display:flex;flex-direction:column;gap:12px">
+          <div class="empty-stamp">
+            <b>待整理目录为空</b>
+            <p>当前缓冲池没有待分类文件。可先执行扫描或去搜盘入库。</p>
+            <button type="button" class="btn btn-sm">执行扫描</button>
+          </div>
+          <div class="skeleton" aria-label="骨架加载态"><div class="sk a1"></div><div class="sk a2"></div><div class="sk a3"></div></div>
+        </div>
+      </div>
+
+      <div class="panel" style="grid-column: 1 / -1">
+        <div class="p-head"><div class="p-title">JACK PANEL // 接线输入规范</div><span class="p-meta">WRITE-ONLY SECRETS</span></div>
+        <div class="p-body form-4" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px">
+          <div class="field"><label for="in1">Q. 常规输入</label><input class="input" id="in1" placeholder="输入片名"><p class="f-help">标签在上，辅助在下。</p></div>
+          <div class="field"><label for="in2">FOCUS. 聚焦态</label><input class="input efocus" id="in2" value="流浪地球"><p class="f-help">1px 信号橙描边环。</p></div>
+          <div class="field"><label for="in3">ERR. 错误校验</label><input class="input err" id="in3" type="password" value="123" aria-invalid="true"><p class="f-err">口令至少 8 位</p></div>
+          <div class="field"><label for="in4">SEC. Cookie 凭据</label><input class="input" id="in4" type="password" placeholder="只写 · AES-GCM 加密"><p class="f-help">不回显，不入报告与快照。</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec-block" id="s-impl">
+    <div class="sec-head">
+      <div class="sec-no">06</div>
+      <div>
+        <h2>双主题机制与 Go SSR 落地</h2>
+        <p>暗色「暗夜机箱」与亮色「暖纸台账」共用全部的结构与类名，只切 <code>data-theme</code> 上的 CSS 变量。页面顶部的「拨到」按钮可现场切换整页观感，下方也固定展示了一块暖纸切片。</p>
+      </div>
+    </div>
+
+    <div class="bp-frame" style="margin-bottom:18px">
+      <div class="bp-caption"><span><b>PAPER PREVIEW</b> · 暖纸台账预演切片</span><span>固定使用暖纸变量渲染</span></div>
+      <div data-theme="paper" style="background:var(--bg);color:var(--fg);padding:22px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+          <span style="font-family:var(--font-mono);font-weight:800;font-size:16px">PANDANEXUS / PAPER LEDGER</span>
+          <span class="tl tl-ok">联锁 4/4</span>
+          <span class="tl tl-warn">1 条降级</span>
+          <button type="button" class="btn btn-pri btn-sm">执行校验</button>
+          <button type="button" class="btn btn-sm">次按钮</button>
+        </div>
+        <div class="readout" style="box-shadow:var(--shadow-hard)">
+          <div class="ro"><div class="ro-k">已入库</div><div class="ro-v">182</div><div class="ro-sub">409 FILES</div></div>
+          <div class="ro"><div class="ro-k">可播比例</div><div class="ro-v warn">99.45%</div><div class="ro-sub">1 DEGRADED</div></div>
+          <div class="ro"><div class="ro-k">中间态</div><div class="ro-v">6</div><div class="ro-sub">3 ORG · 2 META</div></div>
+          <div class="ro"><div class="ro-k">不变量</div><div class="ro-v" style="color:var(--ok)">4/4</div><div class="ro-sub">CLOSED</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="split-1-1">
+      <div class="panel">
+        <div class="p-head"><div class="p-title">IMPLEMENTATION // 零构建落地</div><span class="p-meta">GO HTML/TEMPLATE</span></div>
+        <div class="p-body mono-note" style="font-size:12.5px">
+          1. 样式：单文件 static/app.css 承载全部变量与类，无 Node / Tailwind 构建。<br>
+          2. 模板：layout 含机架侧栏与顶栏；xpt、lock、tl 做成 Go 模板子组件，后端枚举经 FuncMap 映射中文与样式类。<br>
+          3. 表单：POST 后 303 PRG 跳转；列表手动刷新，不加 WebSocket/SSE。<br>
+          4. 主题：在 html 或 body 输出 data-theme 属性，Cookie 记忆用户选择。<br>
+          5. 红线：Cookie、Key、115 直链原文永不进入 HTML；BR-13 无入口，BR-12 灰态只读。
+        </div>
+      </div>
+      <div class="panel">
+        <div class="p-head"><div class="p-title">COVERAGE // 15 页归组</div><span class="p-meta">PRD 5.3</span></div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>机架分组</th><th>页面</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">MASTER</td><td>总览 /、登录与首次设置 /login（同一机架面板语言）</td></tr>
+              <tr><td class="mono">BUS-A</td><td>搜盘 /search、来源 /sources、历史 /history、转存 /transfers、整理 /organize、刮削 /metadata、媒体库 /library</td></tr>
+              <tr><td class="mono">BUS-B</td><td>网盘账号 /netdisk（扫码灯态 + 目录树）、出网节点 /proxy</td></tr>
+              <tr><td class="mono">GUARD</td><td>健康 /health（含不变量与暴露面）、容量 /capacity、报告 /reports、快照 /snapshots</td></tr>
+              <tr><td class="mono">EXT</td><td>客户端接入 /onboard（地址卡 + 同源二维码 + 片段复制）</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="g-foot">
+    <span>PANDANEXUS UI SYSTEM 02 · BROADCAST BUS</span>
+    <span>OMP-DESIGNER PIPELINE · 原型示意数据</span>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var themeBtn = document.getElementById('themeBtn');
+  var body = document.body;
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function () {
+      var isPaper = body.getAttribute('data-theme') === 'paper';
+      body.setAttribute('data-theme', isPaper ? 'dark' : 'paper');
+      themeBtn.textContent = isPaper ? '[ 拨到：暖纸台账 ]' : '[ 拨到：暗夜机箱 ]';
+      themeBtn.setAttribute('aria-pressed', isPaper ? 'false' : 'true');
+    });
+  }
+  var rack = document.getElementById('rack');
+  var menuBtn = document.getElementById('menuBtn');
+  if (rack && menuBtn) {
+    menuBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var on = rack.classList.toggle('drawer-on');
+      menuBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
+    });
+    rack.addEventListener('click', function (e) {
+      if (rack.classList.contains('drawer-on') && !e.target.closest('.rack-side') && !e.target.closest('#menuBtn')) {
+        rack.classList.remove('drawer-on');
+        menuBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        rack.classList.remove('drawer-on');
+        menuBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+})();
+</script>
+</body>
+</html>

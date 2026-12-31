@@ -121,7 +121,7 @@ func (s *Server) proxyViewFor(r *http.Request) proxyView {
 
 // GET /proxy
 func (s *Server) handleProxyPage(w http.ResponseWriter, r *http.Request) {
-	render(w, "proxy", "proxy", "出网", s.proxyViewFor(r))
+	s.render(w, r, "proxy", "proxy", "出网", s.proxyViewFor(r))
 }
 
 // redirectProxy 重定向回 /proxy 并带提示。

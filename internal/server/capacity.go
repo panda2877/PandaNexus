@@ -157,7 +157,7 @@ func (s *Server) handleAPICapacity(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCapacityPage(w http.ResponseWriter, r *http.Request) {
 	items := s.capacityViews(r.Context())
-	render(w, "capacity", "capacity", "容量与配额", map[string]any{
+	s.render(w, r, "capacity", "capacity", "容量与配额", map[string]any{
 		"Items":  items,
 		"HasAny": len(items) > 0,
 	})

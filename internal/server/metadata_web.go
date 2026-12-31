@@ -234,7 +234,7 @@ func (s *Server) metadataViewFor(r *http.Request) metadataView {
 
 // GET /metadata
 func (s *Server) handleMetadataPage(w http.ResponseWriter, r *http.Request) {
-	render(w, "metadata", "metadata", "刮削", s.metadataViewFor(r))
+	s.render(w, r, "metadata", "metadata", "刮削", s.metadataViewFor(r))
 }
 
 // redirectMetadata 重定向回 /metadata 并带提示。

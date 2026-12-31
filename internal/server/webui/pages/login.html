@@ -1,0 +1,46 @@
+<div class="p-body">
+  <div class="login-brand">
+    <span class="np-badge">PN</span>
+    <div>
+      <div class="np-name">PANDANEXUS</div>
+      <div class="np-sub">ROUTING CORE · AUTH GATE</div>
+    </div>
+  </div>
+
+  {{if .Setup}}
+  <div class="ch-idx">INITIALIZE // FIRST RUN</div>
+  <h1 style="margin:0 0 8px;font-size:22px">首次设置</h1>
+  <p class="sub" style="margin:0 0 16px">尚无账号。创建唯一的登录账号（口令至少 8 位），之后所有中枢页面需登录访问。</p>
+  {{if .Err}}<div class="alert-bar ab-crit" role="alert" style="margin-bottom:14px"><b>创建失败：</b><span>{{.Err}}</span></div>{{end}}
+  <form method="post" action="/setup">
+    <div class="field">
+      <label for="username">USER. 用户名</label>
+      <input id="username" type="text" name="username" value="panda" required autocomplete="username">
+    </div>
+    <div class="field" style="margin-top:12px">
+      <label for="password">PASS. 口令</label>
+      <input id="password" type="password" name="password" required minlength="8" autocomplete="new-password">
+      <p class="f-help">至少 8 位；口令经哈希存储，不会明文落盘。</p>
+    </div>
+    <button type="submit" class="btn btn-pri" style="width:100%;margin-top:18px">创建账号</button>
+  </form>
+  {{else}}
+  <div class="ch-idx">AUTHENTICATE // SESSION 7D</div>
+  <h1 style="margin:0 0 8px;font-size:22px">登录</h1>
+  <p class="sub" style="margin:0 0 16px">PandaNexus 影音中枢 · 单用户管理台</p>
+  {{if .Err}}<div class="alert-bar ab-crit" role="alert" style="margin-bottom:14px"><b>验证未通过：</b><span>{{.Err}}</span></div>{{end}}
+  <form method="post" action="/login">
+    <div class="field">
+      <label for="username">USER. 用户名</label>
+      <input id="username" type="text" name="username" required autofocus autocomplete="username">
+    </div>
+    <div class="field" style="margin-top:12px">
+      <label for="password">PASS. 口令</label>
+      <input id="password" type="password" name="password" required autocomplete="current-password">
+      <p class="f-help">连续失败 5 次将按窗口指数退避锁定。</p>
+    </div>
+    <button type="submit" class="btn btn-pri" style="width:100%;margin-top:18px">登录中枢</button>
+  </form>
+  {{end}}
+</div>
+<div class="p-foot">会话 Cookie HttpOnly · SameSite=Lax · 无 TOTP（未实现）</div>
