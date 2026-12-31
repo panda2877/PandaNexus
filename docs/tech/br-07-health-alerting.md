@@ -146,7 +146,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - **已部署并真机验收（commit `ef5e64a`，2026-12-30，xibei16g）**：重启后日志出现「健康周期巡检已启用（alive=60s function=300s deep=600s backoff=30s..600s）」；`probe_record` 12 个目标全部落库且均 ok——`central`/`proxy`(127.0.0.1:7890)/`emby`(8096)/`mihomo`(9090) 每 60s 一条、`tmdb`(669ms)/`p115`/`quark`/`emby_api` 走 function 周期、`invalid_ratio`（失效 0.00%，已检测 182 条）/`transfer_failed`（0 条）/`organize_backlog`（无滞留）/`cross_validate_tmdb` 走 deep 周期；`alert_state` 仍只有三条已 resolved 的 INV-1/2/3，**无新增误报**；`/healthz`=ok、`/api/v1/health` db=ok、`/api/v1/health/units` 匿名 401、`/health` 匿名 303→`/login`，公网入口同路径均正常。
 
 - **代理可达性判定不读 Clash API**：直接用 TMDB 实际请求是否成功判断（更贴近业务真实，也不耦合代理面板 API）。
-- 失败指数退避：**已落默认值（2026-12-31）**——`backoff_base_sec`=30 起 ×2、`backoff_max_sec`=600、`probe_timeout_sec`=3（V-5c 由 8→3）；仍待线上实测微调（待办 I-3 / V-5，遵守 BR-R1 与宿主限流约束）。
+- 失败指数退避：**已落默认值（2026-12-31）**——`backoff_base_sec`=30 起 ×2、`backoff_max_sec`=600、`probe_timeout_sec`=3（V-5c 由 8→3）；**实测结论（V-5，2026-12-30）：默认值保持不动**（loadavg 0.05、进程 CPU 0.19% 单核、RSS 38.3MB，调大 alive 无收益），已经实测关闭。
 - 覆盖静默故障（BR-7.5）：
   - 刮削出口不可达 → 接 BR-4 的 `suspended_network` 事件
   - 115 限流信号 → 接 BR-2 的 `rate_limited` 状态
@@ -203,7 +203,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 ## 未决问题
 
 - [ ] 短期先接飞书还是微信服务号（实现时按配置选）→ **已定：先用同服务器的 AstrBot 通道**（见 §1「已落地」）；飞书/服务号作为后续并列通道。**2026-12-30 用户决定：先搁置、回头再说**——`notifier.astrbot.enabled` 保持 false、通道不发消息，代码与配置原样保留待续
-- [ ] 巡检周期与请求预算数值（实测后定，T-5.2）→ **已落默认值（2026-12-31）**：60s / 5min / 10min，退避 30s 起、封顶 600s，单次探测超时 3s（V-5c）；仍待线上实测微调（对应待办 I-3 / V-5）
+- [x] 巡检周期与请求预算数值（实测后定，T-5.2）→ **已落默认值（2026-12-31）**：60s / 5min / 10min，退避 30s 起、封顶 600s，单次探测超时 3s（V-5c）；**V-5 已实测关闭（2026-12-30）：默认值保持不动**（对应待办 I-3）
 - [ ] agent 转发的具体形态（远期，仅接口留位）→ **已出接口留位设计（2026-12-30）：[br-07-agent-relay.md](br-07-agent-relay.md)**——复用现有 `Notifier` 接口（`Name()` / `Send(ctx, Message)`），预留 `Message.Event/FirstSeenAt/OccurredAt/Retryable` 与 `notifier.agent.*`（`enabled`/`endpoint`/`api_key`/`timeout_sec`/`min_level`/`route_hint`，默认关闭 + 缺配置跳过不报错），投递契约 `POST {endpoint}` + `Idempotency-Key: <dedupe_key>:<event>:<first_seen_at|resolved_at>` + `version:1` JSON，重试剖 3 次、失败落 `notify_log`。**未判的 10 条（选哪家 agent / 授权与凭据 / 多通道扇出与主兜底 / `min_level` 默认 / 回写与值班升级 / 携带上下文与模板 / 是否用 `notifier` 表 / agent 自身故障暴露 / 协议演进与 4xx 策略 / 双向能力）已列在该文档「未决问题」，待用户拍板；本期不做实现**
 
 ## 风险

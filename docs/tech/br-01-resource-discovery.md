@@ -6,7 +6,7 @@
 | 业务需求 | [BR-1 资源发现](../requirements/v2.md#br-1-资源发现) |
 | 相关议题 | T-3.7 搜盘来源接入、T-2.5 网盘限速、T-2.6 前端形态 |
 | 前置验证 | V-5 搜盘来源可长期依赖 |
-| 阻塞于 | 无（原 M-1 PanSou 基线已取消；真实网络可达性已测，Web 搜盘站点适配器待补） |
+| 阻塞于 | 无（原 M-1 PanSou 基线已取消；真实网络可达性已测；Web 搜盘站点适配器已补齐：16 个来源注册、11 个启用且健康全 ok，2026-12-30） |
 
 ## 业务约束（不可违反）
 
@@ -215,11 +215,11 @@
 - 列表：`GET https://115.com/web/lixian/?ct=lixian&ac=task_lists&page=N`，顶层 `tasks[]`（`info_hash` / `name` / `status` 0 等待、1 下载中或等待、2 完成、-1 失败 / `percentDone` / `display_status` / `status_text` / `errmsg`），按 `page_count` 逐页拉取。
 - `.torrent` 直链可直接喂 115 云离线（已实测提交成功）；115 网页版无 seed 文件上传接口（`ac=add_task_torrent` 返回 `undefined action!`），`OfflineAddTorrent` 保留契约但明确报错，不静默。
 - 目标目录（`wp_path_id`）由配置 `netdisk.p115_organize_cid` 提供（默认 `"0"` = 115 默认离线目录），即 115「待整理目录」的 cid，是 BR-1 云离线提交与 BR-3 待整理目录共用的**单一事实源**：`internal/config/config.go`（`Netdisk.P115OrganizeCID`，`Default()` 为 `"0"`）→ `internal/transfer/config.go`（`FromConfig`，`Config.P115OrganizeCID`）→ `internal/transfer/offline.go`（`SubmitOffline` 调 `P115.SetOfflinePathID`）→ `internal/netdisk/p115_offline.go`（`OfflineAddURL` 表单 `wp_path_id`，空则回退 `0`）。
-- 遗留：默认值保持 `0`；真实环境需先建 115 待整理目录并取其 cid 填到 `netdisk.p115_organize_cid`（文档不臆造具体 cid）。
+- 遗留（已收口）：默认值保持 `0`；真实环境以 `/netdisk` 页界面选择目录写入 `app_setting` 覆盖（config 仅兜底，2026-12-30 上线）。
 
 ### 仍需真实环境验证
 
-- 115 待整理目录 cid：需在真实环境创建待整理目录后，将其 cid 填入 `netdisk.p115_organize_cid`（未填时仍走 115 默认离线目录 `0`）；带自定义 cid 的 `wp_path_id` 提交尚未在真实 115 账号实测。
+- ~~115 待整理目录 cid：需在真实环境创建待整理目录后，将其 cid 填入 `netdisk.p115_organize_cid`~~ → 已由 `/netdisk` 页界面选择落地（`app_setting` 优先、config 兜底，2026-12-30）；带自定义 cid 的 `wp_path_id` 提交不再作为待验证项。
 
 ### 目录选择（LitePan/OpenList 模式，2026-12-28）
 

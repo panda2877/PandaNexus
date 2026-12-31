@@ -302,11 +302,11 @@ BR-2 转存/跨盘复制 done
 
 - [x] **M-6** ❗已测（2026-12-27）：15min–76h 分档过期；绑取链 UA（f=1）、不绑 IP；过期后 403 → 分支 B + UA 绑定规则（§2.3 / §4.2）
 - [x] ~~**M-7**~~（2026-12-30 用户定关闭）：Emby 侧**未安装神医助手**（插件目录/日志/API 三重确认）→ 不适用；内网核查子项不再追踪
-- [x] **M-8** ✅已测（2026-12-30）：字段名与取值见 [br-08-emby-api-probe.md](br-08-emby-api-probe.md)（库选项刮削开关在 `LibraryOptions.TypeOptions[].MetadataFetchers/ImageFetchers`；转码在 `UserPolicy` 6 个布尔字段；系统转码读 `GET /System/Configuration/encoding`；库刷新 `POST /Library/Refresh` 已知未调用；会话字段已取样）
+- [x] **M-8** ✅已测（2026-12-30）：字段名与取值见 [br-08-emby-api-probe.md](br-08-emby-api-probe.md)（库选项刮削开关在 `LibraryOptions.TypeOptions[].MetadataFetchers/ImageFetchers`；转码在 `UserPolicy` 6 个布尔字段；系统转码读 `GET /System/Configuration/encoding`；库刷新 `POST /Library/Refresh` 已知未调用（2026-12-30 起已由 W-4 落地并在入库后实际调用）；会话字段已取样）
 - [x] **V-1** ✅公网端已验（2026-12-27：`.strm`=`/play/<pc>` → 302 → 206，不代理；SenPlayer 公网端真机起播 B-3.3；2026-12-30 复验：Host 派生各自正确、CDN Range 206）；局域网端起播已关闭（2026-12-30 用户定：当前阶段不迁移盒子，只公网部署）
 - [x] **V-2** ✅已通（2026-12-30）：Emby API Key 已有可用实例（4 种传法 200，ServerId `27eb353a39c645a7931e577727156acd`）
-- [ ] 中枢入口端口号与库根目录宿主路径：线上已定（公网 NAT 入口 60725 / 网关 8080 / 中枢 8081，库根 `/opt/pandanexus/media`）；**迁移盒子时再定**（BR-12）
-- [ ] 失效比例告警阈值初值：先落可配置默认 **1%**（`playback.invalid_alert_ratio`），实测后调
+- [ ] 中枢入口端口号与库根目录宿主路径：线上已定（公网 NAT 入口 60725 / 网关 8080 / 中枢 8081，库根 `/opt/pandanexus/media`）；**迁移盒子时再定**（BR-12，当前挂起）
+- [x] ~~失效比例告警阈值初值~~ 已关闭（2026-12-30）：`playback.invalid_alert_ratio=0.01`，线上基线 182 条全 ok 复核保持；样本变大后再调
 
 ## 风险
 
@@ -342,7 +342,7 @@ BR-2 转存/跨盘复制 done
 遗留（2026-12-30 更新：前两条已闭合）：
 - ~~降级/失效在 P2 是终态（`library.CanTransition` 不允许自动回滚）~~ → **已闭合（W-6）**：新增 `library.CanRecover`，`link_invalid` 降级条目续签成功后自动回到「已入库」（`failure_kind` 清空、`check_result=ok`）；`resource_deleted` 失效仍是终态、不复活。
 - ~~`Renew`/`Refresh` 目前只能由 CLI 或后续巡检任务触发，`serve` 尚无周期性续期/失效巡检调度~~ → **已闭合（B-5.1）**：`serve` 内置 `patrol.Loop`（默认 600s/轮、每轮 2 条）到期续期 + 样本抽检 + 失效比例告警。
-- **仍待**：降级条目**不能直接重新入库**（`Index` 走 `CanTransition` 单向推进，须先续签成功自动恢复）；`Refresh` 目前仍靠手动/API（巡检只做续期与抽检，不做重签）。
+- ~~**仍待**：降级条目不能直接重新入库~~ → **已闭合（2026-12-30 §16 #6，提交 `53c3ffa`）**：`state.CanIndex` 放行降级（`link_invalid`）直接重入库并清空 `failure_kind`，失效（`resource_deleted`）仍终态拒绝零副作用；`Refresh` 现已由 W-4 入库后自动触发（巡检仍只做续期与抽检，不做重签）。
 
 ### 14. 本轮落地（2026-12-30，W-1~W-6）
 
@@ -364,7 +364,7 @@ BR-2 转存/跨盘复制 done
 
 **上线验证（xibei16g）**：`/healthz` ok、`/api/v1/health` db=ok、三个新 API 返回真实数据（条目 182 / 分类 综艺 181·未分类 1 / 链路 ok=1）、未登录 401、`/library` 200（网关侧同样 200）、`/play/<pc>` → 302 → CDN Range 206；内网 Host → 内网 Location、公网 Host → 公网 Location；`pandanexus library --action index` 触发 Emby 刷新成功且 item id 7 仍可见；离线 `verify` 124 项全 PASS。
 
-**本轮新增待办**：`X-Forwarded-Host` 未做可信代理白名单（已限字符集）；降级条目不能直接重新入库（须先续签成功自动恢复）；两服务同时重启瞬间一次 `SQLITE_BUSY`（共库，3 秒自恢复）。
+**本轮新增待办**（截至 2026-12-31 已全部闭合，见 §16）：~~`X-Forwarded-Host` 未做可信代理白名单~~（已由 #5 `playback.trusted_proxies` + gateway 重建转发头落地，提交 `8786a6b`）；~~降级条目不能直接重新入库~~（已由 #6 `state.CanIndex` 放行，提交 `53c3ffa`）；两服务同时重启瞬间一次 `SQLITE_BUSY`（共库，3 秒自恢复，非本次改动引入）。
 
 ### 15. W-13 入库自动化落地（2026-12-30）
 

@@ -172,7 +172,7 @@
 - 本机端到端：假 TMDB 服务 + 真实中枢进程跑通「接口 → 服务 → TMDB 客户端 → 图片字节 → 原子落盘 → nfo/海报/背景图」全链路，并验证未命中（404 → `metadata_missing` 且不写文件）、字段级锁定（重刮后 nfo 用人工值）、命中率口径。
 - xibei16g 真机（2026-12-29，commit `d2daa74`）：部署后 `/healthz`、`/api/v1/health`、鉴权行为与页面渲染均正常；**出网不可达路径真机成立**（DNS 污染导致 TMDB 不可达 → 第 3 次连续失败判 `ErrNetwork` → 整队挂起 + 只告警一次 → 媒体目录零文件写入）。真机成功刮削仍需出网代理（`proxy.url` 未配）。
 - 真机实测暴露并已修复：客户端自身超时未计入出网不可达（队列永不挂起）、TMDB Key 泄漏进错误信息（已脱敏）。
-- **待办**：配上出网代理 + 确认 TMDB Key 后，跑一条真实条目刮削，验证 nfo/图片落盘与 Emby 侧读取。
+- ~~**待办**：配上出网代理 + 确认 TMDB Key 后，跑一条真实条目刮削，验证 nfo/图片落盘与 Emby 侧读取。~~ → **已闭合（2026-12-30）**：直连接入代理（`proxy.url` + `proxy.routes`，mihomo 日本出口）后全量重爬 182 条实测（命中率 99.45%、缺失 0，nfo/clearlogo/fanart/person 落盘），Emby `POST /Library/Refresh` 后 `ImageTags.Logo` / `Images/Logo` 200 png 闭环通过（见本文件「可选落地项与缺失分类」）。
 - **真机成功刮削（2026-12-30 已达成）**：服务器上的 TMDB v4 Read Token（`eyJ` 开头，代码自动按 Bearer 处理）有效，经代理刮削《扬名立万》(tmdb 895435) 成功：`movie.nfo` + `poster.jpg`(74K) + `fanart.jpg`(275K) 与 `.strm` 同目录落地，nfo 含中文标题/年份/完整剧情/类型/tmdbid。overview 达 `organized 52 / scraped 52 / missing 0 / hit_rate 1.0`（BR-A4 ≥95% 达成）；此前 3 个「缺失」经重刮确认是**瞬时网络抖动**，非源不可达。
 - **出网分流**：中枢侧新增 `proxy.routes` + `httpclient.Routing`，境外搜盘源与 GitHub feed 按域名走代理出口，墙内源直连；代理配置非法时命中路由的请求直接失败（不静默直连）。
 - **Emby 侧已验证消费**：Emby API Key 归位后 `/Items` 读到「扬名立万」条目且带简介与 tmdb=895435 —— 本模块写出的 `movie.nfo` 确实被 Emby 读取，BR-4 到播放链路闭环成立。
