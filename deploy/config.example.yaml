@@ -3,10 +3,10 @@
 
 server:
   addr: "127.0.0.1:8080"      # 开发期只绑回环；对外由入口层/Caddy 统一暴露
-  base_url: ""                # 对外基地址（公网/内网），可空
+  base_url: ""                # 对外基地址（公网/内网），可空；示例：http://134.175.163.213:60725（frps 入口）
   # BR-6 客户端接入页展示用地址（留空则回退 base_url）：
   lan_base_url: ""            # 局域网地址示例：http://172.16.0.13:8080
-  wan_base_url: ""            # 家外/公网地址示例：http://103.39.66.167:60725
+  wan_base_url: ""            # 家外/公网地址示例：http://134.175.163.213:60725（frps 入口）
 
 data:
   dir: "/opt/pandanexus/data" # SQLite + raw + reports

@@ -44,6 +44,30 @@ ssh xibei16g 'curl -sS http://127.0.0.1:8080/ | head -5'       # SSR 首页
 
 开发期入口层为内置 `pandanexus gateway`（独立进程 `pandanexus-gateway.service`，`gateway.addr` 默认 `0.0.0.0:8080`），中枢 `server.addr` 只绑 `127.0.0.1:8081`（不直接暴露公网）；公网由 frp `60725` 映射到网关 `8080`，只开入口一个口（frps `134.175.163.213:7000`，xibei16g 上 `frpc.service` 运行 `/usr/local/bin/frpc -c /etc/frp/frpc.toml`，代理 `pandanexus-gateway` 映射 `60725 → 127.0.0.1:8080`；线上 frp 公网入口 `http://134.175.163.213:60725`、旧 NAT 直通 `http://103.39.66.167:60725` 暂留、内网 `http://172.16.0.13:8080`）。**中枢不代理播放流**（BR-5.2）。
 
+### frp 入口（可配置项）
+
+公网入口链路：`frps（134.175.163.213:7000）→ frpc（本机 systemd frpc.service）→ pandanexus gateway 127.0.0.1:8080`。配置模板在 `deploy/frp/`，**所有参数都是可配置项**：
+
+| 配置项 | 位置 | 说明 |
+|---|---|---|
+| `serverAddr` / `serverPort` | `/etc/frp/frpc.toml` | frps 地址与 bindPort |
+| `auth.token` | `/etc/frp/frpc.toml` | 与 frps 的 `auth.token` 一致（凭据，`chmod 600`，不进仓库） |
+| `proxies[].name` | `/etc/frp/frpc.toml` | 代理名（线上 `pandanexus-gateway`） |
+| `proxies[].localIP` / `localPort` | `/etc/frp/frpc.toml` | 本机 gateway 地址（线上 `127.0.0.1:8080`，即 `gateway.addr`） |
+| `proxies[].remotePort` | `/etc/frp/frpc.toml` | **公网入口端口**（线上 `60725`；需在 frps 主机 ufw/安全组放行） |
+| `server.base_url` / `server.lan_base_url` / `server.wan_base_url` / `playback.base_url` | `/opt/pandanexus/config.yaml` | 公网/局域网/家外入口地址（`/onboard` 页、二维码、配置片段与接入手册中「主机 / 端口 / 路径」分栏示例均随配置变化，不写死） |
+
+安装/更新：
+
+```bash
+# 在 xibei16g（或盒子）上：frpc 二进制放 /usr/local/bin/frpc（与 frps 同版本，线上 0.69.1）
+scp deploy/frp/frpc.service xibei16g:/etc/systemd/system/frpc.service
+# /etc/frp/frpc.toml 按 deploy/frp/frpc.toml.example 填好（token 用线上值），chmod 600
+ssh xibei16g 'systemctl daemon-reload && systemctl enable --now frpc && systemctl is-active frpc'
+```
+
+迁盒子时 frps 端零改动：把 frpc 二进制 + `/etc/frp/frpc.toml` + `frpc.service` 平移到盒子，按需改 `localIP/localPort` 与 `remotePort`，并把 `config.yaml` 的入口地址配置项改成盒子的公网入口即可。
+
 ## 更新代码
 
 ```bash

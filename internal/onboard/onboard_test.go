@@ -105,3 +105,28 @@ func TestValidatePath(t *testing.T) {
 		t.Errorf("/login accepted")
 	}
 }
+
+// BR-6：接入手册「主机 / 端口 / 路径」分栏示例必须来自配置的入口地址（可配置项），不得写死线上地址。
+func TestThreeColumnStepFollowsConfiguredWAN(t *testing.T) {
+	info := Build("http://entry.example.test:18080", "http://192.168.1.10:8080", "http://entry.example.test:18080", "http://127.0.0.1:8096")
+	sen := info.Profiles[0].Steps
+	joined := strings.Join(sen, "\n")
+	if !strings.Contains(joined, "主机填 entry.example.test，端口填 18080") {
+		t.Errorf("三栏步骤未随配置入口变化: %s", joined)
+	}
+	if strings.Contains(joined, "103.39.66.167") || strings.Contains(joined, "60725") {
+		t.Errorf("三栏步骤仍硬编码线上地址: %s", joined)
+	}
+	// 未配端口时按 scheme 补默认端口
+	info2 := Build("http://entry.example.test", "http://192.168.1.10:8080", "http://entry.example.test", "http://127.0.0.1:8096")
+	joined2 := strings.Join(info2.Profiles[0].Steps, "\n")
+	if !strings.Contains(joined2, "主机填 entry.example.test，端口填 80") {
+		t.Errorf("缺省端口未按 scheme 推导: %s", joined2)
+	}
+	// 无主机可解析时给通用文案
+	info3 := Build("/emby", "/emby", "", "http://127.0.0.1:8096")
+	joined3 := strings.Join(info3.Profiles[0].Steps, "\n")
+	if !strings.Contains(joined3, "主机填入口地址中的主机名") {
+		t.Errorf("无主机时未回退通用文案: %s", joined3)
+	}
+}

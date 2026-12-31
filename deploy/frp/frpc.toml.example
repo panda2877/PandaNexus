@@ -1,0 +1,23 @@
+# PandaNexus frp 隧道配置示例（frpc 客户端侧）
+# 用法：复制到 /etc/frp/frpc.toml 并 chmod 600；逐项按下表填写（全是可配置项，不含密钥默认值）：
+#   serverAddr / serverPort  frps 地址与 bindPort
+#   auth.token               frps 配置里的 auth.token（凭据，勿提交真实值）
+#   proxies.name             代理名（frps 侧按此名展示）
+#   localIP / localPort      本机 gateway 地址（gateway.addr，默认 0.0.0.0:8080 → 用 127.0.0.1:8080）
+#   remotePort               公网入口端口（在 frps 主机上监听；需在 frps 主机防火墙 + 云安全组放行）
+# frpc 版本建议与 frps 一致（线上 frps 0.69.1）。
+# 完整操作见 deploy/README.md「frp 入口（可配置项）」。
+
+serverAddr = "134.175.163.213"
+serverPort = 7000
+loginFailExit = true
+
+auth.method = "token"
+auth.token = "REPLACE_WITH_FRPS_AUTH_TOKEN"
+
+[[proxies]]
+name = "pandanexus-gateway"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8080
+remotePort = 60725

@@ -4,6 +4,7 @@ package onboard
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -55,6 +56,12 @@ func Build(entryBase, lanBase, wanBase, nativeEmbyBase string) Info {
 			"客户端保存后确认能看到「电影」库，点开条目能起播并可拖动",
 		},
 	}
+	threeCol := "有的版本分「主机 / 端口 / 路径」三栏："
+	if h, p := hostPortFromURL(wan); h != "" && p != "" {
+		threeCol += "主机填 " + h + "，端口填 " + p + "，路径填 /emby；没有路径栏就贴完整地址"
+	} else {
+		threeCol += "主机填入口地址中的主机名，端口填入口端口，路径填 /emby；没有路径栏就贴完整地址"
+	}
 	info.Profiles = []ClientProfile{
 		{
 			Device: "iOS / macOS", Client: "SenPlayer",
@@ -62,7 +69,7 @@ func Build(entryBase, lanBase, wanBase, nativeEmbyBase string) Info {
 			Steps: []string{
 				"SenPlayer → 添加服务器 → 选择 Emby（不要选 Jellyfin）",
 				"地址手填：" + rec + "（家外）/ " + lan + "（家内）；自动发现 SSDP 不可用，必须手填",
-				"有的版本分「主机 / 端口 / 路径」三栏：主机只填 IP（如 103.39.66.167），端口填入口端口（如 60725），路径填 /emby；没有路径栏就贴完整地址",
+				threeCol,
 				"不要写成 /emby/emby/...：客户端自动补前缀时改用单栏完整地址，并核对最终请求路径只有一层 /emby",
 				"用户名填 panda，密码手输（公网入口不列用户）",
 				"保存后确认看到「电影」库，点开任意条目能起播并可拖动",
@@ -125,4 +132,22 @@ func ValidatePath(path string) error {
 		return fmt.Errorf("onboard: %s 不是 Emby 协议路径", path)
 	}
 	return nil
+}
+
+// hostPortFromURL 从配置的入口地址中解析主机与端口（供接入手册的「主机/端口/路径」分栏说明随配置变化）。
+func hostPortFromURL(raw string) (host, port string) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return "", ""
+	}
+	port = u.Port()
+	if port == "" {
+		switch u.Scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return u.Hostname(), port
 }

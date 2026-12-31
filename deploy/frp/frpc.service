@@ -1,0 +1,15 @@
+[Unit]
+Description=frp client (PandaNexus gateway public entry)
+Documentation=https://github.com/pandanexus/docs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/frpc -c /etc/frp/frpc.toml
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
