@@ -1,0 +1,122 @@
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">GUARD 12 // 巡检报告与导出</div>
+    <h1>报告</h1>
+    <p>按日健康摘要与巡检报告（BR-11）；原始返回已由后端脱敏，导出支持 Markdown 与 JSON。</p>
+  </div>
+  <div class="ops">
+    <a class="btn" href="/health">健康与联锁</a>
+    <a class="btn btn-pri" href="/snapshots">配置快照</a>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">按日 / 按服务回看</div>
+    <div class="p-meta">GET /reports</div>
+  </div>
+  <div class="p-body" style="padding-bottom:0">
+    <form method="get" action="/reports">
+      <div class="form-row">
+        <div class="field">
+          <label for="rep-day">日期 day</label>
+          <input id="rep-day" type="text" name="day" value="{{.Day}}" placeholder="YYYYMMDD" size="10">
+        </div>
+        <div class="field">
+          <label for="rep-service">服务 service</label>
+          <input id="rep-service" type="text" name="service" value="{{.Service}}" placeholder="如 central / tmdb（可空）" size="14">
+        </div>
+        <button type="submit" class="btn btn-pri">回看</button>
+      </div>
+    </form>
+  </div>
+  {{if .LookupErr}}
+  <div class="p-body" style="padding-bottom:0">
+    <div class="alert-bar ab-crit" role="alert"><b>回看失败</b><span>{{.LookupErr}}</span></div>
+  </div>
+  {{end}}
+  {{if .Lines}}
+  <div class="tbl-wrap" style="margin-top:12px">
+    <table>
+      <thead><tr><th>轮次</th><th>时间</th><th>服务</th><th>类型</th><th>结果</th><th>耗时</th><th>详情</th><th>原始返回</th></tr></thead>
+      <tbody>
+        {{range .Lines}}
+        <tr>
+          <td class="u-sub">{{.RoundID}}</td>
+          <td class="u-sub">{{.TS}}</td>
+          <td class="u-name">{{.Target}}</td>
+          <td class="u-sub">{{.Kind}}</td>
+          <td>{{if eq .Result "ok"}}<span class="tl tl-ok">ok</span>{{else}}<span class="tl tl-crit">{{.Result}}</span>{{end}}</td>
+          <td class="num">{{.ElapsedMS}}ms</td>
+          <td>{{if .Detail}}{{.Detail}}{{else}}—{{end}}</td>
+          <td><code style="word-break:break-all;white-space:pre-wrap">{{if .Raw}}{{.Raw}}{{else}}—{{end}}</code></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else if not .LookupErr}}
+  <div class="p-body">
+    <div class="empty"><b>{{if .Day}}该日无记录（或未指定服务）。{{else}}输入日期后查看当日巡检记录。{{end}}</b>可按上方表单调整日期或服务名后回看。</div>
+  </div>
+  {{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">导出健康摘要</div>
+    <div class="p-meta">GET /reports/export</div>
+  </div>
+  <div class="p-body">
+    <form method="get" action="/reports/export">
+      <div class="form-row">
+        <div class="field">
+          <label for="exp-from">从 from</label>
+          <input id="exp-from" type="text" name="from" value="{{.From}}" placeholder="YYYYMMDD" size="10" required>
+        </div>
+        <div class="field">
+          <label for="exp-to">到 to</label>
+          <input id="exp-to" type="text" name="to" value="{{.To}}" placeholder="YYYYMMDD" size="10" required>
+        </div>
+        <div class="field">
+          <label for="exp-service">服务 service</label>
+          <input id="exp-service" type="text" name="service" value="{{.Service}}" placeholder="可选" size="14">
+        </div>
+        <div class="field">
+          <label for="exp-format">格式 format</label>
+          <select id="exp-format" name="format">
+            <option value="md">Markdown</option>
+            <option value="json">JSON</option>
+          </select>
+        </div>
+        <button type="submit" class="btn btn-pri">导出</button>
+      </div>
+    </form>
+  </div>
+  <div class="p-foot">API 回看：GET /api/v1/reports/day?day=YYYYMMDD&amp;service=...；导出：GET /api/v1/reports/export?from=...&amp;to=...&amp;format=json|md&amp;service=...</div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">最近报告</div>
+    <div class="p-meta">{{len .Reports}} 份</div>
+  </div>
+  {{if .Reports}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>ID</th><th>开始时间</th><th>耗时</th><th>结果</th><th>摘要</th></tr></thead>
+      <tbody>
+        {{range .Reports}}
+        <tr>
+          <td class="u-name">{{.ID}}</td>
+          <td class="u-sub">{{.StartedAt}}</td>
+          <td class="num">{{.ElapsedMS}}ms</td>
+          <td>{{if .OK}}<span class="tl tl-ok">ok</span>{{else}}<span class="tl tl-crit">failed</span>{{end}}</td>
+          <td><code style="word-break:break-all;white-space:pre-wrap">{{if .SummaryJSON}}{{.SummaryJSON}}{{else}}—{{end}}</code></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>暂无报告。</b>巡检周期执行后会自动生成报告并落库。</div></div>{{end}}
+</div>

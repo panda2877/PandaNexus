@@ -1,0 +1,130 @@
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">EXT GATEWAY // 客户端接入与 302 换链</div>
+    <h1>客户端接入</h1>
+    <p>所有客户端优先接推荐地址（走中枢入口 /emby，原样透传 302，不覆盖 Emby 认证）；播放流量不经过中枢。</p>
+  </div>
+  <div class="ops">
+    <a class="btn" href="/library">媒体库</a>
+    <a class="btn btn-pri" href="/health">入口健康检查</a>
+  </div>
+</div>
+
+<div class="split-7-5">
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title"><span class="sq ok"></span>推荐接入地址 // 唯一推荐入口</div>
+      <div class="p-meta">ENTRY + /emby</div>
+    </div>
+    <div class="p-body">
+      <dl class="kv">
+        <dt>推荐接入地址</dt>
+        <dd>
+          <code id="rec-url" style="font-size:15px;font-weight:700;color:var(--primary)">{{.Info.RecommendedBaseURL}}</code>
+          <button type="button" class="btn btn-sm btn-ghost" data-copy="{{.Info.RecommendedBaseURL}}">复制</button>
+        </dd>
+        <dt>局域网</dt>
+        <dd><code id="lan-url">{{.Info.LANURL}}</code> <button type="button" class="btn btn-sm btn-ghost" data-copy="{{.Info.LANURL}}">复制</button></dd>
+        <dt>家外</dt>
+        <dd><code id="wan-url">{{.Info.WanURL}}</code> <button type="button" class="btn btn-sm btn-ghost" data-copy="{{.Info.WanURL}}">复制</button></dd>
+        <dt>二维码内容</dt>
+        <dd><code>{{.Info.QRPayload}}</code></dd>
+      </dl>
+    </div>
+    <div class="p-foot">局域网与家外为同一套媒体库与认证，仅入口地址不同。</div>
+  </div>
+
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title">QR CODE // 扫码填入服务器地址</div>
+      <div class="p-meta">PNG</div>
+    </div>
+    <div class="p-body" style="text-align:center">
+      {{if .Info.QRPayload}}
+        {{if .QRDataURI}}
+        <div class="qr-img"><img src="{{.QRDataURI}}" alt="二维码" width="180" height="180"></div>
+        {{end}}
+      {{else}}
+      <div class="empty"><b>暂无二维码</b>未配置推荐入口地址。</div>
+      {{end}}
+      <p class="sub" style="margin:10px 0 0">扫码内容为推荐接入地址，客户端内仍需手输 Emby 账号密码。</p>
+    </div>
+  </div>
+</div>
+
+<div class="split-1-1">
+  <div class="panel">
+    <div class="p-head"><div class="p-title">与原生地址的差异</div><span class="p-meta">INV-4</span></div>
+    <div class="p-body">
+      <p style="margin:0 0 8px">{{.Info.DiffNote}}</p>
+      <p class="sub" style="margin:0">原生 Emby（原生不对外推荐，公网不可达）：<code>{{.Info.NativeEmbyURL}}</code></p>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="p-head"><div class="p-title">认证方式</div><span class="p-meta">EMBY AUTH</span></div>
+    <div class="p-body">
+      <p style="margin:0">{{.Info.AuthNote}}</p>
+    </div>
+  </div>
+</div>
+
+<div class="split-1-1">
+  <div class="panel">
+    <div class="p-head"><div class="p-title">地址硬要求</div><span class="p-meta">MUST FOLLOW</span></div>
+    <div class="p-body">
+      <ul style="margin:0;padding-left:20px;line-height:1.8">
+        {{range .Info.CommonNotes}}<li>{{.}}</li>{{end}}
+      </ul>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="p-head"><div class="p-title">5 分钟自测清单</div><span class="p-meta">VERIFY</span></div>
+    <div class="p-body">
+      <ol style="margin:0;padding-left:20px;line-height:1.8">
+        {{range .Info.Checklist}}<li>{{.}}</li>{{end}}
+      </ol>
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head"><div class="p-title">各设备步骤</div><div class="p-meta">第三方 Emby 协议客户端</div></div>
+  <div class="p-body">
+    <div class="g2">
+      {{range .Info.Profiles}}
+      <div class="panel" style="margin:0">
+        <div class="p-head">
+          <div class="p-title">{{.Device}} · {{.Client}}</div>
+        </div>
+        <div class="p-body">
+          {{if .Note}}<p class="sub" style="margin:0 0 8px">{{.Note}}</p>{{end}}
+          <ol style="margin:0;padding-left:20px;line-height:1.8">
+            {{range .Steps}}<li>{{.}}</li>{{end}}
+          </ol>
+        </div>
+      </div>
+      {{end}}
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head"><div class="p-title">客户端矩阵</div><div class="p-meta">MATRIX</div></div>
+  <div class="tbl-wrap">
+    <table>
+      {{range $i, $row := .Info.Matrix}}{{if eq $i 0}}<tr>{{range $row}}<th>{{.}}</th>{{end}}</tr>{{else}}<tr>{{range $row}}<td>{{.}}</td>{{end}}</tr>{{end}}{{end}}
+    </table>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">可复制配置</div>
+    <button type="button" class="btn btn-sm" data-copy-ref="#snippet-pre" data-copy="{{.Snippet}}">复制配置</button>
+  </div>
+  <div class="p-body">
+    <pre class="codeblock" id="snippet-pre">{{.Snippet}}</pre>
+  </div>
+</div>

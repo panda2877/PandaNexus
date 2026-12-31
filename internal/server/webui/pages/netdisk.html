@@ -1,0 +1,300 @@
+<style>
+.qr-stage { text-align: center; }
+.dir-tree { max-height: 260px; overflow: auto; border: 1px solid var(--border); background: var(--bg); padding: 8px; }
+.dir-tree-row { padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.dir-tree-row:last-child { border-bottom: none; }
+.dir-tree-row a { color: var(--fg); text-decoration: none; }
+.dir-tree-row a:hover { color: var(--primary); }
+.dir-crumbs a { color: var(--fg-2); }
+.dir-picker-box { margin-top: 12px; border: 1px solid var(--border-strong); background: var(--card); padding: 12px; }
+</style>
+
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">BUS-B 08 // 网盘凭据与目录纳管</div>
+    <h1>网盘账号绑定</h1>
+    <p>绑定后中枢即可代你在网盘侧取链、转存与整理。凭据以 AES-GCM 加密存储，不进报告/日志/快照。</p>
+  </div>
+  <div class="ops">
+    <a class="btn" href="/transfers">转存任务</a>
+    <a class="btn btn-pri" href="/health">凭据健康</a>
+  </div>
+</div>
+
+{{if .Msg}}<div class="alert-bar ab-ok" role="status"><b>■ 操作成功</b><span>{{.Msg}}</span></div>{{end}}
+{{if .Err}}<div class="alert-bar ab-crit" role="alert"><b>■ 凭据错误</b><span>{{.Err}}</span></div>{{end}}
+
+<div class="split-1-1">
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title"><span class="sq {{if .P115Bound}}{{if eq .P115Status "ok"}}ok{{else}}warn{{end}}{{else}}ns{{end}}"></span>115 网盘</div>
+      <div class="p-meta">主存储 · 转存与取链</div>
+    </div>
+    <div class="p-body">
+      {{if .P115Bound}}
+      <dl class="kv">
+        <dt>绑定状态</dt>
+        <dd>
+          <span class="{{if eq .P115Status "ok"}}tl tl-ok{{else if eq .P115Status "auth_invalid"}}tl tl-crit{{else if eq .P115Status "rate_limited"}}tl tl-warn{{else}}tl tl-warn{{end}}">
+            {{if eq .P115Status "ok"}}已绑定{{else if eq .P115Status "auth_invalid"}}已绑定 · 凭据已失效，请重新扫码绑定{{else if eq .P115Status "rate_limited"}}已绑定 · 被风控限流{{else}}已绑定{{end}}
+          </span>
+          <code class="sub">{{.P115Status}}</code>
+        </dd>
+        {{if .P115User}}<dt>账号标识</dt><dd><code>{{.P115User}}</code></dd>{{end}}
+        {{if .P115Since}}<dt>最近更新</dt><dd class="sub">{{.P115Since}}</dd>{{end}}
+      </dl>
+      <div class="form-row" style="margin-top:12px">
+        <form method="post" action="/netdisk/p115/check" onsubmit="checkP115(event); return false;">
+          <button type="submit" class="btn btn-sm">检查有效性</button>
+        </form>
+        <form class="inline" method="post" action="/netdisk/p115/unbind" data-confirm="确认解绑 115 账号？解绑后转存与取链将暂停。">
+          <button type="submit" class="btn btn-sm btn-danger">解绑</button>
+        </form>
+      </div>
+      <div id="check-result" class="sub" style="margin-top:8px" aria-live="polite"></div>
+      {{else}}
+      <p style="margin:0 0 10px"><span class="tl tl-warn">未绑定</span> <span class="sub">绑定 115 后才能提交云离线转存与选择纳管目录。</span></p>
+      {{end}}
+
+      <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
+        <form method="post" action="/netdisk/p115/qr" onsubmit="startQR(event); return false;">
+          <div class="form-row">
+            <div class="field" style="min-width:220px">
+              <label for="app">登录端类型</label>
+              <select id="app" name="app">
+                <option value="alipaymini" selected>支付宝小程序（推荐，长效）</option>
+                <option value="wechatmini">微信小程序</option>
+                <option value="tv">TV</option>
+                <option value="web">Web（易被浏览器登录踢下线）</option>
+              </select>
+            </div>
+            <button type="submit" class="btn btn-pri">扫码绑定 115</button>
+          </div>
+        </form>
+
+        <div id="qr-box" class="qr-stage" style="display:none;margin-top:14px">
+          <div class="qr-img"><img id="qr-img" src="" alt="115 登录二维码" width="220" height="220"></div>
+          <div id="qr-status" class="sub" style="margin-top:8px" aria-live="polite">等待扫码…</div>
+        </div>
+      </div>
+    </div>
+    <div class="p-foot">扫码状态每 2s 轮询一次；确认后 Cookie 直接加密入库，不在页面回显。</div>
+  </div>
+
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title"><span class="sq {{if .QuarkBound}}ok{{else}}ns{{end}}"></span>夸克网盘</div>
+      <div class="p-meta">中转网盘</div>
+    </div>
+    <div class="p-body">
+      {{if .QuarkBound}}
+      <p style="margin:0 0 12px">
+        {{if eq .QuarkStatus "ok"}}<span class="tl tl-ok">已绑定</span>
+        {{else if eq .QuarkStatus "auth_invalid"}}<span class="tl tl-crit">凭据已失效，请重新绑定 Cookie</span>
+        {{else if eq .QuarkStatus "rate_limited"}}<span class="tl tl-warn">被风控限流</span>
+        {{else}}<span class="tl tl-warn">{{.QuarkStatus}}</span>{{end}}
+        <code class="sub">{{.QuarkStatus}}</code>
+      </p>
+      <form method="post" action="/netdisk/quark/unbind" data-confirm="确认解绑夸克账号？解绑后跨盘中转将暂停。">
+        <button type="submit" class="btn btn-sm btn-danger">解绑夸克</button>
+      </form>
+      {{else}}
+      <p style="margin:0 0 12px"><span class="tl tl-ns">未绑定</span> <span class="sub">夸克只做中转；未绑定时可先在下方保存 Cookie。</span></p>
+      {{end}}
+
+      <form method="post" action="/netdisk/quark/cookie" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
+        <div class="field">
+          <label for="quark-cookie">夸克 Cookie</label>
+          <input id="quark-cookie" type="password" name="cookie" autocomplete="off" placeholder="__pus=...; __puus=...（只写加密存储，不回显）" required>
+          <p class="f-help">粘贴夸克 Cookie（仅加密保存在本机，不落日志/报告/快照）；输入框不回显已有值。</p>
+        </div>
+        <button type="submit" class="btn btn-pri" style="margin-top:10px">保存 Cookie</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">115 目录选择</div>
+    <div class="p-meta">app_setting 优先 · config 兜底</div>
+  </div>
+  {{if not .P115Bound}}
+  <div class="p-body" style="padding-bottom:0">
+    <div class="alert-bar ab-info"><b>未绑定 115</b><span>请先扫码绑定上方「115 网盘」。未绑定时目录选择不可用，本地开发可继续使用 config 兜底值。</span></div>
+  </div>
+  {{end}}
+  <div class="p-body" style="padding-bottom:0">
+    <p class="sub" style="margin:0 0 10px">在 115 目录树里点选目录后保存；选定值优先于 config.yaml（config 仅作兜底）。改动会影响：云离线提交目标（云下载）、整理扫描入口（待整理）、整理产出根（已整理）。</p>
+  </div>
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>槽位</th><th>当前选定</th><th>来源 / 兜底说明</th><th>操作</th></tr></thead>
+      <tbody>
+        {{range .DirSlots}}
+        <tr>
+          <td><div class="u-name">{{.Label}}</div><div class="u-sub">{{.Slot}}</div></td>
+          <td>{{if .Set}}<span class="ok">{{if .Path}}{{.Path}}{{else}}cid {{.CID}}{{end}}</span>{{else}}<span class="warn">未选定</span>{{end}}</td>
+          <td class="sub">{{if .Set}}app_setting 已选定（cid {{.CID}}），优先于 config 兜底{{else}}{{.Fallback}}{{end}}</td>
+          <td><button type="button" class="btn btn-sm" onclick="openDirPicker('{{.Slot}}')">选择</button></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  <div class="p-body">
+    <div id="dir-picker" class="dir-picker-box" style="display:none">
+      <div class="form-row" style="justify-content:space-between">
+        <div id="dir-crumbs" class="dir-crumbs sub"></div>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="closeDirPicker()">关闭</button>
+      </div>
+      <div id="dir-list" class="dir-tree" style="margin-top:8px"></div>
+      <div class="form-row" style="margin-top:8px">
+        <button type="button" class="btn btn-sm btn-pri" onclick="pickCurrent()">选这个目录</button>
+        <span id="dir-picker-msg" class="sub" aria-live="polite"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let pollTimer = null;
+let currentUID = null;
+
+// ---- 115 目录选择器（懒加载目录树，fetch 只读 API）----
+let dirSlot = null;
+let dirStack = [];
+
+async function openDirPicker(slot) {
+  dirSlot = slot;
+  dirStack = [{cid: '0', name: '根目录'}];
+  document.getElementById('dir-picker').style.display = 'block';
+  document.getElementById('dir-picker-msg').textContent = '';
+  await loadDirLevel('0');
+}
+
+function closeDirPicker() {
+  document.getElementById('dir-picker').style.display = 'none';
+  dirSlot = null;
+}
+
+async function loadDirLevel(cid) {
+  const list = document.getElementById('dir-list');
+  const msg = document.getElementById('dir-picker-msg');
+  msg.textContent = '加载中…';
+  list.textContent = '';
+  renderCrumbs();
+  try {
+    const r = await fetch('/api/v1/netdisk/p115/dirs?parent_cid=' + encodeURIComponent(cid));
+    const j = await r.json();
+    if (!j.state) { msg.textContent = '加载失败: ' + (j.error || '未知错误'); return; }
+    msg.textContent = '';
+    if (!j.items || j.items.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'sub';
+      empty.textContent = '（空目录）';
+      list.appendChild(empty);
+      return;
+    }
+    for (const it of j.items) {
+      const row = document.createElement('div');
+      row.className = 'dir-tree-row';
+      const a = document.createElement('a');
+      a.href = '#';
+      a.textContent = it.name;
+      a.onclick = () => { dirStack.push({cid: it.cid, name: it.name}); loadDirLevel(it.cid); return false; };
+      row.appendChild(a);
+      list.appendChild(row);
+    }
+  } catch (e) { msg.textContent = '请求失败: ' + e; }
+}
+
+function renderCrumbs() {
+  const el = document.getElementById('dir-crumbs');
+  el.textContent = '';
+  dirStack.forEach((c, i) => {
+    if (i > 0) el.appendChild(document.createTextNode(' / '));
+    const a = document.createElement('a');
+    a.href = '#';
+    a.textContent = c.name;
+    a.onclick = () => { dirStack = dirStack.slice(0, i + 1); loadDirLevel(c.cid); return false; };
+    el.appendChild(a);
+  });
+}
+
+function pickCurrent() {
+  if (!dirSlot || dirStack.length === 0) return;
+  const cur = dirStack[dirStack.length - 1];
+  const names = dirStack.map(c => c.name).slice(1);
+  const path = '/' + names.join('/');
+  const f = document.createElement('form');
+  f.method = 'post';
+  f.action = '/netdisk/p115/dir';
+  for (const [k, v] of [['slot', dirSlot], ['cid', cur.cid], ['path', path]]) {
+    const i = document.createElement('input');
+    i.type = 'hidden'; i.name = k; i.value = v;
+    f.appendChild(i);
+  }
+  document.body.appendChild(f);
+  f.submit();
+}
+
+async function startQR(ev) {
+  clearInterval(pollTimer);
+  const app = document.getElementById('app').value;
+  const box = document.getElementById('qr-box');
+  const st = document.getElementById('qr-status');
+  st.textContent = '正在获取二维码…';
+  box.style.display = 'block';
+  try {
+    const r = await fetch('/netdisk/p115/qr', {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'app=' + encodeURIComponent(app)});
+    const j = await r.json();
+    if (j.error) { st.textContent = '获取失败: ' + j.error; return; }
+    currentUID = j.uid;
+    document.getElementById('qr-img').src = j.qr_png;
+    st.textContent = '请用 115 App 扫码，并在手机上确认';
+    pollTimer = setInterval(pollStatus, 2000);
+  } catch (e) {
+    st.textContent = '请求失败: ' + e;
+  }
+}
+
+async function pollStatus() {
+  if (!currentUID) return;
+  try {
+    const r = await fetch('/netdisk/p115/qr/status?uid=' + encodeURIComponent(currentUID));
+    const j = await r.json();
+    const st = document.getElementById('qr-status');
+    if (j.status === 'confirmed') {
+      clearInterval(pollTimer);
+      st.textContent = '绑定成功，正在刷新…';
+      st.style.color = 'var(--ok)';
+      setTimeout(() => location.reload(), 800);
+      return;
+    }
+    if (j.status === 'expired' || j.status === 'error') {
+      clearInterval(pollTimer);
+      st.textContent = j.message || '二维码已过期，请重新获取';
+      return;
+    }
+    st.textContent = j.message || (j.status === 'scanned' ? '已扫描，请在手机上确认' : '等待扫码…');
+  } catch (e) { /* 忽略单次轮询失败 */ }
+}
+
+async function checkP115(ev) {
+  const el = document.getElementById('check-result');
+  el.textContent = '检测中…';
+  try {
+    const r = await fetch('/netdisk/p115/check', {method: 'POST'});
+    const j = await r.json();
+    if (j.valid) {
+      el.textContent = '有效';
+      el.style.color = 'var(--ok)';
+      setTimeout(() => location.reload(), 600);
+    } else {
+      el.textContent = '无效：' + (j.message || j.error || '');
+      el.style.color = 'var(--crit)';
+    }
+  } catch (e) { el.textContent = '检测请求失败'; }
+}
+</script>

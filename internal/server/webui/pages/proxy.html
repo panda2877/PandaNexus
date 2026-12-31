@@ -1,0 +1,162 @@
+<style>
+.ro-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.ro-5 .ro-v { font-size: 18px; letter-spacing: 0; word-break: break-all; line-height: 1.35; }
+.members-cell { max-width: 360px; white-space: normal; word-break: break-word; font-size: 12px; color: var(--fg-2); }
+@media (max-width: 1200px) { .ro-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>
+
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">BUS-B 09 // 出网代理与目标站探活</div>
+    <h1>出网与节点</h1>
+    <p>中枢经本地代理口出网；节点由 mihomo 管理。这里做目标站可达性探活（不是测延迟）——延迟好不等于目标站可达。不可达时可自动换节点自愈。</p>
+  </div>
+  <div class="ops">
+    <a class="btn" href="/health">健康与联锁</a>
+  </div>
+</div>
+
+{{if .Err}}<div class="alert-bar ab-crit" role="alert"><b>■ 出网异常</b><span>{{.Err}}</span></div>{{end}}
+{{if .Msg}}<div class="alert-bar ab-ok" role="status"><b>■ 操作结果</b><span>{{.Msg}}</span></div>{{end}}
+
+{{if .Enabled}}
+<div class="readout ro-5" aria-label="出网概览读数">
+  <div class="ro">
+    <div class="ro-k"><span>当前节点组</span><span class="u-idx">GROUP</span></div>
+    <div class="ro-v">{{if .Status.Managed}}{{.Status.Managed}}{{else}}—{{end}}</div>
+    <div class="ro-sub">mihomo 管理策略组</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>当前选中节点</span><span class="u-idx">NODE</span></div>
+    <div class="ro-v">{{if .Status.Current}}{{.Status.Current}}{{else}}—{{end}}</div>
+    <div class="ro-sub">当前出网落点</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>目标站可达性 / 延迟</span><span class="u-idx">PROBE</span></div>
+    <div class="ro-v {{if .Status.Probe.OK}}ok{{else}}warn{{end}}">{{if .Status.Probe.OK}}可达{{else}}不可达{{end}} · {{.Status.Probe.LatencyMS}}ms</div>
+    <div class="ro-sub">{{if .Status.Probe.Detail}}{{.Status.Probe.Detail}}{{else}}尚未探活{{end}}</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>内核版本</span><span class="u-idx">CORE</span></div>
+    <div class="ro-v">{{if .Status.Version}}{{.Status.Version}}{{else}}—{{end}}</div>
+    <div class="ro-sub">mode {{if .Status.Mode}}{{.Status.Mode}}{{else}}—{{end}}</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>订阅 provider</span><span class="u-idx">SUB</span></div>
+    <div class="ro-v">{{len .Status.Providers}}<small style="font-size:13px;font-weight:400"> 个</small></div>
+    <div class="ro-sub">mihomo 订阅节点池</div>
+    <div class="ro-ticks"></div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head"><div class="p-title">OPERATIONS // 探活与自愈</div><span class="p-meta">目标站真实请求判定</span></div>
+  <div class="p-body">
+    <div class="form-row">
+      <form class="inline" method="post" action="/proxy/probe"><button type="submit" class="btn btn-pri">立即探活</button></form>
+      <form class="inline" method="post" action="/proxy/recover"><button type="submit" class="btn">触发自愈（换节点）</button></form>
+      <form class="inline" method="post" action="/proxy/refresh"><button type="submit" class="btn">刷新订阅</button></form>
+    </div>
+    <p class="sub" style="margin:10px 0 0">探活按「目标站真实请求」判定；自愈会依次切换候选节点直到目标站可达。</p>
+  </div>
+</div>
+
+<div class="split-7-5">
+  <div class="panel">
+    <div class="p-head"><div class="p-title">节点组</div><span class="p-meta">{{len .Status.Groups}} 组</span></div>
+    {{if .Status.Groups}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>组</th><th>类型</th><th>当前</th><th>成员数</th><th>可选节点</th></tr></thead>
+        <tbody>
+          {{range .Status.Groups}}
+          <tr>
+            <td class="u-name">{{.Name}}</td>
+            <td><span class="tl tl-ns tl-plain">{{.Info.Type}}</span></td>
+            <td>{{.Info.Now}}</td>
+            <td class="num">{{len .Info.All}}</td>
+            <td class="members-cell">{{range $i, $m := .Info.All}}{{if $i}}、{{end}}{{$m}}{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="p-body"><div class="empty"><b>没有读到节点组。</b>请检查 mihomo 控制口连接后重试。</div></div>{{end}}
+  </div>
+
+  <div class="panel">
+    <div class="p-head"><div class="p-title">手动切换节点</div><span class="p-meta">POST /proxy/switch</span></div>
+    <div class="p-body">
+      <form method="post" action="/proxy/switch">
+        <div class="field">
+          <label for="sw-group">节点组 group</label>
+          <input id="sw-group" type="text" name="group" list="proxy-groups" value="{{.Status.Managed}}" placeholder="组名" required>
+          <datalist id="proxy-groups">{{range .Status.Groups}}<option value="{{.Name}}"></option>{{end}}</datalist>
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label for="sw-node">节点 node</label>
+          <input id="sw-node" type="text" name="node" list="proxy-nodes" placeholder="节点名（精确匹配）" required>
+          <datalist id="proxy-nodes">{{range .Status.Groups}}{{range .Info.All}}<option value="{{.}}"></option>{{end}}{{end}}</datalist>
+        </div>
+        <button type="submit" class="btn btn-pri" style="margin-top:12px">切换并探活</button>
+      </form>
+      <p class="sub" style="margin:12px 0 0">节点名需与 mihomo 中完全一致（如「【极速晚高峰2】香港01×2」）。订阅自带的说明项不是真节点，切换会报错。</p>
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head"><div class="p-title">节点健康（最近探活）</div><span class="p-meta">最近 {{len .Nodes}} 条</span></div>
+  {{if .Nodes}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>节点</th><th>组</th><th>可用</th><th>耗时</th><th>检查时间</th><th>详情</th></tr></thead>
+      <tbody>
+        {{range .Nodes}}
+        <tr>
+          <td class="u-name">{{.Name}}</td>
+          <td>{{.Group}}</td>
+          <td>{{if .Alive}}<span class="tl tl-ok">可用</span>{{else}}<span class="tl tl-crit">不可用</span>{{end}}</td>
+          <td class="num">{{.LatencyMS}}ms</td>
+          <td class="sub">{{if .LastCheck}}{{.LastCheck}}{{else}}—{{end}}</td>
+          <td class="sub">{{if .Detail}}{{.Detail}}{{else}}—{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>还没有探活记录。</b>点击「立即探活」对当前出网链路做一次目标站真实请求检测。</div></div>{{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head"><div class="p-title">切换记录</div><span class="p-meta">最近 {{len .Switches}} 条</span></div>
+  {{if .Switches}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>时间</th><th>组</th><th>从</th><th>到</th><th>原因</th></tr></thead>
+      <tbody>
+        {{range .Switches}}
+        <tr>
+          <td class="sub">{{.CreatedAt}}</td>
+          <td>{{.Group}}</td>
+          <td>{{if .FromNode}}{{.FromNode}}{{else}}—{{end}}</td>
+          <td class="u-name">{{.ToNode}}</td>
+          <td class="sub">{{.Reason}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>还没有切换记录。</b>手动切换或自愈换节点后会在这里留痕。</div></div>{{end}}
+</div>
+{{else}}
+<div class="panel">
+  <div class="p-body">
+    <div class="empty"><b>出网管理未启用</b>在 config.yaml 里配置 <code>proxy.controller</code>（mihomo 控制口）后重启中枢，即可在此查看与切换节点。</div>
+  </div>
+</div>
+{{end}}

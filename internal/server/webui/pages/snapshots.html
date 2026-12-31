@@ -1,0 +1,75 @@
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">GUARD 13 // 配置留存与差异对比</div>
+    <h1>配置快照</h1>
+    <p>中枢与 Emby 关键配置快照：脱敏保存、可对比改动前后（BR-11.4）。凭据不进快照。</p>
+  </div>
+  <div class="ops">
+    <form class="inline" method="post" action="/snapshots"><button type="submit" class="btn btn-pri">立即采集快照</button></form>
+  </div>
+</div>
+
+{{if .Msg}}<div class="alert-bar ab-ok" role="status"><b>■ 操作成功</b><span>{{.Msg}}</span></div>{{end}}
+{{if .Err}}<div class="alert-bar ab-crit" role="alert"><b>■ 快照错误</b><span>{{.Err}}</span></div>{{end}}
+
+<div class="split-3-2">
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title">历史快照</div>
+      <div class="p-meta">{{len .Snapshots}} 份</div>
+    </div>
+    {{if .Snapshots}}
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>ID</th><th>时间</th><th>SHA 前缀</th><th>详情</th></tr></thead>
+        <tbody>
+          {{range .Snapshots}}
+          <tr>
+            <td class="u-name">#{{.ID}}</td>
+            <td class="u-sub">{{.CreatedAt}}</td>
+            <td><code title="{{.SHA}}">{{.Short}}</code></td>
+            <td><a class="btn btn-sm btn-ghost" href="/api/v1/snapshots/{{.ID}}">JSON</a></td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="p-body"><div class="empty"><b>暂无快照。</b>点击右上角「立即采集快照」留存第一份基线配置。</div></div>{{end}}
+  </div>
+
+  <div class="panel">
+    <div class="p-head">
+      <div class="p-title">差异对比</div>
+      <div class="p-meta">GET /snapshots?a=&amp;b=</div>
+    </div>
+    <div class="p-body">
+      {{if .Snapshots}}
+      <form method="get" action="/snapshots">
+        <div class="field">
+          <label for="snap-a">基准 A</label>
+          <select id="snap-a" name="a">{{range .Snapshots}}<option value="{{.ID}}" {{if eq .ID $.DiffA}}selected{{end}}>#{{.ID}} · {{.CreatedAt}} · {{.Short}}</option>{{end}}</select>
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label for="snap-b">对比 B</label>
+          <select id="snap-b" name="b">{{range .Snapshots}}<option value="{{.ID}}" {{if eq .ID $.DiffB}}selected{{end}}>#{{.ID}} · {{.CreatedAt}} · {{.Short}}</option>{{end}}</select>
+        </div>
+        <button type="submit" class="btn btn-pri" style="margin-top:12px">对比</button>
+      </form>
+      {{else}}
+      <div class="empty"><b>暂无快照可对比。</b>先采集至少一份快照。</div>
+      {{end}}
+    </div>
+    {{if .DiffQueried}}
+    <div style="padding:0 14px 14px">
+      {{if .Diff}}
+      <div class="sub" style="margin-bottom:6px">差异明细（{{len .Diff}} 项）</div>
+      <pre class="codeblock">{{range .Diff}}{{.}}
+{{end}}</pre>
+      {{else}}
+      <div class="alert-bar ab-ok" role="status"><b>无差异</b><span>两份快照内容一致。</span></div>
+      {{end}}
+    </div>
+    {{end}}
+    <div class="p-foot">采集：中枢配置、Emby 关键开关（不变量相关）、暴露面清单、分类规则、代理订阅脱敏摘要（节点/策略组/规则计数）。</div>
+  </div>
+</div>
