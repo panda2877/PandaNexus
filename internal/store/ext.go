@@ -26,6 +26,8 @@ type Source struct {
 	LastOKAt     string
 	LastError    string
 	BackoffUntil string
+	AutoDisabled bool   // 因后台探活持续失效被自动停用（区别于手动停用）
+	FailedSince  string // 本轮连续失败首次发生时间（成功一次即清空），非持久化完成前为空
 }
 
 // SourceState 是来源运行期健康快照（BR-1 §4）。
@@ -56,6 +58,12 @@ func (s *Store) ensureBR1Schema(ctx context.Context) {
 	}
 	if ok, err := s.hasColumn(ctx, "source", "empty_streak"); err == nil && !ok {
 		_, _ = s.db.ExecContext(ctx, "ALTER TABLE source ADD COLUMN empty_streak INTEGER NOT NULL DEFAULT 0")
+	}
+	if ok, err := s.hasColumn(ctx, "source", "auto_disabled"); err == nil && !ok {
+		_, _ = s.db.ExecContext(ctx, "ALTER TABLE source ADD COLUMN auto_disabled INTEGER NOT NULL DEFAULT 0")
+	}
+	if ok, err := s.hasColumn(ctx, "source", "failed_since"); err == nil && !ok {
+		_, _ = s.db.ExecContext(ctx, "ALTER TABLE source ADD COLUMN failed_since TEXT NOT NULL DEFAULT ''")
 	}
 	br1SchemaEnsured.Store(s, true)
 }
@@ -101,8 +109,12 @@ func (s *Store) RecordSourceResult(ctx context.Context, name string, ok bool, er
 		src.LastOKAt = now.Format(time.RFC3339)
 		src.LastError = ""
 		src.BackoffUntil = ""
+		src.FailedSince = ""
 	} else {
 		src.FailCount++
+		if src.FailedSince == "" {
+			src.FailedSince = now.Format(time.RFC3339)
+		}
 		src.LastError = errText
 		if src.FailCount >= failThreshold {
 			src.Status = "failed"
@@ -121,12 +133,12 @@ func (s *Store) RecordSourceResult(ctx context.Context, name string, ok bool, er
 		enabled = 1
 	}
 	_, err = s.db.ExecContext(ctx, `
-INSERT INTO source (name, kind, priority, tags, enabled, status, fail_count, last_ok_at, last_error, backoff_until, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO source (name, kind, priority, tags, enabled, status, fail_count, last_ok_at, last_error, backoff_until, failed_since, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(name) DO UPDATE SET
   status=excluded.status, fail_count=excluded.fail_count, last_ok_at=excluded.last_ok_at,
-  last_error=excluded.last_error, backoff_until=excluded.backoff_until, updated_at=excluded.updated_at`,
-		src.Name, src.Kind, src.Priority, src.Tags, enabled, src.Status, src.FailCount, src.LastOKAt, src.LastError, src.BackoffUntil, now.Format(time.RFC3339), now.Format(time.RFC3339))
+  last_error=excluded.last_error, backoff_until=excluded.backoff_until, failed_since=excluded.failed_since, updated_at=excluded.updated_at`,
+		src.Name, src.Kind, src.Priority, src.Tags, enabled, src.Status, src.FailCount, src.LastOKAt, src.LastError, src.BackoffUntil, src.FailedSince, now.Format(time.RFC3339), now.Format(time.RFC3339))
 	if err != nil {
 		return Source{}, err
 	}
@@ -135,13 +147,13 @@ ON CONFLICT(name) DO UPDATE SET
 
 func (s *Store) GetSource(ctx context.Context, name string) (Source, error) {
 	s.ensureBR1Schema(ctx)
-	row := s.db.QueryRowContext(ctx, `SELECT name, kind, priority, tags, enabled, status, fail_count, empty_streak, last_ok_at, last_error, backoff_until FROM source WHERE name = ?`, name)
+	row := s.db.QueryRowContext(ctx, `SELECT name, kind, priority, tags, enabled, status, fail_count, empty_streak, last_ok_at, last_error, backoff_until, auto_disabled, failed_since FROM source WHERE name = ?`, name)
 	return scanSource(row)
 }
 
 func (s *Store) ListSources(ctx context.Context) ([]Source, error) {
 	s.ensureBR1Schema(ctx)
-	rows, err := s.db.QueryContext(ctx, `SELECT name, kind, priority, tags, enabled, status, fail_count, empty_streak, last_ok_at, last_error, backoff_until FROM source ORDER BY priority DESC, name ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, kind, priority, tags, enabled, status, fail_count, empty_streak, last_ok_at, last_error, backoff_until, auto_disabled, failed_since FROM source ORDER BY priority DESC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +175,22 @@ func (s *Store) SetSourceEnabled(ctx context.Context, name string, enabled bool)
 	if enabled {
 		v = 1
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE source SET enabled = ?, updated_at = ? WHERE name = ?`, v, nowRFC(), name)
+	// 手动启停优先于自动策略：清除 auto_disabled 标记；手动启用时重置连续失败计时起点。
+	_, err := s.db.ExecContext(ctx, `UPDATE source SET enabled = ?, auto_disabled = 0, failed_since = CASE WHEN ? = 1 THEN '' ELSE failed_since END, updated_at = ? WHERE name = ?`, v, v, nowRFC(), name)
+	return err
+}
+
+// SetSourceAutoState 由后台探活自动停用/自动恢复调用，显式维护 auto_disabled 标记。
+func (s *Store) SetSourceAutoState(ctx context.Context, name string, enabled, autoDisabled bool) error {
+	s.ensureBR1Schema(ctx)
+	en, ad := 0, 0
+	if enabled {
+		en = 1
+	}
+	if autoDisabled {
+		ad = 1
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE source SET enabled = ?, auto_disabled = ?, failed_since = CASE WHEN ? = 1 THEN '' ELSE failed_since END, updated_at = ? WHERE name = ?`, en, ad, en, nowRFC(), name)
 	return err
 }
 
@@ -217,6 +244,7 @@ func (s *Store) RecordSourceCall(ctx context.Context, name string, ok bool, item
 		src.LastOKAt = now.Format(time.RFC3339)
 		src.LastError = ""
 		src.BackoffUntil = ""
+		src.FailedSince = ""
 		if itemCount == 0 {
 			src.EmptyStreak++
 		} else {
@@ -224,6 +252,9 @@ func (s *Store) RecordSourceCall(ctx context.Context, name string, ok bool, item
 		}
 	} else {
 		src.FailCount++
+		if src.FailedSince == "" {
+			src.FailedSince = now.Format(time.RFC3339)
+		}
 		src.LastError = errText
 		src.EmptyStreak = 0
 		switch {
@@ -246,14 +277,14 @@ func (s *Store) RecordSourceCall(ctx context.Context, name string, ok bool, item
 	}
 	nowStr := now.Format(time.RFC3339)
 	_, err = s.db.ExecContext(ctx, `
-INSERT INTO source (name, kind, priority, tags, enabled, status, fail_count, empty_streak, last_ok_at, last_error, backoff_until, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO source (name, kind, priority, tags, enabled, status, fail_count, empty_streak, last_ok_at, last_error, backoff_until, failed_since, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(name) DO UPDATE SET
   status=excluded.status, fail_count=excluded.fail_count, empty_streak=excluded.empty_streak,
   last_ok_at=excluded.last_ok_at, last_error=excluded.last_error,
-  backoff_until=excluded.backoff_until, updated_at=excluded.updated_at`,
+  backoff_until=excluded.backoff_until, failed_since=excluded.failed_since, updated_at=excluded.updated_at`,
 		src.Name, src.Kind, src.Priority, src.Tags, enabled, src.Status, src.FailCount, src.EmptyStreak,
-		src.LastOKAt, src.LastError, src.BackoffUntil, nowStr, nowStr)
+		src.LastOKAt, src.LastError, src.BackoffUntil, src.FailedSince, nowStr, nowStr)
 	if err != nil {
 		return SourceState{}, err
 	}
@@ -273,8 +304,10 @@ type rowScanner interface{ Scan(dest ...any) error }
 func scanSource(r rowScanner) (Source, error) {
 	var s Source
 	var enabled int
-	err := r.Scan(&s.Name, &s.Kind, &s.Priority, &s.Tags, &enabled, &s.Status, &s.FailCount, &s.EmptyStreak, &s.LastOKAt, &s.LastError, &s.BackoffUntil)
+	var autoDis int
+	err := r.Scan(&s.Name, &s.Kind, &s.Priority, &s.Tags, &enabled, &s.Status, &s.FailCount, &s.EmptyStreak, &s.LastOKAt, &s.LastError, &s.BackoffUntil, &autoDis, &s.FailedSince)
 	s.Enabled = enabled != 0
+	s.AutoDisabled = autoDis != 0
 	if s.EmptyStreak >= 3 && err == nil {
 		s.Hint = "empty_streak"
 	}

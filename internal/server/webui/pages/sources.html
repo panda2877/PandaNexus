@@ -50,7 +50,7 @@
             <td>
               {{if .SupportedChannels}}<div class="ch-tag-list">{{range .SupportedChannels}}<span class="tl tl-ns tl-plain">{{.}}</span>{{end}}</div>{{else}}<span class="mono nw">{{.Channels}}</span>{{end}}
             </td>
-            <td>{{if .Enabled}}<span class="lamp ok"><span class="sq ok"></span>启用</span>{{else}}<span class="lamp ns"><span class="sq ns"></span>停用</span>{{end}}</td>
+            <td>{{if .Enabled}}<span class="lamp ok"><span class="sq ok"></span>启用</span>{{else if .AutoDisabled}}<span class="lamp warn"><span class="sq warn"></span>自动停用</span>{{else}}<span class="lamp ns"><span class="sq ns"></span>停用</span>{{end}}</td>
             <td>{{if eq .Status "ok"}}<span class="tl tl-ok">{{.StatusLabel}}</span>{{else if eq .Status "degraded"}}<span class="tl tl-warn">{{.StatusLabel}}</span>{{else if eq .Status "failed"}}<span class="tl tl-crit">{{.StatusLabel}}</span>{{else}}<span class="tl tl-ns">{{.StatusLabel}}</span>{{end}}</td>
             <td class="num">{{.FailCount}}</td>
             <td class="mono">{{if .LastOKAt}}<span title="{{.LastOKAt}}">{{uiTime .LastOKAt}}</span>{{else}}—{{end}}</td>
@@ -74,7 +74,7 @@
     {{else}}
     <div class="p-body"><div class="empty"><b>暂无来源配置</b>暂无来源配置。请在 config.yaml 的 search.sources 中添加来源后重启。</div></div>
     {{end}}
-    <div class="p-foot">优先级与启停即时生效；手动「检查」会触发一次真实来源探测并记录耗时。</div>
+    <div class="p-foot">优先级与启停即时生效；手动「检查」会触发一次真实来源探测并记录耗时。<br><span class="sub" style="font-size:12px">{{.AutoProbeText}}</span></div>
   </div>
 
   <div class="panel" id="upstream-notices" style="scroll-margin-top:20px">

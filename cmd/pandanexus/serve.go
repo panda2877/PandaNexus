@@ -212,6 +212,12 @@ func runServe(args []string) error {
 		log.Printf("serve: 上游来源变更提示同步已启用（每 %d 小时，%d 个订阅源）",
 			cfg.Upstream.IntervalHours, len(cfg.Upstream.Feeds))
 	}
+	// 来源后台探活与自动停用/恢复（低频，默认 30 分钟一轮，可配置关闭）。
+	if cfg.Search.SourceProbeIntervalSec > 0 {
+		go srv.SourceProbeLoop(ctx)
+		log.Printf("serve: 检索来源后台探活已启用（每 %ds，自动停用阈值：%dh 或 %d 次失败，复活间隔 %ds）",
+			cfg.Search.SourceProbeIntervalSec, cfg.Search.AutoDisableAfterHours, cfg.Search.AutoDisableFailCount, cfg.Search.SourceReviveIntervalSec)
+	}
 	// BR-2 转存 worker：全局单写串行 + 限速/风控（状态全落库，重启从库恢复）。
 	if ts := srv.Transfer(); ts != nil {
 		go ts.Loop(ctx)

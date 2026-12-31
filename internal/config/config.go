@@ -165,6 +165,12 @@ type Search struct {
 	Sources         []SearchSource `yaml:"sources" json:"sources"`
 	TimeoutSec      int            `yaml:"timeout_sec" json:"timeout_sec"`             // 单源检索超时（秒），默认 20（AniBT/dyyjv 实测可达 17s+）
 	AnimeTimeoutSec int            `yaml:"anime_timeout_sec" json:"anime_timeout_sec"` // 纯动漫源独立检索超时（秒），默认 6，避免拖慢整页；不超过 timeout_sec
+	// 来源后台定时探活与自动停用/恢复（serve 常驻，独立于搜盘请求）。
+	SourceProbeIntervalSec  int    `yaml:"source_probe_interval_sec" json:"source_probe_interval_sec"`   // 启用中来源后台巡检周期（秒），默认 1800；0 关闭自动巡检
+	SourceReviveIntervalSec int    `yaml:"source_revive_interval_sec" json:"source_revive_interval_sec"` // 已自动停用来源的复活探测间隔（秒），默认 7200
+	AutoDisableAfterHours   int    `yaml:"auto_disable_after_hours" json:"auto_disable_after_hours"`     // 持续失效达到该小时数自动停用，默认 24
+	AutoDisableFailCount    int    `yaml:"auto_disable_fail_count" json:"auto_disable_fail_count"`       // 或连续失败达到该次数自动停用，默认 20
+	SourceProbeKeyword      string `yaml:"source_probe_keyword" json:"source_probe_keyword"`             // 后台探活使用的轻量探测词，默认 "1080p"
 	// HistoryDays 是检索历史保留天数（BR-1 §7.3）：默认 90；显式配 0 或负数表示不清理。
 	// 语义依赖 Load 先取 Default() 再 Unmarshal：未配置时保持 90，显式 0/负数不被 ApplyDefaults 覆写。
 	HistoryDays int `yaml:"history_days" json:"history_days"`
@@ -513,7 +519,7 @@ func Default() Config {
 			ReadConcurrency: 1, PartSizeMB: 4, QuarkTempDir: "/pandanexus-transfer", PollIntervalSec: 30,
 			CrossPanFailThreshold: 3,
 		},
-		Search: Search{TimeoutSec: 20, AnimeTimeoutSec: 6, HistoryDays: 90, Sources: DefaultSearchSources()},
+		Search: Search{TimeoutSec: 20, AnimeTimeoutSec: 6, SourceProbeIntervalSec: 1800, SourceReviveIntervalSec: 7200, AutoDisableAfterHours: 24, AutoDisableFailCount: 20, SourceProbeKeyword: "1080p", HistoryDays: 90, Sources: DefaultSearchSources()},
 		// Proxy 的 URL/Routes 在下面统一设置（出网代理 + 域名分流 + mihomo 控制口）
 		Metadata: Metadata{
 			Enabled: true, ScrapeOnOrganize: true,
@@ -647,6 +653,21 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Search.AnimeTimeoutSec <= 0 {
 		c.Search.AnimeTimeoutSec = d.Search.AnimeTimeoutSec
+	}
+	if c.Search.SourceProbeIntervalSec < 0 {
+		c.Search.SourceProbeIntervalSec = 0 // 显式 0 或负数表示关闭后台巡检
+	}
+	if c.Search.SourceReviveIntervalSec <= 0 {
+		c.Search.SourceReviveIntervalSec = d.Search.SourceReviveIntervalSec
+	}
+	if c.Search.AutoDisableAfterHours <= 0 {
+		c.Search.AutoDisableAfterHours = d.Search.AutoDisableAfterHours
+	}
+	if c.Search.AutoDisableFailCount <= 0 {
+		c.Search.AutoDisableFailCount = d.Search.AutoDisableFailCount
+	}
+	if c.Search.SourceProbeKeyword == "" {
+		c.Search.SourceProbeKeyword = d.Search.SourceProbeKeyword
 	}
 	// proxy.routes：nil = 未配置 → 用缺省清单；显式空数组 = 关闭分流（全部直连）。
 	if c.Proxy.Routes == nil {

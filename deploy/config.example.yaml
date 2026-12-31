@@ -29,6 +29,12 @@ proxy:
 
 search:                       # BR-1 检索来源（可插拔；不写则用内置默认清单）
   anime_timeout_sec: 6      # 纯动漫源（mikan/dmhy 等）独立超时（秒），默认 6；避免个别动漫站超时拖慢整页
+  # 来源后台定时探活与自动停用/恢复（仅在 serve 进程生效；探测请求与正常搜盘共用计数）
+  source_probe_interval_sec: 1800  # 启用中来源后台巡检周期（秒），默认 1800（30 分钟）；显式配 0 关闭后台巡检
+  source_revive_interval_sec: 7200 # 被自动停用的来源恢复探测间隔（秒），默认 7200（2 小时）
+  auto_disable_after_hours: 24     # 连续失效持续满该小时数自动停用（status=failed），默认 24
+  auto_disable_fail_count: 20      # 或连续失败满该次数自动停用，默认 20；手动启停始终优先
+  source_probe_keyword: "1080p"    # 后台探活使用的轻量探测关键词（空关键词易被部分接口拒绝）
   history_days: 90           # 检索历史保留期（天），默认 90；0 或负数表示不清理；启动时与每日定时各清一次
   sources:
     - name: mikan             # 2026-12-28 实测直连可用

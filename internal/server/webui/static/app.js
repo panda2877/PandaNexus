@@ -211,9 +211,10 @@
     var rows = Array.prototype.slice.call(document.querySelectorAll("[data-rrow]"));
     if (!rows.length) return;
     var groups = Array.prototype.slice.call(document.querySelectorAll("[data-hit-group]"));
+    var keyword = (bar.getAttribute("data-keyword") || "").toLowerCase();
 
     function ctrl(name) { return bar.querySelector("[data-f='" + name + "']"); }
-    function val(name) { var c = ctrl(name); return c ? (c.value || "").trim() : ""; }
+    function val(name) { var c = ctrl(name); return c && typeof c.value === "string" ? c.value.trim() : ""; }
 
     function apply() {
       var q = val("q").toLowerCase();
@@ -221,59 +222,94 @@
       var quality = val("quality").toLowerCase();
       var inlib = val("inlib");
       var landing = val("landing");
+      var exBox = ctrl("exact");
+      var exactOn = !!(exBox && exBox.checked);
+      var isFiltering = !!(q || pan || quality || inlib || landing || exactOn);
       var shown = 0;
 
-      rows.forEach(function (r) {
-        var ok = true;
-        var t = (r.getAttribute("data-title") || "").toLowerCase();
-        var rp = (r.getAttribute("data-pan") || "").toLowerCase();
-        var rq = (r.getAttribute("data-quality") || "").toLowerCase();
-        var ri = r.getAttribute("data-inlib") || "";
-        var rl = r.getAttribute("data-landing") || "";
-        if (q && t.indexOf(q) < 0) ok = false;
-        if (ok && pan) {
-          if (pan === "bt") ok = (rp === "magnet" || rp === "torrent");
-          else ok = rp === pan;
-        }
-        if (ok && quality) {
-          if (quality === "4k") ok = (rq.indexOf("4k") >= 0 || rq.indexOf("2160") >= 0);
-          else ok = rq.indexOf(quality) >= 0;
-        }
-        if (ok && inlib && ri !== inlib) ok = false;
-        if (ok && landing && rl !== landing) ok = false;
-        r.hidden = !ok;
-        r.style.display = ok ? "" : "none";
-        if (ok) shown++;
-      });
-
       groups.forEach(function (g) {
-        var vis = g.querySelectorAll("[data-rrow]:not([hidden])").length;
-        g.hidden = vis === 0;
-        g.style.display = vis === 0 ? "none" : "";
+        var gRows = Array.prototype.slice.call(g.querySelectorAll("[data-rrow]"));
+        var expanded = g.getAttribute("data-expanded") === "1";
+        var visCount = 0;
+        gRows.forEach(function (r) {
+          var ok = true;
+          var t = (r.getAttribute("data-title") || "").toLowerCase();
+          var rp = (r.getAttribute("data-pan") || "").toLowerCase();
+          var rq = (r.getAttribute("data-quality") || "").toLowerCase();
+          var ri = r.getAttribute("data-inlib") || "";
+          var rl = r.getAttribute("data-landing") || "";
+          if (q && t.indexOf(q) < 0) ok = false;
+          if (ok && exactOn && keyword && t.indexOf(keyword) < 0) ok = false;
+          if (ok && pan) {
+            if (pan === "bt") ok = (rp === "magnet" || rp === "torrent");
+            else ok = rp === pan;
+          }
+          if (ok && quality) {
+            if (quality === "4k") ok = (rq.indexOf("4k") >= 0 || rq.indexOf("2160") >= 0);
+            else ok = rq.indexOf(quality) >= 0;
+          }
+          if (ok && inlib && ri !== inlib) ok = false;
+          if (ok && landing && rl !== landing) ok = false;
+          // 未开启筛选时受「每组前 10 条预览」限制；筛选开启时展示全部匹配项
+          var isExtra = r.getAttribute("data-extra") === "1";
+          if (ok && isExtra && !isFiltering && !expanded) ok = false;
+          r.hidden = !ok;
+          r.style.display = ok ? "" : "none";
+          if (ok) visCount++;
+        });
+
+        g.hidden = (visCount === 0 && gRows.length > 0);
+        g.style.display = g.hidden ? "none" : "";
         var cnt = g.querySelector("[data-group-count]");
         if (cnt) {
-          var total = g.querySelectorAll("[data-rrow]").length;
-          cnt.textContent = (vis === total) ? (total + " 条") : ("显示 " + vis + " / " + total + " 条");
+          if (isFiltering) cnt.textContent = "显示 " + visCount + " / " + gRows.length + " 条";
+          else if (gRows.length > 10 && !expanded) cnt.textContent = "前 " + visCount + " / 共 " + gRows.length + " 条";
+          else cnt.textContent = gRows.length + " 条";
+        }
+        var moreBtn = g.querySelector("[data-expand-more]");
+        if (moreBtn) {
+          moreBtn.hidden = isFiltering;
+          moreBtn.textContent = expanded ? ("收起为前 10 条 ▴") : ("展开全部 " + gRows.length + " 条 ▾");
         }
         var chip = document.querySelector("[data-chip-for='#" + g.id + "']");
-        if (chip) chip.hidden = (vis === 0);
+        if (chip) chip.hidden = (visCount === 0);
+        shown += visCount;
       });
 
-      var counter = document.querySelector("[data-filter-count]") || bar.querySelector("[data-filter-count]");
-      if (counter) counter.textContent = "显示 " + shown + " / 共 " + rows.length + " 条";
+      var counter = document.querySelector("[data-filter-count]");
+      var anyBig = groups.some(function (g) { return g.querySelectorAll("[data-rrow]").length > 10; });
+      if (counter) counter.textContent = isFiltering ? ("显示 " + shown + " / 共 " + rows.length + " 条") : ("共 " + rows.length + " 条" + (anyBig ? "（每组前 10 条预览）" : ""));
       var emptyBox = document.querySelector("[data-filter-empty]");
-      if (emptyBox) emptyBox.hidden = shown !== 0;
+      if (emptyBox) emptyBox.hidden = !(isFiltering && shown === 0);
     }
 
     bar.addEventListener("input", function (e) { if (e.target.hasAttribute("data-f")) apply(); });
     bar.addEventListener("change", function (e) { if (e.target.hasAttribute("data-f")) apply(); });
     document.addEventListener("click", function (e) {
+      var more = e.target.closest("[data-expand-more]");
+      if (more) {
+        e.preventDefault();
+        var grp = more.closest("[data-hit-group]");
+        if (grp) {
+          if (grp.getAttribute("data-expanded") === "1") grp.removeAttribute("data-expanded");
+          else grp.setAttribute("data-expanded", "1");
+          apply();
+        }
+        return;
+      }
       var rst = e.target.closest("[data-f-reset]");
       if (!rst) return;
       e.preventDefault();
-      bar.querySelectorAll("[data-f]").forEach(function (c) { c.value = ""; if (c.tagName === "SELECT") c.selectedIndex = 0; });
+      bar.querySelectorAll("[data-f]").forEach(function (c) {
+        if (c.type === "checkbox") c.checked = false;
+        else c.value = "";
+        if (c.tagName === "SELECT") c.selectedIndex = 0;
+      });
+      groups.forEach(function (g) { g.removeAttribute("data-expanded"); });
       apply();
     });
+
+    apply();
   }
 
   document.addEventListener("DOMContentLoaded", function () {

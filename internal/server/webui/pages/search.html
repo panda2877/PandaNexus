@@ -1,17 +1,35 @@
 <style>
-  .search-stack > * + * { margin-top: 12px; }
-  .search-q { flex: 1 1 280px; min-width: 0; }
-  .search-meta-line { font-family: var(--font-mono); font-size: 12.5px; color: var(--fg-2); display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
-  .hit-anchor-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: center; }
-  .hit-chip { font-family: var(--font-mono); font-size: 12px; padding: 2px 8px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--fg); text-decoration: none; }
+  .search-stack > * + * { margin-top: 10px; }
+  .st-panel { padding: 9px 12px; }
+  .st-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .st-row .input, .st-row .select { height: 34px; padding: 4px 9px; font-size: 13px; }
+  .st-row .select { width: auto; min-width: 104px; }
+  .st-hint { font-size: 11.5px; color: var(--mut-fg); margin: 4px 2px 0; }
+  .rb-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 14px; padding: 8px 12px; font-size: 12px; }
+  .rb-summary .mono { font-family: var(--font-mono); font-size: 12px; }
+  .rb-chips { display: inline-flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .hit-chip { font-family: var(--font-mono); font-size: 11.5px; padding: 1px 7px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--fg); text-decoration: none; }
   .hit-chip:hover { border-color: var(--primary); color: var(--primary); }
-  .hit-panel { scroll-margin-top: 70px; }
-  .hit-panel .p-head { padding-top: 8px; padding-bottom: 8px; }
-  .result-tbl td { padding: 8px 12px 8px 0; vertical-align: top; }
-  .result-tbl th { padding: 7px 12px 7px 0; }
+  .rb-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; border-top: 1px solid var(--border); background: var(--bg); }
+  .rb-filter .input, .rb-filter .select { height: 28px; padding: 2px 7px; font-size: 12px; width: auto; }
+  .rb-filter input[data-f="q"] { width: 168px; }
+  .rf-exact { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--fg-2); cursor: pointer; white-space: nowrap; }
+  .btn-xs { height: 26px; padding: 1px 8px; font-size: 12px; line-height: 22px; }
+  .hit-panel { scroll-margin-top: 20px; }
+  .hit-panel .p-head { padding: 6px 12px; }
+  .result-tbl { table-layout: fixed; min-width: 920px; font-size: 12.5px; }
+  .result-tbl th { padding: 6px 8px 6px 0; font-size: 11.5px; }
+  .result-tbl td { padding: 5px 8px 5px 0; vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .result-tbl th:first-child, .result-tbl td:first-child { padding-left: 12px; }
+  .result-tbl th:last-child, .result-tbl td:last-child { padding-right: 12px; }
+  .t-title .u-name { display: inline; font-weight: 500; }
+  .also-txt { font-size: 11px; color: var(--mut-fg); margin-left: 4px; }
+  .t-ops .ops { flex-wrap: nowrap; gap: 4px; }
+  .only-txt { font-size: 11px; color: var(--mut-fg); margin-left: 4px; }
+  .more-foot { padding: 6px 12px; text-align: center; border-top: 1px solid var(--border); }
   details.fold-panel > summary, details.fault-panel > summary {
-    cursor: pointer; list-style: none; padding: 11px 14px; display: flex; flex-wrap: wrap;
-    align-items: center; gap: 6px 10px; font-size: 13px; user-select: none;
+    cursor: pointer; list-style: none; padding: 9px 12px; display: flex; flex-wrap: wrap;
+    align-items: center; gap: 6px 10px; font-size: 12.5px; user-select: none;
   }
   details.fold-panel > summary::-webkit-details-marker, details.fault-panel > summary::-webkit-details-marker { display: none; }
   details.fold-panel > summary::after, details.fault-panel > summary::after {
@@ -19,71 +37,52 @@
   }
   details[open].fold-panel > summary::after, details[open].fault-panel > summary::after { content: "收起 ▴"; }
   .summary-names { font-family: var(--font-mono); font-size: 12px; color: var(--mut-fg); word-break: break-all; }
-  .empty-chip-grid { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--border); }
-  .empty-chip { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--border); background: var(--bg); font-size: 12px; }
+  .empty-chip-grid { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); }
+  .empty-chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 9px; border: 1px solid var(--border); background: var(--bg); font-size: 12px; }
   .empty-chip .mono { font-weight: 600; }
   .fault-list { border-top: 1px solid var(--border); }
-  .fault-row { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+  .fault-row { padding: 9px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
   .fault-row:last-child { border-bottom: 0; }
   .fault-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .err-raw { display: block; margin-top: 2px; color: var(--mut-fg); font-size: 11.5px; word-break: break-all; }
   .paste-res { border: 1px solid var(--border-strong); background: var(--bg); padding: 10px 12px; margin-bottom: 14px; }
 </style>
 
-<div class="ch-head">
+<div class="ch-head" style="margin-bottom:10px">
   <div>
     <div class="ch-idx">BUS-A 01 // RESOURCE DISCOVERY</div>
     <h1>搜盘</h1>
-    <p>有结果的来源优先展示，0 条与失败渠道折叠收纳；有货组之间保持原优先级，组内不做跨来源加权排序。</p>
+    <p style="margin:2px 0 0">有货来源优先、空错渠道折叠；每组默认显示前 10 条，可展开或即时筛选。</p>
   </div>
   <div class="ops">
-    <button type="button" class="btn btn-pri" data-open-modal="paste-modal">手动粘贴链接</button>
-    <a class="btn" href="/sources">来源状态</a>
-    <a class="btn" href="/history">检索与入库历史</a>
+    <a class="btn btn-sm" href="/sources">来源状态</a>
+    <a class="btn btn-sm" href="/history">检索与入库历史</a>
   </div>
 </div>
 
-<div class="panel">
-  <div class="p-head">
-    <div class="p-title"><span class="sq pri"></span>QUERY INPUT // 检索条件</div>
-    <div class="p-meta">GET /search · 动漫源独立超时</div>
+<form method="get" action="/search" class="panel st-panel" data-busy="搜索中…" data-busy-panel="#search-busy-box" data-busy-dim="#search-results-zone">
+  <div class="st-row">
+    <input class="input" type="text" name="q" value="{{.Q}}" placeholder="片名 / 关键词（可输入中文片名或外文原名）" aria-label="片名或关键词" style="flex:1 1 220px;min-width:0">
+    <select class="select" name="type" aria-label="类型筛选">{{range .Types}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    <select class="select" name="scope" aria-label="来源范围">{{range .ScopeOptions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    <input class="input" type="text" name="year" value="{{.Year}}" placeholder="年份" aria-label="年份" style="width:78px">
+    <button type="submit" class="btn btn-pri">搜索</button>
+    <button type="button" class="btn" data-open-modal="paste-modal">手动粘贴链接</button>
   </div>
-  <div class="p-body">
-    <form method="get" action="/search" data-busy="搜索中…" data-busy-panel="#search-busy-box" data-busy-dim="#search-results-zone">
-      <div class="form-row">
-        <div class="field search-q">
-          <label for="search-q">KEYWORD. 片名 / 关键词</label>
-          <input id="search-q" class="input" type="text" name="q" value="{{.Q}}" placeholder="可输入中文片名或外文原名（如 星际穿越 / Interstellar）">
-        </div>
-        <div class="field">
-          <label for="search-type">TYPE. 类型</label>
-          <select id="search-type" class="select" name="type">{{range .Types}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
-        </div>
-        <div class="field">
-          <label for="search-scope">SCOPE. 来源范围</label>
-          <select id="search-scope" class="select" name="scope">{{range .ScopeOptions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
-        </div>
-        <div class="field">
-          <label for="search-year">YEAR. 年份</label>
-          <input id="search-year" type="text" name="year" value="{{.Year}}" placeholder="年份（可选）" style="width:112px">
-        </div>
-        <button type="submit" class="btn btn-pri">搜索</button>
-      </div>
-    </form>
-  </div>
-  <div class="p-foot">动漫 RSS 源单源超时上限 6 秒，不再拖慢整页。要排除某个来源可到 <a href="/sources">来源状态</a> 停用；已有链接可点右上「手动粘贴链接」。</div>
-</div>
+</form>
+<p class="st-hint">动漫 RSS 源超时上限 6 秒。要排除某个来源请到 <a href="/sources">来源状态</a> 停用；支持粘贴分享链接、磁力与种子。</p>
 
-<div class="search-busy-holder" style="margin-top:12px">
+<div class="search-busy-holder" style="margin-top:8px">
   <div class="panel busy-panel" id="search-busy-box" hidden>
-    <div class="p-body" style="padding:12px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <div style="padding:10px 12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
       <span><span class="lamp-dot"></span><b>正在并发检索来源…</b></span>
       <span class="mono">已等待 <span data-busy-elapsed>0.0</span> 秒</span>
-      <span class="sub" style="font-size:12px">请求已在服务端发出，完成后本页自动刷新结果，无需重复点击。</span>
+      <span class="sub" style="font-size:12px">请求已在服务端发出，完成后本页自动刷新，无需重复点击。</span>
     </div>
   </div>
 </div>
-<div class="search-stack" id="search-results-zone" style="margin-top:12px">
+
+<div class="search-stack" id="search-results-zone" style="margin-top:10px">
   {{if .Truncated}}<div class="alert-bar" role="status"><b>关键词已截断：</b><span>关键词超过 100 字符，已截断检索。</span></div>{{end}}
   {{if .Err}}<div class="alert-bar ab-crit" role="alert"><b>提示</b><span class="err">{{.Err}}</span></div>{{end}}
 
@@ -103,98 +102,80 @@
         <div class="alert-bar ab-crit" role="alert" style="margin-bottom:12px"><b>检索失败</b><span>本次无法完成检索：{{.Total}} 个来源均不可用</span></div>
         <ul class="sub">{{range .Sources}}<li>{{.Source}}：{{if .Err}}{{.Err}}{{else}}{{.StatusLabel}}{{end}}{{if .FailCount}}（连续失败 {{.FailCount}} 次）{{end}}</li>{{end}}</ul>
       </div>
-      <div class="p-foot">请前往 <a href="/sources">来源状态页</a> 查看原因或手动检查，或点击右上角「手动粘贴链接」直接提交资源。</div>
+      <div class="p-foot">请前往 <a href="/sources">来源状态页</a> 查看原因或手动检查，或点击上方「手动粘贴链接」直接提交资源。</div>
     </div>
     {{else}}
     <div class="panel">
-      <div class="p-head">
-        <div class="p-title">RESULT BUS // 检索摘要</div>
-        <div class="p-meta">有货组优先 · 组间保持原优先级</div>
-      </div>
-      <div class="p-body">
-        <div class="search-meta-line">
-          <span>关键词「{{.Q}}」</span>
-          <span>命中 <b style="color:var(--fg)">{{.ResultCount}}</b> 条（{{len .HitSources}} 个来源有货）</span>
-          <span>{{len .EmptySources}} 个源 0 条</span>
-          <span class="{{if .FaultSources}}warn{{end}}">{{len .FaultSources}} 个源失败/超时</span>
-          <span>耗时 {{.ElapsedMS}}ms</span>
-          <span>范围：{{.ScopeLabel}}</span>
-          {{if .ExcludedByScope}}<span>已排除 {{.ExcludedByScope}} 个来源</span>{{end}}
-          {{if .Cached}}<span class="tl tl-warn tl-plain">缓存</span>{{end}}
-        </div>
+      <div class="rb-summary">
+        <span>关键词「{{.Q}}」</span>
+        <span>命中 <b style="color:var(--fg)">{{.ResultCount}}</b> 条（{{len .HitSources}} 源有货）</span>
+        <span>{{len .EmptySources}} 源 0 条</span>
+        <span class="{{if .FaultSources}}warn{{end}}">{{len .FaultSources}} 源失败/超时</span>
+        <span class="mono">{{.ElapsedMS}}ms</span>
+        <span class="sub">范围：{{.ScopeLabel}}{{if .ExcludedByScope}} · 已排除 {{.ExcludedByScope}} 源{{end}}</span>
+        {{if .Cached}}<span class="tl tl-warn tl-plain">缓存</span>{{end}}
         {{if .HitSources}}
-        <div class="hit-anchor-row">
-          <span class="sub" style="font-size:12px">快速跳转：</span>
-          {{range .HitSources}}<a class="hit-chip" data-chip-for="#src-{{.Source}}" href="#src-{{.Source}}">{{.Source}} ({{.Count}})</a>{{end}}
-        </div>
-        {{end}}
-        {{if eq .ResultCount 0}}
-        <div class="empty" style="margin-top:12px">
-          <b>未找到相关资源</b>
-          <p style="margin:8px 0 12px">已检索 {{.OKCount}} 个可用来源，未命中「{{.Q}}」。下一步：换更短的关键词再试，或手动粘贴链接提交资源。</p>
-          <button type="button" class="btn btn-pri" data-open-modal="paste-modal">手动粘贴链接</button>
-        </div>
-        {{if .PartialEmpty}}
-        <div class="alert-bar" role="status" style="margin-top:12px"><b>部分结果缺失</b><span>成功来源显示「未找到相关资源」；失败/超时来源状态为「不可用，结果不完整」，请留意结果不全。</span></div>
-        {{end}}
+        <span class="rb-chips"><span class="sub" style="font-size:11.5px">跳转</span>{{range .HitSources}}<a class="hit-chip" data-chip-for="#src-{{.Source}}" href="#src-{{.Source}}">{{.Source}}({{.Count}})</a>{{end}}</span>
         {{end}}
       </div>
+      {{if .HitSources}}
+      <div class="rb-filter" data-result-filter data-keyword="{{.Q}}">
+        <input type="text" class="input" data-f="q" placeholder="在结果中筛标题…" aria-label="在结果中筛选标题">
+        <select class="select" data-f="pan" aria-label="按网盘筛选"><option value="">全部网盘</option><option value="quark">夸克</option><option value="115">115</option><option value="bt">磁力 / 种子</option><option value="baidu">百度</option><option value="other">其他网盘</option></select>
+        <select class="select" data-f="quality" aria-label="按清晰度筛选"><option value="">全部清晰度</option><option value="4k">4K / 2160p</option><option value="1080p">1080p</option><option value="720p">720p</option></select>
+        <select class="select" data-f="inlib" aria-label="按入库状态筛选"><option value="">全部状态</option><option value="0">仅未入库</option><option value="1">仅已在库</option></select>
+        <select class="select" data-f="landing" aria-label="按落地方式筛选"><option value="">全部方式</option><option value="transfer">可转存</option><option value="offline">云离线</option><option value="display">仅展示</option></select>
+        <label class="rf-exact" title="只保留标题里连续包含当前搜索关键词的条目（过滤加空格、插符号的变体）"><input type="checkbox" data-f="exact"> 严格含完整关键词</label>
+        <button type="button" class="btn btn-xs" data-f-reset>重置</button>
+        <span class="mono sub" data-filter-count style="margin-left:auto;font-size:12px">共 {{.ResultCount}} 条</span>
+      </div>
+      {{end}}
     </div>
 
-    {{if .HitSources}}
-    <div class="panel">
-      <div class="p-head">
-        <div class="p-title">RESULT FILTER // 结果内即时筛选（本地过滤，不重新检索）</div>
-        <div class="p-meta" data-filter-count>显示 {{.ResultCount}} / 共 {{.ResultCount}} 条</div>
-      </div>
-      <div class="p-body" style="padding:10px 14px" data-result-filter>
-        <div class="filter-bar">
-          <label class="ff" style="flex:1 1 200px"><span>标题包含</span><input type="text" class="input" data-f="q" placeholder="在已搜出的结果里筛关键词…"></label>
-          <label class="ff"><span>网盘类型</span><select class="select" data-f="pan"><option value="">全部网盘</option><option value="quark">夸克</option><option value="115">115</option><option value="bt">磁力 / 种子</option><option value="baidu">百度</option><option value="other">其他网盘</option></select></label>
-          <label class="ff"><span>清晰度</span><select class="select" data-f="quality"><option value="">全部清晰度</option><option value="4k">4K / 2160p</option><option value="1080p">1080p</option><option value="720p">720p</option></select></label>
-          <label class="ff"><span>入库状态</span><select class="select" data-f="inlib"><option value="">全部状态</option><option value="0">仅未入库</option><option value="1">仅已在库</option></select></label>
-          <label class="ff"><span>落地方式</span><select class="select" data-f="landing"><option value="">全部方式</option><option value="transfer">可转存</option><option value="offline">云离线</option><option value="display">仅展示</option></select></label>
-          <button type="button" class="btn btn-sm" data-f-reset style="height:32px">重置筛选</button>
-        </div>
-      </div>
+    {{if eq .ResultCount 0}}
+    <div class="empty" style="padding:14px 12px">
+      <b>未找到相关资源</b>
+      <p style="margin:6px 0 10px">已检索 {{.OKCount}} 个可用来源，未命中「{{.Q}}」。下一步：换更短的关键词再试，或手动粘贴链接提交资源。</p>
+      <button type="button" class="btn btn-pri btn-sm" data-open-modal="paste-modal">手动粘贴链接</button>
     </div>
-    <div class="alert-bar ab-crit" data-filter-empty hidden><b>筛选无结果</b><span>当前筛选条件下没有匹配的条目，可放宽筛选条件或 <button type="button" class="btn btn-sm" data-f-reset>重置筛选</button></span></div>
+    {{if .PartialEmpty}}
+    <div class="alert-bar" role="status"><b>部分结果缺失</b><span>成功来源显示「未找到相关资源」；失败/超时来源状态为「不可用，结果不完整」，请留意结果不全。</span></div>
     {{end}}
+    {{end}}
+    <div class="alert-bar ab-crit" data-filter-empty hidden><b>筛选无结果</b><span>当前筛选条件下没有匹配的条目，可放宽筛选条件或 <button type="button" class="btn btn-xs" data-f-reset>重置筛选</button></span></div>
 
     {{range .HitSources}}
     <section class="panel hit-panel" data-hit-group id="src-{{.Source}}">
       <div class="p-head">
-        <div class="p-title"><span class="src-name mono">{{.Source}}</span> <span class="{{uiBadge .Status}}">{{.StatusLabel}}</span> <span style="font-family:var(--font-mono);font-weight:500" data-group-count>{{.Count}} 条</span></div>
-        <div class="p-meta">{{.ElapsedMS}}ms{{if .Cached}} · <span class="warn">缓存</span>{{end}}</div>
+        <div class="p-title"><span class="src-name mono">{{.Source}}</span> <span class="{{uiBadge .Status}}">{{.StatusLabel}}</span> <span style="font-family:var(--font-mono);font-weight:500;font-size:12px" data-group-count>{{.Count}} 条</span></div>
+        <div class="p-meta" style="font-size:11.5px">{{.ElapsedMS}}ms{{if .Cached}} · <span class="warn">缓存</span>{{end}}</div>
       </div>
       <div class="tbl-wrap">
         <table class="result-tbl">
+          <colgroup><col style="width:39%"><col style="width:13%"><col style="width:17%"><col style="width:7%"><col style="width:8%"><col style="width:16%"></colgroup>
           <thead><tr><th>标题</th><th>类型 / 清晰度</th><th>大小 / 时间</th><th>提取码</th><th>入库</th><th>操作</th></tr></thead>
           <tbody>
             {{range .Items}}
-            <tr data-rrow data-title="{{.Title}}" data-pan="{{.PanType}}" data-quality="{{.Quality}}" data-inlib="{{if .InLibrary}}1{{else}}0{{end}}" data-landing="{{.Landing}}">
-              <td>
-                <div class="u-name">{{.Title}}</div>
-                <div class="u-sub">{{.LandingLabel}}</div>
-                {{if .AlsoInSources}}<div class="u-sub" style="color:var(--fg-2)">其他来源也有：{{.AlsoInSources}}</div>{{end}}
-              </td>
-              <td><span class="mono">{{.PanTypeLabel}}</span><div class="u-sub">{{.Quality}}</div></td>
-              <td class="mono nw">{{if .Size}}<span title="{{.Size}}">{{uiSizeText .Size}}</span>{{else}}—{{end}}<div class="u-sub">{{if .PublishedAt}}{{.PublishedAt}}{{else}}—{{end}}</div></td>
+            <tr data-rrow{{if .PreviewHidden}} data-extra="1" hidden{{end}} data-title="{{.Title}}" data-pan="{{.PanType}}" data-quality="{{.Quality}}" data-inlib="{{if .InLibrary}}1{{else}}0{{end}}" data-landing="{{.Landing}}">
+              <td class="t-title"><span class="u-name" title="{{.Title}}">{{.Title}}</span>{{if .AlsoInSources}}<span class="also-txt"> · 其他来源也有：{{.AlsoInSources}}</span>{{end}}</td>
+              <td><span class="mono">{{.PanTypeLabel}}</span> <span class="sub">{{.Quality}}</span></td>
+              <td class="mono">{{if .Size}}<span title="{{.Size}}">{{uiSizeText .Size}}</span>{{else}}—{{end}}{{if .PublishedAt}} <span class="sub" title="{{.PublishedAt}}">{{uiDateShort .PublishedAt}}</span>{{end}}</td>
               <td>{{if .ExtractCode}}<code>{{.ExtractCode}}</code>{{else}}—{{end}}</td>
-              <td>{{if .InLibrary}}<span class="tl tl-ok">已在库</span>{{if .InLibraryNote}}<div class="u-sub">{{.InLibraryNote}}</div>{{end}}{{else}}<span class="sub">未入库</span>{{end}}</td>
-              <td>
+              <td>{{if .InLibrary}}<span class="tl tl-ok"{{if .InLibraryNote}} title="{{.InLibraryNote}}"{{end}}>已在库</span>{{else}}<span class="sub">—</span>{{end}}</td>
+              <td class="t-ops">
                 <div class="ops">
-                  {{if .CanTransfer}}<form class="inline" method="post" action="/transfers"><input type="hidden" name="share_url" value="{{.ShareURL}}"><input type="hidden" name="target_dir" value="{{$.TargetDir}}"><button type="submit" class="btn btn-pri btn-sm">转存</button></form>{{end}}
-                  {{if .CanOffline}}<form class="inline" method="post" action="/search/offline"><input type="hidden" name="share_url" value="{{.ShareURL}}"><input type="hidden" name="title" value="{{.Title}}"><button type="submit" class="btn btn-sm">离线到 115</button></form>{{end}}
-                  {{if .CanCopy}}<button type="button" class="btn btn-sm" data-copy="{{.ShareURL}}">复制链接</button>{{end}}
+                  {{if .CanTransfer}}<form class="inline" method="post" action="/transfers"><input type="hidden" name="share_url" value="{{.ShareURL}}"><input type="hidden" name="target_dir" value="{{$.TargetDir}}"><button type="submit" class="btn btn-pri btn-xs">转存</button></form>{{end}}
+                  {{if .CanOffline}}<form class="inline" method="post" action="/search/offline"><input type="hidden" name="share_url" value="{{.ShareURL}}"><input type="hidden" name="title" value="{{.Title}}"><button type="submit" class="btn btn-xs">离线到 115</button></form>{{end}}
+                  {{if .CanCopy}}<button type="button" class="btn btn-xs" data-copy="{{.ShareURL}}">复制链接</button>{{end}}
                 </div>
-                {{if .DisplayOnly}}<div class="u-sub">仅展示，不落地</div>{{end}}
+                {{if .DisplayOnly}}<span class="only-txt">仅展示，不落地</span>{{end}}
               </td>
             </tr>
             {{end}}
           </tbody>
         </table>
       </div>
+      {{if .HasMore}}<div class="more-foot"><button type="button" class="btn btn-xs" data-expand-more>展开全部 {{.Count}} 条 ▾</button></div>{{end}}
     </section>
     {{end}}
 
@@ -228,7 +209,7 @@
             <span class="{{uiBadge .Status}}">{{.StatusLabel}}</span>
             <span class="warn">{{.ShortReason}}</span>
             {{if .FailCount}}<span class="sub" style="font-size:12px">连续失败 {{.FailCount}} 次</span>{{end}}
-            <a href="/sources" style="margin-left:auto;font-size:12.5px">前往来源状态页 →</a>
+            <a href="/sources" style="margin-left:auto;font-size:12px">前往来源状态页 →</a>
           </div>
           <div class="sub" style="font-size:12.5px">{{if .Headline}}{{.Headline}} · {{end}}{{.EmptyText}}（{{.StatusLabel}}，耗时 {{.ElapsedMS}}ms）</div>
           {{if .Err}}<code class="err-raw">原因：{{.Err}}</code>{{end}}
@@ -240,8 +221,8 @@
 
     {{if .SkippedSources}}
     <details class="fold-panel" style="border:1px solid var(--border);background:var(--card)">
-      <summary style="padding:8px 14px;font-size:12.5px;color:var(--mut-fg)">已停用 {{len .SkippedSources}} 个来源（本次未请求）</summary>
-      <div class="sub" style="padding:0 14px 10px;font-size:12px">{{range $i, $s := .SkippedSources}}{{if $i}}、{{end}}{{$s.Source}}{{end}} · 如需启用请到 <a href="/sources">来源状态页</a></div>
+      <summary style="padding:7px 12px;font-size:12px;color:var(--mut-fg)">已停用 {{len .SkippedSources}} 个来源（本次未请求）</summary>
+      <div class="sub" style="padding:0 12px 10px;font-size:12px">{{range $i, $s := .SkippedSources}}{{if $i}}、{{end}}{{$s.Source}}{{end}} · 如需启用请到 <a href="/sources">来源状态页</a></div>
     </details>
     {{end}}
     {{end}}

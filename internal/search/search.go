@@ -259,13 +259,18 @@ func New(st *store.Store, sources []Source, cfg Config) *Aggregator {
 		m := s.Meta()
 		a.fetchers[m.Name] = s
 		a.sem[m.Name] = make(chan struct{}, 1)
-		a.enabled[m.Name] = m.Enabled
+		enabled := m.Enabled
 		if st != nil {
+			// 已存在的来源以库中启停为准（含手动停用与自动停用），避免重启 Upsert 把停用状态冲回配置默认值。
+			if existing, err := st.GetSource(context.Background(), m.Name); err == nil {
+				enabled = existing.Enabled
+			}
 			_ = st.UpsertSource(context.Background(), store.Source{
 				Name: m.Name, Kind: m.Kind, Priority: m.Priority, Tags: m.Tags,
-				Enabled: m.Enabled, Status: "ok",
+				Enabled: enabled, Status: "ok",
 			})
 		}
+		a.enabled[m.Name] = enabled
 	}
 	// 运行期启停以 source 表为准（保留后台已手动停用的状态）。
 	if st != nil {
@@ -411,6 +416,40 @@ func (a *Aggregator) sourceEnabled(name string, fallback bool) bool {
 		return v
 	}
 	return fallback
+}
+
+// AutoDisableSource 后台探活自动停用：落库 enabled=false, auto_disabled=1 并同步运行期开关。
+func (a *Aggregator) AutoDisableSource(ctx context.Context, name string) error {
+	if a.st != nil {
+		if err := a.st.SetSourceAutoState(ctx, name, false, true); err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	a.enabled[name] = false
+	a.mu.Unlock()
+	return nil
+}
+
+// AutoEnableSource 后台复活探测成功后自动启用：落库 enabled=true, auto_disabled=0 并同步运行期开关。
+func (a *Aggregator) AutoEnableSource(ctx context.Context, name string) error {
+	if a.st != nil {
+		if err := a.st.SetSourceAutoState(ctx, name, true, false); err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	a.enabled[name] = true
+	a.mu.Unlock()
+	return nil
+}
+
+// HasAdapter 判断来源名是否有当前已注册的适配器。
+func (a *Aggregator) HasAdapter(name string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.fetchers[name]
+	return ok
 }
 
 // SearchQuery 执行一次带筛选条件的检索：并发查询、独立超时、按来源分组、记历史、标记已在库。

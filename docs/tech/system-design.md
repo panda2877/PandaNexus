@@ -249,7 +249,7 @@ docs/                 # 需求/技术/设计/交付
 | 路由 | 模板/处理 | 主要数据 |
 |---|---|---|
 | `/` | `internal/server`（页面）+ 模板 | 版本/运行时长/计数（`health`/库/任务概览） |
-| `/search` | `GET /search?q&type&year&scope` | 搜盘按来源分组展示：有货组优先、0 条与异常源 `<details>` 折叠；`scope=all/pan/anime` 筛来源范围；手动粘贴走 `<dialog>` 浮窗（`POST /search/paste`） |
+| `/search` | `GET /search?q&type&year&scope` | 搜盘紧凑高密度视图：有货组优先、0 条与异常源 `<details>` 折叠；每组默认前 10 条预览可展开；本地即时筛选（标题/网盘/清晰度/入库/落地 + `exact` 严格含完整关键词）；`scope=all/pan/anime` 筛来源范围；手动粘贴走 `<dialog>` 浮窗（`POST /search/paste`） |
 | `/sources` | `GET /sources` | `source` 表 + `upstream_notice` + 上游同步状态 |
 | `/history` | `GET /history` | `search_request`/`search_result` + `landing_record` |
 | `/transfers` | `GET /transfers` | `transfer_task` + `transfer_subtask` |

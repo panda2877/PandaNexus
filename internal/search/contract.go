@@ -140,6 +140,15 @@ func (a *Aggregator) SetSourceEnabled(ctx context.Context, name string, enabled 
 
 // CheckSource 手动检查单个来源（立即探测一次并更新状态）。
 func (a *Aggregator) CheckSource(ctx context.Context, name string) (SourceOutcome, error) {
+	return a.checkSource(ctx, name, "")
+}
+
+// ProbeSource 后台探活单个来源（带探测关键词，动漫源沿用独立超时上限并记录调用结果）。
+func (a *Aggregator) ProbeSource(ctx context.Context, name, keyword string) (SourceOutcome, error) {
+	return a.checkSource(ctx, name, keyword)
+}
+
+func (a *Aggregator) checkSource(ctx context.Context, name, keyword string) (SourceOutcome, error) {
 	start := a.cfg.Now()
 	a.mu.Lock()
 	s, ok := a.fetchers[name]
@@ -148,7 +157,11 @@ func (a *Aggregator) CheckSource(ctx context.Context, name string) (SourceOutcom
 	if !ok || s == nil {
 		return SourceOutcome{}, fmt.Errorf("search: 未知来源 %q", name)
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, a.cfg.PerSourceTimeout)
+	timeout := a.cfg.PerSourceTimeout
+	if IsAnimeSource(s.Meta()) && a.cfg.AnimeSourceTimeout > 0 && a.cfg.AnimeSourceTimeout < timeout {
+		timeout = a.cfg.AnimeSourceTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	select {
@@ -158,7 +171,7 @@ func (a *Aggregator) CheckSource(ctx context.Context, name string) (SourceOutcom
 		return SourceOutcome{}, fmt.Errorf("search: 检查来源 %s: %w", name, probeCtx.Err())
 	}
 
-	items, err := s.Fetch(probeCtx, "")
+	items, err := s.Fetch(probeCtx, keyword)
 	if err == nil && probeCtx.Err() != nil {
 		err = probeCtx.Err()
 	}

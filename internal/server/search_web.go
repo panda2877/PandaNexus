@@ -205,6 +205,7 @@ type searchItemView struct {
 	CanTransfer   bool
 	CanOffline    bool
 	CanCopy       bool
+	PreviewHidden bool // 每组第 11 条起默认折叠展示（展开或筛选时显示）
 }
 
 type searchSourceView struct {
@@ -216,6 +217,7 @@ type searchSourceView struct {
 	ElapsedMS     int64
 	Err           string
 	Count         int
+	HasMore       bool
 	Items         []searchItemView
 	Headline      string
 	HeadlineClass string
@@ -341,6 +343,7 @@ func buildSearchPageView(resp search.Response, q, typ, year, targetDir string) s
 		}
 		for _, it := range so.Items {
 			landing := landingOf(it)
+			previewHidden := len(sv.Items) >= 10
 			iv := searchItemView{
 				Source: it.Source, Title: it.Title, ShareURL: it.ShareURL,
 				PanType: it.PanType, PanTypeLabel: panTypeLabel(it.PanType),
@@ -348,6 +351,7 @@ func buildSearchPageView(resp search.Response, q, typ, year, targetDir string) s
 				ExtractCode: it.ExtractCode, InLibrary: it.InLibrary, InLibraryNote: it.InLibraryNote,
 				AlsoInSources: strings.Join(it.AlsoInSources, "、"),
 				Landing:       landing, LandingLabel: landingLabel(landing),
+				PreviewHidden: previewHidden,
 			}
 			if iv.Source == "" {
 				iv.Source = so.Source
@@ -362,6 +366,7 @@ func buildSearchPageView(resp search.Response, q, typ, year, targetDir string) s
 			sv.Items = append(sv.Items, iv)
 			v.ResultCount++
 		}
+		sv.HasMore = sv.Count > 10
 		sv.ShortReason = faultShortReason(sv)
 		v.Sources = append(v.Sources, sv)
 		switch {
@@ -499,9 +504,10 @@ type sourcePageRow struct {
 }
 
 type sourcesPageView struct {
-	Sources []sourcePageRow
-	Msg     string
-	MsgBad  bool
+	Sources       []sourcePageRow
+	AutoProbeText string
+	Msg           string
+	MsgBad        bool
 
 	// BR-1 §8 上游来源变更提示（/sources 页展示区块）。
 	UpstreamNotices       []upstreamNoticeView
@@ -519,6 +525,7 @@ func (s *Server) sourcesPageData(r *http.Request) sourcesPageView {
 	if v.UpstreamIntervalHours <= 0 {
 		v.UpstreamIntervalHours = 24
 	}
+	v.AutoProbeText = s.sourceAutoProbeText()
 	for _, sv := range s.allSourceViews(r.Context()) {
 		v.Sources = append(v.Sources, sourcePageRow{
 			sourceView:  sv,
@@ -689,3 +696,28 @@ func (s *Server) handleSearchRerunPage(w http.ResponseWriter, r *http.Request) {
 var _ = time.Now
 
 // ---------- 模板 ----------
+
+func (s *Server) sourceAutoProbeText() string {
+	c := s.cfg.Search
+	if c.SourceProbeIntervalSec <= 0 {
+		return "后台自动巡检当前已关闭（search.source_probe_interval_sec=0）；来源启停仅由手动控制。"
+	}
+	ivMin := c.SourceProbeIntervalSec / 60
+	if ivMin <= 0 {
+		ivMin = 1
+	}
+	rvMin := c.SourceReviveIntervalSec / 60
+	if rvMin <= 0 {
+		rvMin = 120
+	}
+	afterH := c.AutoDisableAfterHours
+	if afterH <= 0 {
+		afterH = 24
+	}
+	maxF := c.AutoDisableFailCount
+	if maxF <= 0 {
+		maxF = 20
+	}
+	return fmt.Sprintf("后台每 %d 分钟自动巡检来源；连续失效满 %d 小时或连续失败满 %d 次自动停用（标「自动停用」），自动停用的源每 %d 分钟做一次恢复探测，通了自动启用；手动启停始终优先。",
+		ivMin, afterH, maxF, rvMin)
+}

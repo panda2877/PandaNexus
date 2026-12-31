@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -71,5 +72,22 @@ func TestSearchPageHitFirstFoldAndPasteModal(t *testing.T) {
 		if !strings.Contains(pbody, want) {
 			t.Errorf("paste modal missing %q", want)
 		}
+	}
+}
+
+func TestSearchPageCompactPreviewTen(t *testing.T) {
+	s, st := newTestServer(t)
+	var items []search.Item
+	for i := 0; i < 12; i++ {
+		items = append(items, search.Item{Title: "批量片源 " + strconv.Itoa(i+1), PanType: "quark", Quality: "1080p", ShareURL: "https://pan.quark.cn/s/p" + strconv.Itoa(i)})
+	}
+	injectFakes(s, st, &fakeSearchSource{meta: search.SourceMeta{Name: "manypan", Kind: "site", Priority: 10, Tags: "pan", Enabled: true}, items: items})
+	do := loginDo(t, s)
+	body := do(http.MethodGet, "/search?q=批量片源", "", "").Body.String()
+	if n := strings.Count(body, `data-extra="1" hidden`); n != 2 {
+		t.Errorf("expected 2 hidden preview rows for 12 items, got %d", n)
+	}
+	if !strings.Contains(body, `data-expand-more`) || !strings.Contains(body, `data-f="exact"`) {
+		t.Errorf("expand button or exact-match checkbox missing")
 	}
 }

@@ -598,6 +598,7 @@ type sourceView struct {
 	LastError         string   `json:"last_error"`
 	LastCheckedAt     string   `json:"last_checked_at"`
 	BackoffUntil      string   `json:"backoff_until,omitempty"`
+	AutoDisabled      bool     `json:"auto_disabled"`
 	Priority          int      `json:"priority"`
 	Tags              string   `json:"tags"`
 }
@@ -685,7 +686,7 @@ func (s *Server) sourceViewOf(row store.Source) sourceView {
 		Status:            status, Health: health,
 		FailCount: row.FailCount, LastOKAt: row.LastOKAt,
 		LastError: row.LastError, LastCheckedAt: checked,
-		BackoffUntil: row.BackoffUntil, Priority: row.Priority, Tags: row.Tags,
+		BackoffUntil: row.BackoffUntil, AutoDisabled: row.AutoDisabled, Priority: row.Priority, Tags: row.Tags,
 	}
 }
 

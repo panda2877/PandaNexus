@@ -138,17 +138,18 @@ func shortClock(raw string) string {
 
 func uiTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"uiZH":       uiZH,
-		"uiBadge":    uiBadgeCls,
-		"uiLamp":     uiLampCls,
-		"uiSq":       uiSqCls,
-		"uiWPct":     uiWidthPct,
-		"uiBytes":    uiHumanBytes,
-		"uiSizeText": uiSizeText,
-		"uiPct2":     func(v float64) string { return fmt.Sprintf("%.2f%%", v) },
-		"uiPct1":     func(v float64) string { return fmt.Sprintf("%.1f%%", v) },
-		"uiJoin":     strings.Join,
-		"uiTime":     localClock,
+		"uiZH":        uiZH,
+		"uiBadge":     uiBadgeCls,
+		"uiLamp":      uiLampCls,
+		"uiSq":        uiSqCls,
+		"uiWPct":      uiWidthPct,
+		"uiBytes":     uiHumanBytes,
+		"uiSizeText":  uiSizeText,
+		"uiDateShort": uiDateShort,
+		"uiPct2":      func(v float64) string { return fmt.Sprintf("%.2f%%", v) },
+		"uiPct1":      func(v float64) string { return fmt.Sprintf("%.1f%%", v) },
+		"uiJoin":      strings.Join,
+		"uiTime":      localClock,
 	}
 }
 
@@ -277,4 +278,13 @@ func uiSizeText(raw string) string {
 		return t
 	}
 	return uiHumanBytes(n)
+}
+
+// uiDateShort 压缩带时间的 ISO 日期为 MM-DD（纯 YYYY-MM-DD 保持不变）。
+func uiDateShort(raw string) string {
+	t := strings.TrimSpace(raw)
+	if len(t) > 10 {
+		return t[5:10]
+	}
+	return t
 }
