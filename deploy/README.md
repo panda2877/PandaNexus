@@ -42,7 +42,7 @@ ssh xibei16g 'curl -sS http://127.0.0.1:8080/api/v1/config'    # 密钥为 ***
 ssh xibei16g 'curl -sS http://127.0.0.1:8080/ | head -5'       # SSR 首页
 ```
 
-开发期入口层为内置 `pandanexus gateway`（独立进程 `pandanexus-gateway.service`，`gateway.addr` 默认 `0.0.0.0:8080`），中枢 `server.addr` 只绑 `127.0.0.1:8081`（不直接暴露公网）；公网由 frp `60725` 映射到网关 `8080`，只开入口一个口（线上公网入口 `http://103.39.66.167:60725`、内网 `http://172.16.0.13:8080`）。**中枢不代理播放流**（BR-5.2）。
+开发期入口层为内置 `pandanexus gateway`（独立进程 `pandanexus-gateway.service`，`gateway.addr` 默认 `0.0.0.0:8080`），中枢 `server.addr` 只绑 `127.0.0.1:8081`（不直接暴露公网）；公网由 frp `60725` 映射到网关 `8080`，只开入口一个口（frps `134.175.163.213:7000`，xibei16g 上 `frpc.service` 运行 `/usr/local/bin/frpc -c /etc/frp/frpc.toml`，代理 `pandanexus-gateway` 映射 `60725 → 127.0.0.1:8080`；线上 frp 公网入口 `http://134.175.163.213:60725`、旧 NAT 直通 `http://103.39.66.167:60725` 暂留、内网 `http://172.16.0.13:8080`）。**中枢不代理播放流**（BR-5.2）。
 
 ## 更新代码
 
