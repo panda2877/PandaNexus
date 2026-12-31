@@ -1,0 +1,286 @@
+<style>
+.og-rematch { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 300px; }
+.og-rematch input, .og-rematch select { max-width: 140px; min-height: 32px; padding: 4px 8px; font-size: 12px; }
+.og-rematch input[name="year"] { max-width: 76px; }
+.og-search { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; align-items: end; margin-bottom: 14px; }
+.og-code { font-family: var(--font-mono); white-space: pre-wrap; word-break: break-word; }
+</style>
+
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">BUS-05 // ORGANIZE &amp; CLASSIFY · BR-3</div>
+    <h1>整理与分类</h1>
+    <p>BR-3：待整理目录扫描 → 解析 → TMDB 匹配 → 分类规则 → 移动重命名；未识别条目可人工重匹配。</p>
+  </div>
+  <div class="ops">
+    <form class="inline" method="post" action="/organize/scan">
+      <button type="submit" class="btn btn-pri">立即扫描</button>
+    </form>
+    <a class="btn" href="/organize">刷新页面</a>
+  </div>
+</div>
+
+{{if .Msg}}
+<div class="alert-bar ab-ok" role="status"><span><b>操作成功：</b><span class="ok">{{.Msg}}</span></span></div>
+{{end}}
+{{if .Err}}
+<div class="alert-bar ab-crit" role="alert"><span><b>处理异常：</b><span class="bad">{{.Err}}</span></span></div>
+{{end}}
+
+<div class="readout" aria-label="整理概览读数">
+  <div class="ro">
+    <div class="ro-k"><span>待整理</span><span class="u-idx">INBOX</span></div>
+    <div class="ro-v">{{.Ov.PendingCount}}</div>
+    <div class="ro-sub">目录 {{if .Ov.InboxDir}}{{.Ov.InboxDir}}{{else}}—{{end}}</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>未识别</span><span class="u-idx">MANUAL</span></div>
+    <div class="ro-v{{if gt .Ov.UnmatchedCount 0}} warn{{end}}">{{.Ov.UnmatchedCount}}</div>
+    <div class="ro-sub">需人工重匹配</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>已整理</span><span class="u-idx">ORGANIZED</span></div>
+    <div class="ro-v ok">{{.Ov.OrganizedCount}}</div>
+    <div class="ro-sub">媒体条目</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>规则 / 阈值</span><span class="u-idx">RULES</span></div>
+    <div class="ro-v" style="font-size:26px">{{.Ov.RulesCount}} <small style="font-size:16px;color:var(--mut-fg)">/ {{printf "%.2f" .Ov.Threshold}}</small></div>
+    <div class="ro-sub">分类规则条数 / 匹配阈值</div>
+    <div class="ro-ticks"></div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title"><span class="sq pri"></span>待整理 // INBOX QUEUE</div>
+    <span class="p-meta">扫描待整理目录并逐个整理（常驻循环按配置间隔兜底）</span>
+  </div>
+  {{if .Ov.Pending}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>路径</th><th>文件名</th><th>形态</th></tr></thead>
+      <tbody>
+        {{range .Ov.Pending}}
+        <tr>
+          <td><code>{{.Path}}</code></td>
+          <td class="u-name">{{.Name}}</td>
+          <td class="u-sub">{{if .IsDir}}目录{{else}}文件{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>待整理目录为空。</b>从转存页提交任务后，新片源会进入待整理目录。</div></div>{{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title"><span class="sq {{if gt .Ov.UnmatchedCount 0}}warn{{else}}ok{{end}}"></span>未识别 // UNMATCHED</div>
+    <span class="p-meta">TMDB 未命中或解析失败的条目 · 支持片名 / IMDb / 年份人工检索</span>
+  </div>
+  {{if .Ov.Unmatched}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>文件名 / 路径</th><th>原因</th><th>状态</th><th>重匹配</th></tr></thead>
+      <tbody>
+        {{range .Ov.Unmatched}}
+        <tr>
+          <td>
+            <div class="u-name"><code style="background:transparent;padding:0">{{.FileName}}</code></div>
+            <div class="u-sub">#{{.ID}} · {{.SrcPath}}</div>
+          </td>
+          <td>{{if .Reason}}<span class="warn">{{.Reason}}</span>{{else}}—{{end}}</td>
+          <td>
+            <span class="{{uiBadge .State}}">{{if eq .State "open"}}待处理{{else if eq .State "resolved"}}已解决{{else}}{{uiZH .State}}{{end}}</span>
+            <div class="u-sub">{{.State}}</div>
+          </td>
+          <td>
+            <div class="og-rematch">
+              <a class="btn btn-sm btn-pri" href="/organize?rematch={{.ID}}">重匹配 #{{.ID}}</a>
+              <form class="inline" method="get" action="/organize">
+                <input type="hidden" name="rematch" value="{{.ID}}">
+                <input type="text" name="q" placeholder="片名" aria-label="片名">
+                <input type="text" name="imdb" placeholder="tt1234567" aria-label="IMDb ID">
+                <input type="text" name="year" placeholder="年份" aria-label="年份">
+                <select name="kind" aria-label="类型">
+                  <option value="">自动</option>
+                  <option value="movie">电影</option>
+                  <option value="series">剧集</option>
+                </select>
+                <button type="submit" class="btn btn-sm">检索候选</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>暂无未识别条目。</b>所有已扫描文件均已匹配分类规则。</div></div>{{end}}
+</div>
+
+{{if gt .RematchID 0}}
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title"><span class="sq pri"></span>重匹配候选 // 未识别 #{{.RematchID}}</div>
+    <a href="/organize" class="p-meta">收起候选面板 ×</a>
+  </div>
+  <div class="p-body">
+    <form method="get" action="/organize">
+      <input type="hidden" name="rematch" value="{{.RematchID}}">
+      <div class="og-search">
+        <div class="field">
+          <label for="rm-q">片名 (q)</label>
+          <input id="rm-q" type="text" name="q" value="{{.RematchQuery}}">
+        </div>
+        <div class="field">
+          <label for="rm-imdb">IMDb ID</label>
+          <input id="rm-imdb" type="text" name="imdb" value="{{.RematchIMDB}}" placeholder="tt1234567">
+        </div>
+        <div class="field">
+          <label for="rm-year">年份</label>
+          <input id="rm-year" type="text" name="year" value="{{if .RematchYear}}{{.RematchYear}}{{end}}" placeholder="如 2020">
+        </div>
+        <div class="field">
+          <label for="rm-kind">类型</label>
+          <select id="rm-kind" name="kind">
+            <option value="" {{if eq .RematchKind ""}}selected{{end}}>自动</option>
+            <option value="movie" {{if eq .RematchKind "movie"}}selected{{end}}>电影</option>
+            <option value="series" {{if eq .RematchKind "series"}}selected{{end}}>剧集</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>&nbsp;</label>
+          <button type="submit" class="btn">重新检索</button>
+        </div>
+      </div>
+    </form>
+  </div>
+  {{if .Candidates}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>标题</th><th>原题</th><th>年份</th><th>类型</th><th>语言</th><th>国家</th><th>题材</th><th>评分</th><th>操作</th></tr></thead>
+      <tbody>
+        {{range .Candidates}}
+        <tr>
+          <td><div class="u-name">{{.Title}}</div><div class="u-sub">TMDB #{{.TMDBID}}</div></td>
+          <td>{{.OriginalTitle}}</td>
+          <td class="num">{{if .Year}}{{.Year}}{{else}}—{{end}}</td>
+          <td>{{if eq .Kind "movie"}}电影{{else if eq .Kind "series"}}剧集{{else}}{{.Kind}}{{end}}</td>
+          <td class="mono">{{if .Language}}{{.Language}}{{else}}—{{end}}</td>
+          <td class="mono">{{if .Country}}{{.Country}}{{else}}—{{end}}</td>
+          <td><span class="mono">{{if .Genres}}{{uiJoin .Genres ","}}{{else if .GenresCSV}}{{.GenresCSV}}{{else}}—{{end}}</span></td>
+          <td class="num">{{printf "%.2f" .Score}}</td>
+          <td>
+            <form class="inline" method="post" action="/organize/rematch">
+              <input type="hidden" name="unmatched_id" value="{{$.RematchID}}">
+              <input type="hidden" name="title" value="{{.Title}}">
+              <input type="hidden" name="original_title" value="{{.OriginalTitle}}">
+              <input type="hidden" name="tmdb_id" value="{{.TMDBID}}">
+              <input type="hidden" name="kind" value="{{.Kind}}">
+              <input type="hidden" name="year" value="{{.Year}}">
+              <input type="hidden" name="language" value="{{.Language}}">
+              <input type="hidden" name="country" value="{{.Country}}">
+              <input type="hidden" name="genres" value="{{.GenresCSV}}">
+              <input type="hidden" name="score" value="{{.Score}}">
+              <button type="submit" class="btn btn-sm btn-pri">选用</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>没有候选</b>请填写片名或 IMDb ID 后点击「重新检索」（仅打开面板而不带检索词时不拉取外网）。</div></div>{{end}}
+</div>
+{{end}}
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">已整理（最近） // ORGANIZED RECENT</div>
+    <span class="p-meta">移动与重命名落库记录</span>
+  </div>
+  {{if .Ov.OrganizedRecent}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>源路径</th><th>目标路径</th><th>TMDB</th><th>时间</th></tr></thead>
+      <tbody>
+        {{range .Ov.OrganizedRecent}}
+        <tr>
+          <td><code style="background:transparent;padding:0">{{.SrcPath}}</code></td>
+          <td><code>{{.TargetPath}}</code></td>
+          <td class="mono">{{.TMDBID}}</td>
+          <td class="u-sub" style="margin-top:0" title="{{.UpdatedAt}}">{{uiTime .UpdatedAt}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>暂无已整理条目。</b>可点击右上角「立即扫描」触发一次整理。</div></div>{{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">分类对照 // 规则声明 vs 实际产出</div>
+    <span class="p-meta">用于发现规则目录与实际目录偏差</span>
+  </div>
+  <div class="p-body">
+    <div class="g2">
+      <div class="panel" style="background:var(--bg)">
+        <div class="p-body">
+          <div class="ch-idx" style="color:var(--warn)">仅规则声明（未产出）</div>
+          {{if .OnlyDeclared}}<ul>{{range .OnlyDeclared}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="f-help">（无）</p>{{end}}
+        </div>
+      </div>
+      <div class="panel" style="background:var(--bg)">
+        <div class="p-body">
+          <div class="ch-idx" style="color:var(--warn)">仅实际产出（未声明）</div>
+          {{if .OnlyActual}}<ul>{{range .OnlyActual}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="f-help">（无）</p>{{end}}
+        </div>
+      </div>
+    </div>
+    <dl class="kv" style="margin-top:14px">
+      <dt>已声明分类</dt><dd>{{range $i, $c := .Declared}}{{if $i}}、{{end}}{{$c}}{{else}}（无）{{end}}</dd>
+      <dt>实际产出分类</dt><dd>{{range $i, $c := .Actual}}{{if $i}}、{{end}}{{$c}}{{else}}（无）{{end}}</dd>
+    </dl>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">分类规则 // CLASSIFY RULES</div>
+    <span class="p-meta">共 {{.Ov.RulesCount}} 条 · 按顺序匹配，首个命中生效</span>
+  </div>
+  {{if .RuleItems}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>顺序</th><th>规则名</th><th>kind</th><th>关键词 / 条件</th><th>目标目录</th></tr></thead>
+      <tbody>
+        {{range .RuleItems}}
+        <tr>
+          <td class="u-idx">{{.Seq}}</td>
+          <td class="u-name">{{.Name}}</td>
+          <td class="mono">{{.Kind}}</td>
+          <td>{{.Conditions}}</td>
+          <td><code>{{.Target}}</code></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+  <div class="p-body">
+    <p class="f-help" style="margin-bottom:10px">JSON 规则表编辑（支持 {"rules":[...]} 对象或 [...] 数组）。条件字段：<code>language</code> / <code>country</code> / <code>genre</code> / <code>kind</code> / <code>year_from</code> / <code>year_to</code>，目标目录名带 <code>{tmdbid=xxx}</code> 后缀，未命中归入「未分类」。保存失败会原样回显你提交的 JSON。</p>
+    <form method="post" action="/organize/rules">
+      <textarea name="rules" rows="14" class="og-code" style="width:100%" spellcheck="false">{{.RulesJSON}}</textarea>
+      <div class="ops" style="margin-top:12px">
+        <button type="submit" class="btn btn-pri">保存规则</button>
+        <span class="f-help">POST /organize/rules · 保存成功后规则立即生效</span>
+      </div>
+    </form>
+  </div>
+</div>

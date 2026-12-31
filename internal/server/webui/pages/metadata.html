@@ -1,0 +1,214 @@
+<style>
+.mt-ops { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 250px; }
+.mt-ops input[name="value"] { max-width: 120px; }
+.mt-ops select { max-width: 130px; }
+.mt-legend { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 12px; color: var(--mut-fg); }
+</style>
+
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">BUS-06 // METADATA SCRAPER · BR-4</div>
+    <h1>元数据刮削</h1>
+    <p>BR-4：TMDB 主源 → 本地 Emby 媒体库目录（与 .strm 同目录）写 nfo 与图片；出网不可达时整队挂起、绝不写空元数据；缺失条目可人工修正并字段级锁定。</p>
+  </div>
+  <div class="ops">
+    <form class="inline" method="post" action="/metadata/scrape-all" data-confirm="确认触发全部条目重刮？任务会串行入队。">
+      <button type="submit" class="btn btn-pri">全部重刮</button>
+    </form>
+    <a class="btn" href="/metadata">刷新页面</a>
+  </div>
+</div>
+
+{{if .Err}}
+<div class="alert-bar ab-crit" role="alert"><span><b>操作未成功：</b><span class="bad">{{.Err}}</span></span></div>
+{{end}}
+{{if .Msg}}
+<div class="alert-bar ab-ok" role="status"><span><b>完成：</b><span class="ok">{{.Msg}}</span></span></div>
+{{end}}
+{{if not .Enabled}}
+<div class="alert-bar ab-crit"><span><b>刮削服务未启动：</b>未配置 TMDB API Key（tmdb.api_key），当前仅展示库内已有条目、缺失与任务记录。</span></div>
+{{end}}
+{{if .Ov.Suspended}}
+<div class="alert-bar" role="status"><span><b>队列挂起（suspended_network）：</b><span class="warn">出网不可达挂起，绝不写空元数据</span>；网络恢复后自动续跑，也可先检查 <a href="/proxy" style="color:var(--warn);text-decoration:underline">出网与节点</a>。</span></div>
+{{end}}
+
+<div class="readout" aria-label="刮削核心读数">
+  <div class="ro">
+    <div class="ro-k"><span>命中率</span><span class="u-idx">BR-A4</span></div>
+    <div class="ro-v{{if gt .Ov.Organized 0}} ok{{else}} warn{{end}}">{{if gt .Ov.Organized 0}}{{uiPct1 .HitRatePct}}{{else}}—{{end}}</div>
+    <div class="ro-sub">累计命中 {{.Ov.Hits}} / {{.Ov.TotalScrapes}} 次</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>已刮削 / 已整理</span><span class="u-idx">ITEMS</span></div>
+    <div class="ro-v">{{.Ov.ScrapedItems}}<small style="font-size:18px;color:var(--mut-fg)"> / {{.Ov.Organized}}</small></div>
+    <div class="ro-sub">条目状态 · 总条目数 {{.Ov.TotalItems}}</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>缺失条目</span><span class="u-idx">MISSING</span></div>
+    <div class="ro-v{{if gt .Ov.MissingCount 0}} warn{{end}}">{{.Ov.MissingCount}}</div>
+    <div class="ro-sub">断供证据 · 缺失记录共 {{.MissingTotal}} 条</div>
+    <div class="ro-ticks"></div>
+  </div>
+  <div class="ro">
+    <div class="ro-k"><span>队列 / 任务状态</span><span class="u-idx">QUEUE</span></div>
+    <div class="ro-v">{{.Ov.QueueLen}}</div>
+    <div class="ro-sub">待刮削 · {{if .Ov.Suspended}}已挂起{{else}}运行中{{end}} · 锁定 {{.Ov.LockedFields}} 字段</div>
+    <div class="ro-ticks"></div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">SCRAPER TELEMETRY // 运行统计</div>
+    <span class="p-meta">全部重刮（入队，串行执行） · TMDB 请求带间隔与抖动</span>
+  </div>
+  <div class="p-body">
+    <dl class="kv">
+      <dt>平均耗时</dt><dd class="mono">{{.Ov.AvgElapsedMS}} ms / 次</dd>
+      <dt>锁定字段</dt><dd class="mono">{{.Ov.LockedFields}} 个字段被人工锁定（重刮时保留人工值）</dd>
+      <dt>剧集级文件按剧聚合</dt><dd class="mono">零读盘跳过 {{.Ov.WriteHits}} 次 / 读盘比对 {{.Ov.WriteMisses}} 次</dd>
+      <dt>刮削数据源</dt><dd>{{if .Ov.Source}}{{.Ov.Source}}{{else}}—{{end}}</dd>
+    </dl>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">条目 // MEDIA ITEMS</div>
+    <span class="p-meta">最近 {{len .Items}} 条已匹配 TMDB 的整理条目</span>
+  </div>
+  {{if .Items}}
+  <div class="tbl-wrap">
+    <table>
+      <thead>
+        <tr><th>ID</th><th>标题</th><th>类型</th><th>TMDB</th><th>状态</th><th>最近刮削</th><th>锁定字段</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+        {{range .Items}}{{$item := .}}
+        <tr>
+          <td class="u-idx">{{$item.ID}}</td>
+          <td>
+            <div class="u-name">{{$item.Title}}{{if $item.Year}} ({{$item.Year}}){{end}}</div>
+            <div class="u-sub"><code style="background:transparent;padding:0">{{$item.StrmRelPath}}</code></div>
+          </td>
+          <td>{{if eq $item.Kind "movie"}}电影{{else if eq $item.Kind "series"}}剧集{{else}}{{if $item.Kind}}{{$item.Kind}}{{else}}—{{end}}{{end}}</td>
+          <td class="mono">{{$item.TMDBID}}</td>
+          <td><span class="{{uiBadge $item.State}}">{{$item.State}}</span></td>
+          <td>
+            {{if $item.TaskState}}
+            <span class="{{uiBadge $item.TaskState}}">{{uiZH $item.TaskState}}</span>
+            <div class="u-sub">{{$item.TaskState}}</div>
+            <div class="mono-note">{{$item.TaskLang}} · {{$item.TaskElapsed}}ms</div>
+            {{if $item.TaskReason}}<div style="font-size:12px;color:var(--warn)">{{$item.TaskReason}}</div>{{end}}
+            {{else}}<span class="u-idx">未刮削</span>{{end}}
+          </td>
+          <td>
+            {{if $item.Locks}}
+              {{range $f, $v := $item.Locks}}
+              <div style="margin-bottom:6px">
+                <div class="mono" style="color:var(--fg)">{{$f}} = {{$v}}</div>
+                <form class="inline" method="post" action="/metadata/unlock">
+                  <input type="hidden" name="media_item_id" value="{{$item.ID}}">
+                  <input type="hidden" name="field" value="{{$f}}">
+                  <button type="submit" class="btn btn-ghost btn-sm">解锁</button>
+                </form>
+              </div>
+              {{end}}
+            {{else}}<span class="u-idx">无</span>{{end}}
+          </td>
+          <td>
+            <div class="mt-ops">
+              <form class="inline" method="post" action="/metadata/scrape">
+                <input type="hidden" name="media_item_id" value="{{$item.ID}}">
+                <button type="submit" class="btn btn-sm">重刮</button>
+              </form>
+              <form class="inline" method="post" action="/metadata/lock">
+                <input type="hidden" name="media_item_id" value="{{$item.ID}}">
+                <select name="field" aria-label="锁定字段">
+                  {{range $f := $.FieldNames}}<option value="{{$f}}">{{$f}}</option>{{end}}
+                </select>
+                <input type="text" name="value" placeholder="人工值" required>
+                <button type="submit" class="btn btn-sm btn-pri">锁定</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>暂无可刮削条目</b>需要先完成 BR-3 整理并匹配到 TMDB 后，条目才会进入刮削清单。</div></div>{{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">缺失元数据（BR-4.4） // MISSING METADATA</div>
+    <span class="p-meta">断供证据 · 区分源断供与网络故障</span>
+  </div>
+  <div class="p-body" style="border-bottom:1px solid var(--border)">
+    <form class="inline" method="get" action="/metadata">
+      <label for="missing-kind" class="f-label" style="font-family:var(--font-mono);font-size:11.5px;color:var(--fg-2)">类型</label>
+      <select id="missing-kind" name="kind">
+        <option value=""{{if eq .MissingKind ""}} selected{{end}}>全部（{{.MissingTotal}}）</option>
+        {{range .MissingKindOptions}}<option value="{{.Value}}"{{if eq $.MissingKind .Value}} selected{{end}}>{{.Label}}（{{.Count}}）</option>{{end}}
+      </select>
+      <button type="submit" class="btn btn-sm">筛选</button>
+      {{if .MissingKind}}<a class="btn btn-ghost btn-sm" href="/metadata">显示全部</a>{{end}}
+    </form>
+    <div class="mt-legend" style="margin-top:12px">
+      <span><span class="{{uiBadge "not_found"}}">未命中</span> not_found = TMDB 真断供</span>
+      <span><span class="{{uiBadge "fetch_error"}}">取数失败</span> fetch_error = 取数或网络异常，不等于源断供</span>
+      <span><span class="{{uiBadge "write_error"}}">落盘失败</span> write_error = 已取到数据但写盘失败</span>
+      <span><span class="{{uiBadge "unknown"}}">未知</span> unknown = 兜底（含旧库行）</span>
+    </div>
+  </div>
+  {{if .Missing}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>条目</th><th>条目类型</th><th>类型</th><th>原因</th><th>时间</th></tr></thead>
+      <tbody>
+        {{range .Missing}}
+        <tr>
+          <td><span class="u-name">{{.Title}}</span>{{if .Year}} <span class="u-sub" style="display:inline;margin:0">({{.Year}})</span>{{end}} <span class="u-idx">#{{.MediaItemID}}</span></td>
+          <td>{{if eq .Kind "movie"}}电影{{else if eq .Kind "series"}}剧集{{else}}{{if .Kind}}{{.Kind}}{{else}}—{{end}}{{end}}</td>
+          <td><span class="{{uiBadge .MissingKind}}">{{.KindLabel}}</span><div class="u-sub">{{.MissingKind}}</div></td>
+          <td><span class="warn">{{if .Reason}}{{.Reason}}{{else}}—{{end}}</span></td>
+          <td class="u-sub" style="margin-top:0" title="{{.CreatedAt}}">{{uiTime .CreatedAt}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>没有缺失记录。</b>{{if .MissingKind}}当前所选类型下没有缺失记录，可切换「全部」查看。{{else}}TMDB 刮削全部命中或未产生缺失记录。{{end}}</div></div>{{end}}
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">最近刮削任务 // SCRAPE TASKS</div>
+    <span class="p-meta">串行执行 · 最多展示最近 30 条</span>
+  </div>
+  {{if .Tasks}}
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>#</th><th>条目</th><th>TMDB</th><th>语言</th><th>状态</th><th class="num">耗时</th><th>原因</th><th>时间</th></tr></thead>
+      <tbody>
+        {{range .Tasks}}
+        <tr>
+          <td class="u-idx">#{{.ID}}</td>
+          <td class="mono">#{{.MediaItemID}}</td>
+          <td class="mono">{{.TMDBID}}</td>
+          <td class="mono">{{if .Lang}}{{.Lang}}{{else}}—{{end}}</td>
+          <td><span class="{{uiBadge .State}}">{{uiZH .State}}</span><div class="u-sub">{{.State}}</div></td>
+          <td class="num">{{.ElapsedMS}}ms</td>
+          <td>{{if .Reason}}<span class="{{if eq .State "done"}}u-sub{{else}}warn{{end}}">{{.Reason}}</span>{{else}}—{{end}}</td>
+          <td class="u-sub" style="margin-top:0" title="{{.CreatedAt}}">{{uiTime .CreatedAt}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="p-body"><div class="empty"><b>暂无刮削任务。</b>手动重刮或整理入库后会自动产生刮削任务。</div></div>{{end}}
+  <div class="p-foot">状态字典：done 完成 · missing 缺失 · failed 失败 · pending 待处理 · suspended_network 出网挂起（出网不可达挂起，绝不写空元数据）。</div>
+</div>

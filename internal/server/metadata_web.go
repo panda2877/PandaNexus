@@ -149,6 +149,8 @@ type metadataView struct {
 	MissingKindOptions []metadataMissingKindOption
 	// MissingTotal 是缺失记录总数（下拉「全部」项展示）。
 	MissingTotal int
+	// HitRatePct 是命中率的百分数数值（如 85.5 表示 85.5%），供 SSR 直接格式化。
+	HitRatePct float64
 }
 
 // missingKindLabels 是缺失类型的中文标签（页面展示用）。
@@ -195,6 +197,7 @@ func (s *Server) metadataViewFor(r *http.Request) metadataView {
 			v.Err = "概览加载失败: " + err.Error()
 		}
 		v.Ov = ov
+		v.HitRatePct = ov.HitRate * 100
 	} else if s.st != nil {
 		if n, err := s.st.CountMetadataMissing(ctx); err == nil {
 			v.Ov.MissingCount = n

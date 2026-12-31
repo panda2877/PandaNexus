@@ -152,8 +152,18 @@ type organizeCandidateView struct {
 	Year          int
 	Language      string
 	Country       string
+	Genres        []string
 	GenresCSV     string
 	Score         float64
+}
+
+// organizeRuleRow 是分类规则的结构化展示行（仅 SSR 视图使用）。
+type organizeRuleRow struct {
+	Seq        int
+	Name       string
+	Kind       string
+	Conditions string
+	Target     string
 }
 
 type organizeView struct {
@@ -161,6 +171,7 @@ type organizeView struct {
 	Err          string
 	Ov           organize.Overview
 	RulesJSON    string
+	RuleItems    []organizeRuleRow
 	Declared     []string
 	Actual       []string
 	OnlyDeclared []string
@@ -182,9 +193,41 @@ func candidateToView(sc organize.ScoredCandidate) organizeCandidateView {
 		Year:          sc.Year,
 		Language:      sc.Language,
 		Country:       sc.Country,
+		Genres:        sc.Genres,
 		GenresCSV:     strings.Join(sc.Genres, ","),
 		Score:         sc.Score,
 	}
+}
+
+func organizeRuleRows(rs organize.RuleSet) []organizeRuleRow {
+	rows := make([]organizeRuleRow, 0, len(rs.Rules))
+	for i, r := range rs.Rules {
+		kind := strings.Join(r.When.Kind, ",")
+		if kind == "" {
+			kind = "全部"
+		}
+		var conds []string
+		if len(r.When.Language) > 0 {
+			conds = append(conds, "语言:"+strings.Join(r.When.Language, ","))
+		}
+		if len(r.When.Country) > 0 {
+			conds = append(conds, "地区:"+strings.Join(r.When.Country, ","))
+		}
+		if len(r.When.Genre) > 0 {
+			conds = append(conds, "类型:"+strings.Join(r.When.Genre, ","))
+		}
+		if r.When.YearFrom > 0 || r.When.YearTo > 0 {
+			conds = append(conds, fmt.Sprintf("年份:%d-%d", r.When.YearFrom, r.When.YearTo))
+		}
+		condText := strings.Join(conds, "；")
+		if condText == "" {
+			condText = "不限（兜底）"
+		}
+		rows = append(rows, organizeRuleRow{
+			Seq: i + 1, Name: r.Name, Kind: kind, Conditions: condText, Target: r.Target,
+		})
+	}
+	return rows
 }
 
 // organizeViewFor 构造页面视图；rulesOverride 非空时用于失败回显用户输入的规则 JSON。
@@ -232,6 +275,7 @@ func (s *Server) organizeViewFor(r *http.Request, rulesOverride string) organize
 	} else if b, merr := json.MarshalIndent(rs, "", "  "); merr == nil {
 		v.RulesJSON = string(b)
 	}
+	v.RuleItems = organizeRuleRows(rs)
 	if declared := rs.DeclaredTargets(); declared != nil {
 		v.Declared = declared
 	}
@@ -358,7 +402,7 @@ func (s *Server) handleOrganizeRulesPage(w http.ResponseWriter, r *http.Request)
 	rs, err := parseRuleSetJSON(raw)
 	if err != nil {
 		v := s.organizeViewFor(r, raw)
-		v.Err = "规则 JSON 解析失败: " + err.Error()
+		v.Err = "规则校验失败: JSON 解析错误: " + err.Error()
 		w.WriteHeader(http.StatusBadRequest)
 		s.render(w, r, "organize", "organize", "整理", v)
 		return

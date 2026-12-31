@@ -1,0 +1,136 @@
+<style>
+.xf-url { display: block; max-width: 320px; word-break: break-all; background: transparent; padding: 0; border: 0; }
+.xf-sub { background: var(--bg); }
+.xf-sub td { padding-top: 8px; padding-bottom: 8px; }
+</style>
+
+<div class="ch-head">
+  <div>
+    <div class="ch-idx">BUS-04 // TRANSFER PIPE · SERIAL WRITER</div>
+    <h1>转存任务</h1>
+    <p>全局单写 worker 串行执行；同链接+目录幂等复用。支持分享转存、夸克跨盘复制与云离线。</p>
+  </div>
+  <div class="ops">
+    <a class="btn" href="/transfers">刷新队列</a>
+    <a class="btn btn-pri" href="/organize">去整理分类</a>
+  </div>
+</div>
+
+{{if .NightWindow}}
+<div class="alert-bar{{if not .Paused}} ab-info{{end}}" role="status">
+  {{if .Paused}}
+  <span><b>夜间窗口 {{.NightWindow}}：</b><span class="warn">当前窗口外，新任务暂停执行，到点自动开始</span>（已提交任务会排队保留，不会丢失）。</span>
+  {{else}}
+  <span><b>夜间窗口 {{.NightWindow}}：</b><span class="ok">当前窗口内，正常执行</span>（串行 worker 正在按夜间窗口策略消费队列）。</span>
+  {{end}}
+</div>
+{{end}}
+
+{{if .Err}}
+<div class="alert-bar ab-crit" role="alert">
+  <span><b>提交未通过：</b><span class="bad">{{.Err}}</span></span>
+</div>
+{{end}}
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title"><span class="sq pri"></span>SUBMIT // 提交转存</div>
+    <span class="p-meta">POST /transfers · 幂等入队</span>
+  </div>
+  <div class="p-body">
+    <form method="post" action="/transfers">
+      <div class="form-grid">
+        <div class="field" style="grid-column:span 2">
+          <label for="share_url">SHARE_URL · 分享链接 / 磁力</label>
+          <input id="share_url" type="text" name="share_url" placeholder="https://115.com/s/... 或夸克分享链接 / 磁力链接" required>
+        </div>
+        <div class="field">
+          <label for="kind">KIND · 任务类型</label>
+          <select id="kind" name="kind">
+            <option value="share">分享转存（→115）</option>
+            <option value="crosspan">跨盘复制（夸克→115）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="target_dir">TARGET_DIR · 目标目录</label>
+          <input id="target_dir" type="text" name="target_dir" value="{{.TargetDir}}" required>
+        </div>
+      </div>
+      <div class="ops" style="margin-top:14px;justify-content:space-between">
+        <p class="f-help">全局单写 worker，串行执行；重复提交同一链接与目录不会新建任务（幂等）。风控优先：限速与冷却由 worker 自动执行。</p>
+        <button type="submit" class="btn btn-pri">提交</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="p-head">
+    <div class="p-title">QUEUE // 任务列表</div>
+    <span class="p-meta">最多展示最近 100 条 · 子任务随任务展开</span>
+  </div>
+  {{if .Tasks}}
+  <div class="tbl-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th><th>类型</th><th>状态</th><th>链接</th><th>目标目录</th><th class="num">尝试</th><th class="num">耗时</th><th>失败原因</th><th>操作</th>
+        </tr>
+      </thead>
+      {{range .Tasks}}
+      <tbody>
+        <tr>
+          <td class="u-idx">#{{.ID}}</td>
+          <td>
+            <div class="u-name">{{if eq .Kind "share"}}分享{{else if eq .Kind "crosspan"}}跨盘{{else if eq .Kind "offline"}}云离线{{else}}{{.Kind}}{{end}}</div>
+            <div class="u-sub">{{.Kind}}</div>
+          </td>
+          <td>
+            <span class="{{uiBadge .State}}">{{if eq .State "pending"}}待执行{{else if eq .State "running"}}执行中{{else if eq .State "transferring"}}转存中{{else if eq .State "done"}}成功{{else if eq .State "failed"}}失败{{else if eq .State "rate_limited"}}风控限流{{else if eq .State "auth_invalid"}}凭据失效{{else}}{{uiZH .State}}{{end}}</span>
+            <div class="u-sub">{{.State}}</div>
+          </td>
+          <td><code class="xf-url">{{.ShareURL}}</code></td>
+          <td><code>{{.TargetDir}}</code></td>
+          <td class="num">{{.Attempts}}</td>
+          <td class="num">{{.ElapsedMS}}ms</td>
+          <td>{{if .FailureReason}}<span class="bad">{{.FailureReason}}</span>{{else}}—{{end}}</td>
+          <td>
+            {{if or (eq .State "failed") (eq .State "rate_limited") (eq .State "auth_invalid")}}
+            <form class="inline" method="post" action="/transfers/retry">
+              <input type="hidden" name="id" value="{{.ID}}">
+              <button type="submit" class="btn btn-sm">重试</button>
+            </form>
+            {{else}}<span class="u-idx">—</span>{{end}}
+          </td>
+        </tr>
+        {{if .Subtasks}}
+        <tr>
+          <td class="xf-sub" colspan="9">
+            <div class="mono-note" style="margin-bottom:8px">SUBTASKS // 任务 #{{.ID}} 文件分片明细</div>
+            <div class="tbl-wrap">
+              <table>
+                <thead><tr><th>文件</th><th class="num">大小</th><th>进度</th><th>状态</th><th>原因</th></tr></thead>
+                <tbody>
+                  {{range .Subtasks}}
+                  <tr>
+                    <td><code style="background:transparent;padding:0">{{.FilePath}}</code></td>
+                    <td class="num">{{uiBytes .Size}}</td>
+                    <td class="mono">{{.UploadedParts}}/{{.TotalParts}} 片</td>
+                    <td><span class="{{uiBadge .State}}">{{uiZH .State}}</span> <span class="u-sub">{{.State}}</span></td>
+                    <td>{{if .Reason}}<span class="bad">{{.Reason}}</span>{{else}}—{{end}}</td>
+                  </tr>
+                  {{end}}
+                </tbody>
+              </table>
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+      {{end}}
+    </table>
+  </div>
+  {{else}}
+  <div class="p-body"><div class="empty"><b>暂无任务。</b>提交上方分享链接或跨盘任务后，这里会显示队列执行状态。</div></div>
+  {{end}}
+</div>
