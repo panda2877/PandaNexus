@@ -536,7 +536,7 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 func (s *Service) OverviewForPage(ctx context.Context) (ov Overview, inboxNote string, autoRefresh bool, err error) {
 	timeout := s.pageInboxSyncTimeout
 	if timeout <= 0 {
-		timeout = 2500 * time.Millisecond
+		timeout = 800 * time.Millisecond
 	}
 
 	s.inboxCacheMu.Lock()
@@ -589,8 +589,9 @@ func (s *Service) kickBackgroundInboxRefresh() {
 	gen := s.inboxCacheGen
 	s.inboxCacheMu.Unlock()
 
+	// 慢网盘 115 目录可能因多子目录限速递归耗时十几秒到数十秒，后台预算给足 90s，不占用页面渲染。
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		pending, err := s.listInbox(ctx)
 		s.inboxCacheMu.Lock()
