@@ -37,21 +37,23 @@ type organizeRuleRow struct {
 }
 
 type organizeView struct {
-	Msg          string
-	Err          string
-	Ov           organize.Overview
-	RulesJSON    string
-	RuleItems    []organizeRuleRow
-	Declared     []string
-	Actual       []string
-	OnlyDeclared []string
-	OnlyActual   []string
-	RematchID    int64
-	RematchQuery string
-	RematchIMDB  string
-	RematchYear  int
-	RematchKind  string
-	Candidates   []organizeCandidateView
+	InboxNote        string
+	InboxAutoRefresh bool
+	Msg              string
+	Err              string
+	Ov               organize.Overview
+	RulesJSON        string
+	RuleItems        []organizeRuleRow
+	Declared         []string
+	Actual           []string
+	OnlyDeclared     []string
+	OnlyActual       []string
+	RematchID        int64
+	RematchQuery     string
+	RematchIMDB      string
+	RematchYear      int
+	RematchKind      string
+	Candidates       []organizeCandidateView
 }
 
 func candidateToView(sc organize.ScoredCandidate) organizeCandidateView {
@@ -118,7 +120,9 @@ func (s *Server) organizeViewFor(r *http.Request, rulesOverride string) organize
 		v.Err = "整理服务未配置"
 		return v
 	}
-	ov, err := svc.Overview(ctx)
+	ov, inboxNote, autoRefresh, err := svc.OverviewForPage(ctx)
+	v.InboxNote = inboxNote
+	v.InboxAutoRefresh = autoRefresh
 	if err != nil && v.Err == "" {
 		v.Err = "概览加载失败: " + err.Error()
 	}

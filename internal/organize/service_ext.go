@@ -116,7 +116,13 @@ func (s *Service) listInbox(ctx context.Context) ([]InboxEntry, error) {
 }
 
 // SetLister 覆盖待整理目录列举器（真实 115 目录适配 / 测试用）。
-func (s *Service) SetLister(l Lister) { s.lister = l }
+func (s *Service) SetLister(l Lister) {
+	s.lister = l
+	s.setInboxCache(nil)
+	s.inboxCacheMu.Lock()
+	s.inboxCacheReady = false
+	s.inboxCacheMu.Unlock()
+}
 
 // ErrOrganizeBlocked 表示 115 账号处于风控冷却期，本轮整理扫描被短路（不调 lister/searcher）。
 var ErrOrganizeBlocked = errors.New("整理扫描：115 账号风控冷却中，稍后重试")
@@ -166,6 +172,13 @@ func (s *Service) Scan(ctx context.Context) ([]Result, error) {
 		results = append(results, res)
 	}
 	s.checkStuckInInbox(ctx, entries, gone, now)
+	left := make([]InboxEntry, 0, len(entries))
+	for _, e := range entries {
+		if !gone[e.Path] {
+			left = append(left, e)
+		}
+	}
+	s.setInboxCache(left)
 	return results, nil
 }
 
@@ -511,6 +524,88 @@ type Overview struct {
 
 // Overview 汇总待整理、未识别、已整理（BR-3 §7）与分类规则对照（BR-3 §6）。
 func (s *Service) Overview(ctx context.Context) (Overview, error) {
+	pending, err := s.listInbox(ctx)
+	if err != nil {
+		return Overview{}, err
+	}
+	return s.overviewFromInbox(ctx, pending), nil
+}
+
+// OverviewForPage 专供 SSR 首屏：快列举（默认 ≤2.5s）直接实时返回并更新缓存；
+// 慢网盘超时则立即返回最近缓存并触发单飞后台刷新，绝不把页面卡 10 秒以上。
+func (s *Service) OverviewForPage(ctx context.Context) (ov Overview, inboxNote string, autoRefresh bool, err error) {
+	timeout := s.pageInboxSyncTimeout
+	if timeout <= 0 {
+		timeout = 2500 * time.Millisecond
+	}
+
+	s.inboxCacheMu.Lock()
+	cacheFresh := s.inboxCacheReady && time.Since(s.inboxCacheAt) < 10*time.Second
+	cached := append([]InboxEntry(nil), s.inboxCache...)
+	cacheAt := s.inboxCacheAt
+	cacheReady := s.inboxCacheReady
+	s.inboxCacheMu.Unlock()
+
+	if cacheFresh {
+		return s.overviewFromInbox(ctx, cached), "", false, nil
+	}
+
+	lctx, cancel := context.WithTimeout(ctx, timeout)
+	pending, lerr := s.listInbox(lctx)
+	cancel()
+	if lerr == nil {
+		s.setInboxCache(pending)
+		return s.overviewFromInbox(ctx, pending), "", false, nil
+	}
+
+	// 慢源/超时：返回缓存并后台单飞刷新（不受当前请求断开影响）。
+	s.kickBackgroundInboxRefresh()
+	if cacheReady {
+		note := fmt.Sprintf("实时拉取网盘待整理目录超过 %d 秒，先展示上次缓存（更新于 %s），后台刷新完成后页面自动更新。",
+			int(timeout.Round(time.Second).Seconds()), cacheAt.Local().Format("15:04:05"))
+		return s.overviewFromInbox(ctx, cached), note, true, nil
+	}
+	note := "正在后台读取网盘待整理目录（约需数秒），下方统计与未识别列表来自本地数据库；读取完成后页面会自动更新。"
+	return s.overviewFromInbox(ctx, []InboxEntry{}), note, true, nil
+}
+
+func (s *Service) setInboxCache(entries []InboxEntry) {
+	cp := append([]InboxEntry(nil), entries...)
+	s.inboxCacheMu.Lock()
+	s.inboxCache = cp
+	s.inboxCacheAt = time.Now()
+	s.inboxCacheReady = true
+	s.inboxCacheGen++
+	s.inboxCacheMu.Unlock()
+}
+
+func (s *Service) kickBackgroundInboxRefresh() {
+	s.inboxCacheMu.Lock()
+	if s.inboxRefreshing {
+		s.inboxCacheMu.Unlock()
+		return
+	}
+	s.inboxRefreshing = true
+	gen := s.inboxCacheGen
+	s.inboxCacheMu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		pending, err := s.listInbox(ctx)
+		s.inboxCacheMu.Lock()
+		defer s.inboxCacheMu.Unlock()
+		s.inboxRefreshing = false
+		// 若期间发生过 Scan 更新了缓存代次，丢弃这次过期结果。
+		if err == nil && s.inboxCacheGen == gen {
+			s.inboxCache = append([]InboxEntry(nil), pending...)
+			s.inboxCacheAt = time.Now()
+			s.inboxCacheReady = true
+		}
+	}()
+}
+
+func (s *Service) overviewFromInbox(ctx context.Context, pending []InboxEntry) Overview {
 	ov := Overview{
 		InboxDir:        s.cfg.InboxDir,
 		Pending:         []InboxEntry{},
@@ -523,9 +618,8 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 	}
 	ov.RulesCount = len(s.currentRules(ctx).Rules)
 
-	pending, err := s.listInbox(ctx)
-	if err != nil {
-		return ov, err
+	if pending == nil {
+		pending = []InboxEntry{}
 	}
 	ov.Pending = pending
 	ov.PendingCount = len(pending)
@@ -565,5 +659,5 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 			}
 		}
 	}
-	return ov, nil
+	return ov
 }

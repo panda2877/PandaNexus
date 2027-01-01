@@ -83,8 +83,8 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, nav
 func (s *Server) buildShell(r *http.Request) shellData {
 	ctx := r.Context()
 	sh := shellData{Version: s.version, VersionShort: s.version, PatrolText: "无记录", StatusClass: "ok", StatusLabel: "SYS: OK"}
-	if len(sh.Version) > 8 {
-		sh.VersionShort = sh.Version[:8]
+	if len(sh.Version) > 12 {
+		sh.VersionShort = sh.Version[:12]
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" && s.auth != nil {
 		if sess, ok := s.auth.Verify(ctx, c.Value); ok && sess.Username != "" {

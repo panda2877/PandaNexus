@@ -171,6 +171,15 @@ type Service struct {
 
 	stuckMu        sync.Mutex
 	inboxFirstSeen map[string]time.Time // 待整理条目首次被扫描看到的时间（BR-7.5 滞留判定）
+
+	// 页面首屏待整理目录短缓存与单飞后台刷新（防止 115 实时列目录 10s+ 阻塞页面 HTML 渲染）。
+	inboxCacheMu         sync.Mutex
+	inboxCache           []InboxEntry
+	inboxCacheAt         time.Time
+	inboxCacheReady      bool
+	inboxCacheGen        uint64
+	inboxRefreshing      bool
+	pageInboxSyncTimeout time.Duration // 页面同步列举超时，默认 2.5s（可注入更短值测试）
 }
 
 // NewService 构造整理服务；Threshold<=0 用默认 0.5，Rules 为空时首用播种 DefaultRules()。

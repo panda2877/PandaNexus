@@ -27,6 +27,9 @@
 <div class="alert-bar ab-crit" role="alert"><span><b>处理异常：</b><span class="bad">{{.Err}}</span></span></div>
 {{end}}
 
+{{if .InboxNote}}<div class="alert-bar ab-info" role="status" style="margin-top:10px"><span class="lamp-dot"></span><b>待整理目录刷新中</b><span>{{.InboxNote}}</span></div>{{end}}
+{{if .InboxAutoRefresh}}<script>(function(){try{var k="pnOrgAutoRef:"+location.pathname;var n=parseInt(sessionStorage.getItem(k)||"0",10);if(n<2){sessionStorage.setItem(k,String(n+1));setTimeout(function(){location.reload();},8000);}}catch(e){}})();</script>{{end}}
+
 <div class="readout" aria-label="整理概览读数">
   <div class="ro">
     <div class="ro-k"><span>待整理</span><span class="u-idx">INBOX</span></div>
