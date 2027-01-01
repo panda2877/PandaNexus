@@ -328,7 +328,14 @@
   7. **失效条目表**：列 `ID | 标题 | 年份 | 分类 | 条目状态 | 链路状态 | .strm`（展示降级/失效详情；`.strm` 任何情况不删）。
 - **状态词汇**：条目状态：待识别 / 已识别 / 已整理 / 已刮削 / 已入库 / 降级 / 失效；链路状态：ok / link_invalid / resource_deleted / unknown（中文：正常/直链失效/资源已删除/未知）；元数据状态：已刮削/缺失/未刮削。
 - **空态**：「暂无条目。」「暂无入库条目。」；链路区「暂无该目标快照」类文案按实际。
-- **接口**：`GET /api/v1/library/overview`、`GET /api/v1/library/search`、`GET /api/v1/library/health`。
+- **302 换链校验与 302 重新生成（2026-12-31 用户确认，代码落地）**：
+  - **关闭 UA 学习回写直链**：`playback.disable_writeback` 默认改为 `true`（生产 `config.yaml` 未显式配置该项，随默认关闭生效）。此后所有 `.strm` 恒为 `/play/<pickcode>` 302 换链地址；`/play` 每次按当次播放器 UA 现场向 115 换直链再 302，写回缓存直链逻辑停用。`applyFetched`（`Refresh`/`Renew`）同步修正：redirect 模式或关闭回写时写盘与 `strm_link.url` 始终写换链地址，不再把 CDN 直链混写进 `.strm`。
+  - **页面入口（`/library`「链路健康」区 + 行内按钮）**：
+    - 「开始 302 换链校验」（范围：仅降级/链路异常项 或 全库慢速校验；行内单条「校验」）：后台单任务串行限速（间隔沿用 `patrol.min_gap_ms` 默认 1500ms），逐条调 `Service.VerifyLink` 做两步校验——先用 pickcode 向 115 换链 API 验证能否出链（失败按 `link_invalid` / `resource_deleted` 迁移条目状态为降级/失效，`unknown` 仅记录不降级），再对新直链做拉流探测（跟随 302、Range `bytes=0-1023`、非网页 Content-Type）。校验不改写 `.strm` 内容；可播通过且原为降级(link_invalid) 时自动恢复已入库。
+    - 「重新生成 302 换链」（范围：全库 / 仅 direct 回写项 / 仅异常项；行内单条「重生成 302」；可选自定义入口前缀，接受带或不带 `/play` 的 http(s) 基地址自动规范为 `<base>/play`，留空用 `PlayBaseURL`）：后台任务调用 `RegenerateItemRedirect` 原子重写 `.strm` 并复位 `strm_link` 为 redirect（不调 115、不删文件、幂等）。批量表单带 `data-confirm` 二次确认与 `data-busy`。
+    - 任务执行期间页面顶部显示进度卡（前端原生 JS 每 3 秒轮询 `GET /api/v1/library/jobs/{id}`，`textContent` 安全渲染最近 30 条结果），完成后自动跳回 `/library?job=<id>` 展示汇总并刷新库读数，同时触发 Emby `/Library/Refresh`。同时只允许 1 个批量链路任务运行。
+  - **后台巡检闭环**：`serve` 的 patrol 开启 `AutoHeal=true`（`serve.go` 注入），抽检明确判定 `link_invalid` 时在 Limiter 锁外自动调一次 `svc.Refresh` 尝试重签恢复；网络超时类 `unknown` 与终态 `resource_deleted` 不自动重签（避免抖动误判）。
+
 
 ### 6.10 出网与节点（`/proxy`）
 

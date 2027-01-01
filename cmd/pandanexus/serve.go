@@ -143,6 +143,7 @@ func runServe(args []string) error {
 				pcfg.Alerts = mgr
 			}
 			pcfg.InvalidRatioThreshold = cfg.Playback.InvalidAlertRatio
+			pcfg.AutoHeal = true
 			pt := patrol.New(st, lib, srv.Report(), pcfg)
 			go pt.Loop(ctx)
 			log.Printf("serve: 低频巡检已启用（轮间隔 %ds，每轮抽检 %d 条，取链/探测节流 %dms 起抖动 %.0f%%）",

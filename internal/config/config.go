@@ -407,7 +407,7 @@ type Netdisk struct {
 type Playback struct {
 	BaseURL          string `yaml:"base_url" json:"base_url"`                   // 302 换链端点对外前缀；空则取 server.base_url + "/play"
 	DefaultUA        string `yaml:"default_ua" json:"default_ua"`               // 入库/续期默认取链 UA；空则内置 Chrome UA
-	DisableWriteback bool   `yaml:"disable_writeback" json:"disable_writeback"` // true = 永不回写直链（只走 302 换链）
+	DisableWriteback bool   `yaml:"disable_writeback" json:"disable_writeback"` // true = 永不回写直链（只走 302 换链），默认 true
 	// InvalidAlertRatio 是直链失效比例告警阈值（0..1，默认 0.01 = 1%）。
 	// 巡检每轮算一次失效比例（分母 = 检测过的链路数，即 check_result 非空），超过它落 critical 告警，
 	// 回落后自动关闭（BR-5.4）。比较是严格大于（ratio > threshold），等于阈值不告警。
@@ -504,7 +504,7 @@ func Default() Config {
 		Emby:     Emby{Prewarm: true},
 		TMDB:     TMDB{Lang: "zh-CN", FallbackLang: "en-US"},
 		Netdisk:  Netdisk{P115OrganizeCID: "0"},
-		Playback: Playback{InvalidAlertRatio: 0.01, TrustedProxies: DefaultTrustedProxies()},
+		Playback: Playback{InvalidAlertRatio: 0.01, DisableWriteback: true, TrustedProxies: DefaultTrustedProxies()},
 		Organize: Organize{
 			Enabled: true, Threshold: 0.5, InboxDir: "待整理", ScanIntervalSec: 600, MaxSubdirDepth: 3,
 			StuckThresholdSec: 3600,

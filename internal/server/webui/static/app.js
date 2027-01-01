@@ -312,6 +312,57 @@
     apply();
   }
 
+
+  function initLinkJobCard() {
+    var card = document.querySelector("[data-job-card]");
+    if (!card || card.getAttribute("data-job-status") !== "running") return;
+    var id = card.getAttribute("data-job-card");
+    function setField(name, val) {
+      var el = card.querySelector("[data-job-field='" + name + "']");
+      if (el && val !== undefined) el.textContent = String(val);
+    }
+    function renderLogs(list) {
+      var tb = card.querySelector("[data-job-logs]");
+      if (!tb || !Array.isArray(list)) return;
+      tb.textContent = "";
+      list.slice(0, 30).forEach(function (it) {
+        var tr = document.createElement("tr");
+        var tdT = document.createElement("td"); tdT.className = "u-name"; tdT.textContent = it.title || "";
+        var tdS = document.createElement("td");
+        var badge = document.createElement("span"); badge.className = it.ok ? "tl tl-ok" : "tl tl-crit";
+        badge.textContent = it.ok ? "通过" : "未过";
+        tdS.appendChild(badge);
+        var tdD = document.createElement("td"); tdD.className = "sub"; tdD.textContent = it.detail || "";
+        tr.appendChild(tdT); tr.appendChild(tdS); tr.appendChild(tdD);
+        tb.appendChild(tr);
+      });
+      var tbl = tb.closest("table");
+      if (tbl) tbl.style.display = list.length ? "" : "none";
+    }
+    var timer = setInterval(function () {
+      fetch("/api/v1/library/jobs/" + encodeURIComponent(id), { credentials: "same-origin" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) {
+          if (!j) return;
+          setField("done", j.done); setField("ok", j.ok); setField("failed", j.failed);
+          setField("written", j.written); setField("percent", j.percent);
+          setField("current", j.current || "—"); setField("summary", j.summary || "");
+          var bar = card.querySelector("[data-job-bar]");
+          if (bar) bar.style.width = (j.percent || 0) + "%";
+          renderLogs(j.recent);
+          if (j.status === "done") {
+            clearInterval(timer);
+            setField("statusLabel", "已完成");
+            card.setAttribute("data-job-status", "done");
+            setTimeout(function () {
+              window.location.href = "/library?job=" + encodeURIComponent(id);
+            }, 1000);
+          }
+        })
+        .catch(function () {});
+    }, 3000);
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initDrawer();
     initConfirm();
@@ -319,5 +370,6 @@
     initModal();
     initBusyForms();
     initResultFilter();
+    initLinkJobCard();
   });
 })();

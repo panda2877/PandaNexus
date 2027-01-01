@@ -109,7 +109,7 @@ netdisk:
 playback:                    # BR-5 播放入口（302 换链地址与失效告警阈值）
   base_url: ""                # 302 换链端点对外前缀（如 http://127.0.0.1:8080/play）；留空取 server.base_url + "/play"
   default_ua: ""              # 入库/续期取链用的 UA；留空用内置 Chrome UA
-  disable_writeback: false    # true = 永不回写直链（.strm 恒为 302 换链地址）
+  disable_writeback: true     # 默认 true：关闭 UA 学习回写直链，.strm 恒为 302 换链地址（播放时按当次 UA 现取直链）
   invalid_alert_ratio: 0.01   # 直链失效比例告警阈值（0..1，严格大于才告警）：巡检算出的失效比例超过它落 critical 告警，回落后自动关闭。
                               # 分母 = 已检测链路数（check_result 非空），link_invalid 与 resource_deleted 合并计入分子。
                               # 初值 1% 经 2026-12-30 生产实测复核保持（182 条全 ok / 305 条探测全 ok / 0 失效）：

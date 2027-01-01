@@ -227,6 +227,7 @@ docs/                 # 需求/技术/设计/交付
 | | `POST /api/v1/metadata/scrape`（media_item_id）、`POST /api/v1/metadata/scrape-all` | 重刮 / 全部重刮 |
 | | `PUT/DELETE /api/v1/metadata/locks`（页面表单 POST `/metadata/lock|unlock|scrape|scrape-all`，字段 media_item_id, field, value） | 字段锁定/解锁/重刮 |
 | 媒体库 | `GET /api/v1/library/overview|search|health` | 库概览/按名搜索（q）/链路健康 |
+| 链路批量任务 | `GET /api/v1/library/jobs/{id}` | 校验/重生成任务进度快照（前端 3s 轮询） |
 | 出网/代理 | `GET /api/v1/proxy/status` | 当前节点/组/可达性/内核版本/provider 数/健康/切换记录 |
 | | `POST /api/v1/proxy/probe|recover|switch|refresh` | 探活 / 自愈 / 切换（group,node）/ 刷新订阅 |
 | 健康/告警 | `GET /api/v1/health/units` | 应用单元/最近探测/告警集合（含内部 `units`、`probes`、`alerts`） |
@@ -257,6 +258,7 @@ docs/                 # 需求/技术/设计/交付
 | `/proxy` | `GET /proxy` | mihomo `GET /proxies`（经 9090）+ `proxy_node_state`/`proxy_switch_log` |
 | `/metadata` | `GET /metadata` | `scrape_stat`/`metadata_task`/`metadata_missing`/`metadata_locked_field` |
 | `/library`、`?q=` | `GET /library` | `media_item` 聚合 + `strm_link` 链路健康 |
+| `/library`（302 校验/重生成） | `POST /library/links/verify`、`POST /library/links/regen`（`withAuth`） | 后台单任务串行限速，`VerifyLink`（115 换链+拉流）/ `RegenerateItemRedirect` |
 | `/health` | `GET /health` | `probe_record`/`alert_state`/`invariant_state`/`notifier`/`exposure_item`/`capacity_snapshot` |
 | `/capacity` | `GET /capacity` | `capacity_snapshot`（4 目标） |
 | `/onboard` | `GET /onboard` | config 的 `server.base_url/lan_base_url/wan_base_url` + 二维码（由服务端绘制）+ 固定文案清单（BR-6） |

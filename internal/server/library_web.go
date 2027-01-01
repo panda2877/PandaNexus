@@ -5,26 +5,31 @@ import (
 	"net/http"
 	"strings"
 
+	"pandanexus/internal/library"
 	"pandanexus/internal/store"
 )
 
 // libraryView 是 /library 页面的视图数据。
 type libraryView struct {
-	Err           string
-	Query         string
-	HasQuery      bool
-	Total         int
-	CategoryCount int
-	ByState       map[string]int
-	ByCategory    map[string]int
-	Recent        []store.RecentMediaItem
-	Results       []libraryItemJSON
-	Invalid       []libraryInvalidItemJSON
-	Health        store.LinkHealthSummary
-	Threshold     float64
-	ThresholdPct  float64 // 阈值百分比（配置值是比例，展示时 ×100）
-	RatioPct      float64 // 失效比例百分比
-	Exceeded      bool
+	Err             string
+	Msg             string
+	Job             *LinkJobSnapshot
+	DirectCount     int
+	DefaultPlayBase string
+	Query           string
+	HasQuery        bool
+	Total           int
+	CategoryCount   int
+	ByState         map[string]int
+	ByCategory      map[string]int
+	Recent          []store.RecentMediaItem
+	Results         []libraryItemJSON
+	Invalid         []libraryInvalidItemJSON
+	Health          store.LinkHealthSummary
+	Threshold       float64
+	ThresholdPct    float64 // 阈值百分比（配置值是比例，展示时 ×100）
+	RatioPct        float64 // 失效比例百分比
+	Exceeded        bool
 }
 
 // libraryViewFor 构造页面视图（搜索关键词与统计一次算齐）。
@@ -41,6 +46,16 @@ func (s *Server) libraryViewFor(r *http.Request) libraryView {
 	}
 	v.ThresholdPct = v.Threshold * 100
 	v.HasQuery = v.Query != ""
+	v.Msg = strings.TrimSpace(r.URL.Query().Get("msg"))
+	queryErr := strings.TrimSpace(r.URL.Query().Get("err"))
+	v.DefaultPlayBase = s.cfg.PlayBaseURL()
+	if jid := strings.TrimSpace(r.URL.Query().Get("job")); jid != "" {
+		if snap, ok := s.getLibraryLinkJob(jid); ok {
+			v.Job = &snap
+		}
+	} else if snap, ok := s.runningLibraryLinkJob(); ok {
+		v.Job = &snap
+	}
 	if s.st == nil {
 		v.Err = "存储未就绪"
 		return v
@@ -77,6 +92,9 @@ func (s *Server) libraryViewFor(r *http.Request) libraryView {
 		return v
 	}
 	v.Health = sum
+	if dl, derr := s.st.ListStrmLinksByMode(ctx, library.ModeDirect); derr == nil {
+		v.DirectCount = len(dl)
+	}
 	v.RatioPct = sum.Ratio * 100
 	v.Exceeded = sum.Ratio > v.Threshold
 	for _, res := range []string{store.LinkCheckLinkInvalid, store.LinkCheckResourceDeleted} {
@@ -91,6 +109,9 @@ func (s *Server) libraryViewFor(r *http.Request) libraryView {
 				ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt,
 			})
 		}
+	}
+	if queryErr != "" {
+		v.Err = queryErr
 	}
 	return v
 }

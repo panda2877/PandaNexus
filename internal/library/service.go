@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -262,8 +263,14 @@ func (s *Service) Refresh(ctx context.Context, itemID int64) (RenewResult, error
 		return RenewResult{}, err
 	}
 	l, err := s.st.GetStrmLink(ctx, itemID)
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return RenewResult{}, err
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		l = store.Link{MediaItemID: itemID, Pickcode: m.P115Pickcode, PlayerUA: s.cfg.DefaultUA, Mode: ModeDirect}
+		if s.cfg.DisableWriteback || s.cfg.PlayBaseURL != "" {
+			l.Mode = ModeRedirect
+		}
 	}
 	res := RenewResult{
 		URLHash: l.URLHash, RenewedAt: l.RenewedAt,
@@ -322,16 +329,26 @@ func (s *Service) refetch(ctx context.Context, m store.MediaItem, l store.Link, 
 
 // applyFetched 把新取到的直链落盘并更新 strm_link（幂等）。
 func (s *Service) applyFetched(ctx context.Context, m store.MediaItem, l store.Link, res RenewResult, u string, expireAt time.Time) (RenewResult, error) {
-	changed, err := strm.WriteAtomic(s.cfg.Root, m.StrmRelPath, u)
+	// redirect 模式或关闭回写时：换链只用于验证/续签可用性，.strm 与 strm_link.url 始终保持 302 换链地址，
+	// 绝不把会过期的 115 直链写回 .strm 造成「DB 标 redirect、文件存直链」的不一致。
+	target := u
+	mode := l.Mode
+	expiresStr := formatExpire(expireAt)
+	if (s.cfg.DisableWriteback || l.Mode == ModeRedirect) && s.cfg.PlayBaseURL != "" && m.P115Pickcode != "" {
+		target = s.playEndpoint(m.P115Pickcode)
+		mode = ModeRedirect
+		expiresStr = ""
+	}
+	changed, err := strm.WriteAtomic(s.cfg.Root, m.StrmRelPath, target)
 	if err != nil {
 		return res, err
 	}
-	hash := strm.URLHash(u)
+	hash := strm.URLHash(target)
 	linkChanged, err := s.st.UpsertStrmLink(ctx, store.Link{
 		MediaItemID: m.ID, FileID: m.P115FileID, Pickcode: l.Pickcode,
-		Mode: l.Mode, PlayerUA: l.PlayerUA, PlayerUAHits: l.PlayerUAHits, MultiUA: l.MultiUA,
-		URL: u, URLHash: hash,
-		IssuedAt: s.now().Format(time.RFC3339), ExpiresAt: formatExpire(expireAt),
+		Mode: mode, PlayerUA: l.PlayerUA, PlayerUAHits: l.PlayerUAHits, MultiUA: l.MultiUA,
+		URL: target, URLHash: hash,
+		IssuedAt: s.now().Format(time.RFC3339), ExpiresAt: expiresStr,
 		CheckResult: "ok",
 	})
 	if err != nil {

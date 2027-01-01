@@ -12,6 +12,7 @@
 </div>
 
 {{if .Err}}<div class="alert-bar ab-crit" role="alert"><span>{{.Err}}</span></div>{{end}}
+{{if .Msg}}<div class="alert-bar ab-ok" role="status"><span class="ok">{{.Msg}}</span></div>{{end}}
 
 <div class="readout" aria-label="媒体库核心读数">
   <div class="ro">
@@ -39,6 +40,40 @@
     <div class="ro-ticks"></div>
   </div>
 </div>
+
+{{if .Job}}
+<div class="panel" data-job-card="{{.Job.ID}}" data-job-status="{{.Job.Status}}" style="margin-top:14px;border-color:{{if eq .Job.Status "running"}}var(--primary){{else}}var(--border-strong){{end}}">
+  <div class="p-head">
+    <div class="p-title">LINK OPS // {{if eq .Job.Kind "verify"}}302 换链校验{{else}}重新生成 302 换链{{end}}</div>
+    <span class="{{if eq .Job.Status "running"}}tl tl-warn{{else}}tl tl-ok{{end}}" data-job-field="statusLabel">{{if eq .Job.Status "running"}}进行中{{else}}已完成{{end}}</span>
+  </div>
+  <div class="p-body" style="padding:12px 14px">
+    <div style="display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;align-items:center">
+      <span class="sub">范围：{{.Job.ScopeLabel}}</span>
+      <span>进度 <b class="mono" data-job-field="done">{{.Job.Done}}</b> / {{.Job.Total}}（<span class="mono" data-job-field="percent">{{.Job.Percent}}</span>%）</span>
+      <span>成功 <b class="ok mono" data-job-field="ok">{{.Job.OK}}</b></span>
+      <span>失败 <b class="err mono" data-job-field="failed">{{.Job.Failed}}</b></span>
+      {{if eq .Job.Kind "regen"}}<span>重写文件 <b class="mono" data-job-field="written">{{.Job.Written}}</b></span>{{end}}
+    </div>
+    <div class="meter" style="margin:8px 0"><div data-job-bar style="height:100%;background:var(--primary);width:{{.Job.Percent}}%"></div></div>
+    <div class="sub" style="font-size:12.5px">当前：<span data-job-field="current">{{if .Job.Current}}{{.Job.Current}}{{else}}—{{end}}</span> · 开始于 <span class="mono">{{.Job.StartedAt}}</span></div>
+    <div class="ok" data-job-field="summary" style="margin-top:4px;font-size:12.5px">{{.Job.Summary}}</div>
+    {{if .Job.Recent}}
+    <div class="tbl-wrap" style="margin-top:10px;max-height:240px;overflow:auto">
+      <table style="font-size:12px">
+        <thead><tr><th style="width:26%">条目</th><th style="width:12%">结果</th><th>说明</th></tr></thead>
+        <tbody data-job-logs>
+          {{range .Job.Recent}}
+          <tr><td class="u-name">{{.Title}}</td><td><span class="{{if .OK}}tl tl-ok{{else}}tl tl-crit{{end}}">{{if .OK}}通过{{else}}未过{{end}}</span></td><td class="sub">{{.Detail}}</td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="tbl-wrap" style="margin-top:10px"><table style="font-size:12px;display:none"><tbody data-job-logs></tbody></table></div>{{end}}
+  </div>
+  <div class="p-foot" data-job-note>{{if eq .Job.Status "running"}}后台限速执行中，每 3 秒自动更新进度，无需刷新页面；完成后自动更新库视图。{{else}}任务已结束；再次校验或重生成可在下方「链路健康」区操作。{{end}}</div>
+</div>
+{{end}}
 
 <div class="g2">
   <div class="panel">
@@ -88,7 +123,7 @@
   {{if .Recent}}
   <div class="tbl-wrap">
     <table>
-      <thead><tr><th>ID</th><th>标题</th><th>年份</th><th>类型</th><th>分类</th><th>状态</th><th>入库时间</th></tr></thead>
+      <thead><tr><th>ID</th><th>标题</th><th>年份</th><th>类型</th><th>分类</th><th>状态</th><th>入库时间</th><th>操作</th></tr></thead>
       <tbody>
         {{range .Recent}}
         <tr>
@@ -99,6 +134,7 @@
           <td>{{if .Category}}{{.Category}}{{else}}未分类{{end}}</td>
           <td><span class="{{uiBadge .State}}">{{uiZH .State}}</span></td>
           <td class="u-sub">{{if .CreatedAt}}{{.CreatedAt}}{{else}}—{{end}}</td>
+          <td><div class="ops"><form class="inline" method="post" action="/library/links/verify" data-busy="发起中…"><input type="hidden" name="item_id" value="{{.ID}}"><button type="submit" class="btn btn-sm">校验</button></form><form class="inline" method="post" action="/library/links/regen" data-confirm="确认把该条目的 .strm 重新生成为 302 换链地址？"><input type="hidden" name="item_id" value="{{.ID}}"><button type="submit" class="btn btn-sm">重生成 302</button></form></div></td>
         </tr>
         {{end}}
       </tbody>
@@ -125,7 +161,7 @@
     {{if .Results}}
     <div class="tbl-wrap">
       <table>
-        <thead><tr><th>ID</th><th>片名</th><th>年份</th><th>状态</th><th>可播地址</th><th>元数据状态</th><th>链路状态</th></tr></thead>
+        <thead><tr><th>ID</th><th>片名</th><th>年份</th><th>状态</th><th>可播地址</th><th>元数据状态</th><th>链路状态</th><th>操作</th></tr></thead>
         <tbody>
           {{range .Results}}
           <tr>
@@ -136,6 +172,7 @@
             <td>{{if .PlayableURL}}<code>{{.PlayableURL}}</code>{{else}}{{.PlayableNote}}{{end}}</td>
             <td>{{if .MetaState}}<span class="{{uiBadge .MetaState}}">{{.MetaState}}</span>{{if .MetaReason}} <span class="u-sub">{{.MetaReason}}</span>{{end}}{{else}}<span class="u-sub">未刮削</span>{{end}}</td>
             <td>{{if .LinkState}}<span class="{{uiBadge .LinkState}}">{{.LinkState}}</span>{{else}}<span class="u-sub">未检测</span>{{end}}</td>
+            <td><div class="ops"><form class="inline" method="post" action="/library/links/verify" data-busy="发起中…"><input type="hidden" name="item_id" value="{{.ID}}"><input type="hidden" name="q" value="{{$.Query}}"><button type="submit" class="btn btn-sm">校验</button></form><form class="inline" method="post" action="/library/links/regen" data-confirm="确认把该条目的 .strm 重新生成为 302 换链地址？"><input type="hidden" name="item_id" value="{{.ID}}"><input type="hidden" name="q" value="{{$.Query}}"><button type="submit" class="btn btn-sm">重生成 302</button></form></div></td>
           </tr>
           {{end}}
         </tbody>
@@ -169,12 +206,39 @@
     </table>
   </div>
 
+  <div class="p-body" style="border-top:1px solid var(--border);background:var(--bg)">
+    <div class="p-title" style="margin-bottom:8px">302 换链校验与重新生成</div>
+    <p class="sub" style="margin:0 0 12px;font-size:12.5px">当前有 <b class="mono" style="color:var(--fg)">{{.DirectCount}}</b> 条处于 direct 直链回写模式（直链几小时会过期）。关闭 UA 回写后建议用「重新生成 302 换链」把它们统一改回永不过期的 /play 换链地址。</p>
+    <div class="g2">
+      <form method="post" action="/library/links/verify" data-busy="发起中…" data-confirm="确认发起 302 换链校验？将向 115 换链接口串行请求并拉流探测，后台限速执行。">
+        <input type="hidden" name="q" value="{{.Query}}">
+        <div class="field">
+          <label>校验范围</label>
+          <select class="select" name="scope"><option value="invalid">仅降级 / 链路异常项</option><option value="all">全库慢速校验（含换链 + 拉流）</option></select>
+        </div>
+        <button type="submit" class="btn btn-pri" style="margin-top:10px">开始 302 换链校验</button>
+        <p class="sub" style="margin:6px 0 0;font-size:12px">只校验与标记状态，不改写 .strm 内容。</p>
+      </form>
+      <form method="post" action="/library/links/regen" data-busy="发起中…" data-confirm="确认重新生成所选范围的 302 换链 .strm？将原子重写 .strm 为换链地址（不删除 .strm、不写入 115 直链）。">
+        <input type="hidden" name="q" value="{{.Query}}">
+        <div class="field">
+          <label>重生成范围</label>
+          <select class="select" name="scope"><option value="all">全库统一为 302 换链（推荐）</option><option value="direct">仅 direct 直链回写项</option><option value="invalid">仅降级 / 链路异常项</option></select>
+        </div>
+        <div class="field" style="margin-top:8px">
+          <label>入口前缀（可选，留空用默认）</label>
+          <input class="input" type="text" name="play_base" placeholder="默认 {{.DefaultPlayBase}}（可填 http://host:端口，自动补 /play）">
+        </div>
+        <button type="submit" class="btn btn-pri" style="margin-top:10px">重新生成 302 换链</button>
+      </form>
+    </div>
+  </div>
   <div class="p-body">
     <div class="p-title" style="margin-bottom:10px">失效条目</div>
     {{if .Invalid}}
     <div class="tbl-wrap">
       <table>
-        <thead><tr><th>ID</th><th>标题</th><th>年份</th><th>分类</th><th>条目状态</th><th>链路状态</th><th>.strm</th></tr></thead>
+        <thead><tr><th>ID</th><th>标题</th><th>年份</th><th>分类</th><th>条目状态</th><th>链路状态</th><th>.strm</th><th>操作</th></tr></thead>
         <tbody>
           {{range .Invalid}}
           <tr>
@@ -185,6 +249,7 @@
             <td><span class="{{uiBadge .State}}">{{uiZH .State}}</span></td>
             <td><span class="{{uiBadge .LinkState}}">{{uiZH .LinkState}}</span></td>
             <td><code>{{.StrmRelPath}}</code></td>
+            <td><div class="ops"><form class="inline" method="post" action="/library/links/verify" data-busy="发起中…"><input type="hidden" name="item_id" value="{{.ID}}"><button type="submit" class="btn btn-sm">校验</button></form><form class="inline" method="post" action="/library/links/regen" data-confirm="确认把该条目的 .strm 重新生成为 302 换链地址？"><input type="hidden" name="item_id" value="{{.ID}}"><button type="submit" class="btn btn-sm">重生成 302</button></form></div></td>
           </tr>
           {{end}}
         </tbody>

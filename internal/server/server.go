@@ -56,6 +56,10 @@ type Server struct {
 	healthUnitSpecs []healthUnitSpec
 	// metadataSuspendedFn 可注入内部刮削挂起状态（测试用；nil 时读 s.metadata.Suspended()）。
 	metadataSuspendedFn func() bool
+	// 302 换链校验与重生成后台批量任务（运行期内存态，串行单任务，防并发打 115）。
+	linkJobsMu        sync.Mutex
+	linkJobs          map[string]*linkBatchJob
+	linkVerifyProbeFn linkProbeFunc
 	// BR-7 出网管理（见 proxy.go prepareProxy）：mihomo 控制口 + 目标站探活 + 换节点自愈。
 	proxyMgr *proxy.Manager
 
@@ -188,6 +192,9 @@ func New(cfg config.Config, st *store.Store, version string) *Server {
 	s.mux.HandleFunc("GET /api/v1/library/overview", s.withAuth(s.handleAPILibraryOverview))
 	s.mux.HandleFunc("GET /api/v1/library/search", s.withAuth(s.handleAPILibrarySearch))
 	s.mux.HandleFunc("GET /api/v1/library/health", s.withAuth(s.handleAPILibraryHealth))
+	s.mux.HandleFunc("POST /library/links/verify", s.withAuth(s.handleLibraryVerifyLinksPage))
+	s.mux.HandleFunc("POST /library/links/regen", s.withAuth(s.handleLibraryRegenLinksPage))
+	s.mux.HandleFunc("GET /api/v1/library/jobs/{id}", s.withAuth(s.handleAPILibraryLinkJob))
 
 	// BR-8 不变量守护：REST API。
 	s.registerGuardRoutes()

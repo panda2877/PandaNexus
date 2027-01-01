@@ -38,6 +38,8 @@ type Config struct {
 	Alerts *health.Manager
 	// InvalidRatioThreshold 是直链失效比例告警阈值（<=0 时用默认 0.01 = 1%，依据见 DefaultInvalidRatioThreshold）。
 	InvalidRatioThreshold float64
+	// AutoHeal = true 时，抽检判定 link_invalid 后自动调用一次 svc.Refresh 重签恢复（不在 Limiter 锁内执行）。
+	AutoHeal bool
 
 	probeFn func(ctx context.Context, rawURL, ua string) probe.LinkResult // 测试注入；nil = 默认探测
 	sleep   func(ctx context.Context, d time.Duration) error              // 测试注入；nil = 默认 sleep
@@ -277,6 +279,16 @@ func (p *Patrol) probeRow(ctx context.Context, roundID string, row store.LinkPat
 			fk = "unknown"
 		}
 		_ = p.st.UpdateStrmLinkCheck(ctx, row.MediaItemID, fk, fk, verdict)
+		// 自动闭环：仅对明确 link_invalid（非网络抖动 unknown、非终态删除）自动重签一次。
+		if p.cfg.AutoHeal && p.svc != nil && fk == "link_invalid" {
+			if res, rerr := p.svc.Refresh(ctx, row.MediaItemID); rerr == nil && res.FailureKind == "" {
+				_ = p.st.UpdateStrmLinkCheck(ctx, row.MediaItemID, "ok", "", "")
+				item.Result = health.ResultOK
+				item.Detail = verdict + " → 自动重签成功，已恢复"
+			} else {
+				item.Detail = verdict + " → 自动重签未通过（按失败分类标记）"
+			}
+		}
 	}
 	return item, nil
 }

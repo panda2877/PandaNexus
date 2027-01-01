@@ -83,7 +83,7 @@ func (s *Service) ResolveRedirect(ctx context.Context, pickcode, ua string) (Pla
 	}
 
 	// 1) 命中已回写直链：同 UA 且未过期 → 不再调 115。
-	if hasLink && l.Mode == ModeDirect && l.PlayerUA == ua && l.URL != "" && !s.expired(l.ExpiresAt, now) {
+	if !s.cfg.DisableWriteback && hasLink && l.Mode == ModeDirect && l.PlayerUA == ua && l.URL != "" && !s.expired(l.ExpiresAt, now) {
 		return PlayTarget{
 			MediaItemID: m.ID, URL: l.URL, ExpireAt: parseExpire(l.ExpiresAt),
 			Mode: ModeDirect, Writeback: true,
@@ -155,14 +155,41 @@ type resetOutcome struct {
 // redirect 模式：清空 player_ua / player_ua_hits / expires_at / failure_kind / raw_error，
 // url 改为换链地址；multi_ua 标记按既有语义保留（防回写）。不调 115。
 func (s *Service) resetItemToRedirect(ctx context.Context, m store.MediaItem, l store.Link, hasLink bool) (resetOutcome, error) {
+	return s.resetItemToRedirectBase(ctx, m, l, hasLink, "")
+}
+
+// NormalizePlayBaseURL 规范化用户填写的入口前缀：接受带或不带 /play 后缀的 http(s) 根地址，输出 <origin>/play 形态。
+func NormalizePlayBaseURL(raw string) (string, error) {
+	t := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if t == "" {
+		return "", nil
+	}
+	u, err := url.Parse(t)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", fmt.Errorf("入口基地址无效：须为 http(s)://主机:端口 或 .../play")
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if p == "" {
+		p = "/play"
+	} else if !strings.HasSuffix(p, "/play") {
+		p += "/play"
+	}
+	return u.Scheme + "://" + u.Host + p, nil
+}
+
+func (s *Service) resetItemToRedirectBase(ctx context.Context, m store.MediaItem, l store.Link, hasLink bool, baseOverride string) (resetOutcome, error) {
 	var out resetOutcome
 	if m.P115Pickcode == "" {
 		return out, fmt.Errorf("library: 条目 %d 缺少 pickcode，无法复位为 302 换链地址", m.ID)
 	}
-	if s.cfg.PlayBaseURL == "" {
+	base := strings.TrimRight(strings.TrimSpace(baseOverride), "/")
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(s.cfg.PlayBaseURL), "/")
+	}
+	if base == "" {
 		return out, errors.New("library: 未配置 PlayBaseURL，无法复位为 302 换链地址")
 	}
-	target := s.playEndpoint(m.P115Pickcode)
+	target := base + "/" + url.PathEscape(m.P115Pickcode)
 	if m.StrmRelPath != "" {
 		changed, err := strm.WriteAtomic(s.cfg.Root, m.StrmRelPath, target)
 		if err != nil {
@@ -208,4 +235,29 @@ func parseExpire(s string) time.Time {
 		return time.Time{}
 	}
 	return t
+}
+
+// RegenerateItemRedirect 把单条条目的 .strm 重新生成为 302 换链地址（customBase 为空用默认 PlayBaseURL）。
+// 不调 115、不删文件，幂等。
+func (s *Service) RegenerateItemRedirect(ctx context.Context, itemID int64, customBase string) (ResetDirectItem, error) {
+	if strings.TrimSpace(customBase) != "" {
+		nb, nerr := NormalizePlayBaseURL(customBase)
+		if nerr != nil {
+			return ResetDirectItem{}, nerr
+		}
+		customBase = nb
+	}
+	m, err := s.st.GetMediaItem(ctx, itemID)
+	if err != nil {
+		return ResetDirectItem{}, err
+	}
+	l, lerr := s.st.GetStrmLink(ctx, itemID)
+	if lerr != nil && !errors.Is(lerr, sql.ErrNoRows) {
+		return ResetDirectItem{}, lerr
+	}
+	out, err := s.resetItemToRedirectBase(ctx, m, l, lerr == nil, customBase)
+	if err != nil {
+		return ResetDirectItem{}, err
+	}
+	return ResetDirectItem{MediaItemID: m.ID, Pickcode: m.P115Pickcode, Written: out.Written, LinkChanged: out.LinkChanged}, nil
 }
