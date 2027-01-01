@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"pandanexus/internal/netdisk"
 	"pandanexus/internal/probe"
 	"pandanexus/internal/store"
 	"pandanexus/internal/strm"
@@ -34,8 +35,13 @@ func (s *Service) VerifyLink(ctx context.Context, itemID int64, ua string, custo
 		return VerifyLinkResult{}, err
 	}
 	out := VerifyLinkResult{ItemID: itemID, Title: m.Title, State: m.State}
+	// 115 直链按取链时的 UA 绑定鉴权：若 DefaultUA 未配置，底层取链走 netdisk.DefaultUA，
+	// 探针也必须用同一个非空 UA，否则会带 Go-http-client 默认 UA 触发 CDN 403 误判 link_invalid。
 	if ua == "" {
 		ua = s.cfg.DefaultUA
+	}
+	if ua == "" {
+		ua = netdisk.DefaultUA
 	}
 
 	u, _, ferr := s.fetch(ctx, m, ua)

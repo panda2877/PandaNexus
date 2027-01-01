@@ -29,7 +29,10 @@ func TestVerifyLinkFetchAndCDNAndRecover(t *testing.T) {
 
 	// 1) 正常换链 + 可拉流：check_result=ok，.strm 内容不变（仍是 302 换链地址）
 	env.fake.SetDefault(linkprovider.FakeScript{URL: "https://cdn115.example/v1?sign=FRESH1", ExpireAt: env.now.Add(time.Hour)})
-	vr, err := svc.VerifyLink(ctx, env.item, "", func(context.Context, string, probe.Options) probe.LinkResult {
+	vr, err := svc.VerifyLink(ctx, env.item, "", func(_ context.Context, _ string, opts probe.Options) probe.LinkResult {
+		if opts.UA == "" {
+			t.Fatal("probe received empty UA while DefaultUA unset (causes 115 CDN 403 mismatch)")
+		}
 		return probe.LinkResult{Status: 200, ContentType: "video/mp4"}
 	})
 	if err != nil || !vr.FetchOK || !vr.Playable || vr.CheckResult != "ok" {
@@ -55,7 +58,10 @@ func TestVerifyLinkFetchAndCDNAndRecover(t *testing.T) {
 
 	// 3) 降级后恢复换链成功 → 自动恢复已入库
 	env.fake.SetDefault(linkprovider.FakeScript{URL: "https://cdn115.example/v2?sign=FRESH2", ExpireAt: env.now.Add(time.Hour)})
-	vr3, err := svc.VerifyLink(ctx, env.item, "", func(context.Context, string, probe.Options) probe.LinkResult {
+	vr3, err := svc.VerifyLink(ctx, env.item, "", func(_ context.Context, _ string, opts probe.Options) probe.LinkResult {
+		if opts.UA == "" {
+			t.Fatal("recover probe received empty UA")
+		}
 		return probe.LinkResult{Status: 206, ContentType: "video/mp4", RequestedRange: "bytes=0-1023", ContentRange: "bytes 0-1023/1000"}
 	})
 	if err != nil || !vr3.Playable || vr3.State != StateIndexed {

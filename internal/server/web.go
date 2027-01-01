@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -230,7 +231,7 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 			v.LinkWarn = v.InvalidLinks > 0 || sum.Ratio > s.cfg.Playback.InvalidAlertRatio
 		}
 		if cs, err := s.st.LatestInvariantChecks(ctx, ""); err == nil {
-			for _, c := range cs {
+			for _, c := range latestPerInvariant(cs) {
 				iv := invItem{Invariant: c.Invariant, Verdict: c.Verdict, FieldPath: c.FieldPath, Value: c.Value, ReadAt: c.ReadAt}
 				v.Invariants = append(v.Invariants, iv)
 				v.InvTotalCount++
@@ -406,7 +407,7 @@ func (s *Server) handleHealthPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if cs, err := s.st.LatestInvariantChecks(ctx, ""); err == nil {
-			for _, c := range cs {
+			for _, c := range latestPerInvariant(cs) {
 				v.Invariants = append(v.Invariants, invItem{Invariant: c.Invariant, Verdict: c.Verdict, FieldPath: c.FieldPath, Value: c.Value, ReadAt: c.ReadAt})
 			}
 		}
@@ -494,7 +495,22 @@ func (s *Server) handleReportExport(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(format, "json") {
 		ct = "application/json; charset=utf-8"
 	}
+	ext := "md"
+	if strings.EqualFold(format, "json") {
+		ext = "json"
+	}
+	digits := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' {
+				return r
+			}
+			return -1
+		}, s)
+	}
+	filename := "pandanexus-report-" + digits(from) + "-" + digits(to) + "." + ext
+	// 页面「导出」按钮触发浏览器文件下载；API 路径由 handleAPIReportExport 直接输出原文。
 	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	_, _ = w.Write(b)
 }
 
@@ -692,4 +708,20 @@ func (s *Server) SeedExposures(ctx context.Context) error {
 		}
 	}
 	return s.auth.SeedExposures(ctx, items)
+}
+
+// latestPerInvariant 从按 id DESC 排序的最近历史校验记录中每个不变量只取最新一条，按 INV 名稳定排序（INV-1..4）。
+func latestPerInvariant(cs []store.InvariantCheck) []store.InvariantCheck {
+	seen := map[string]bool{}
+	out := make([]store.InvariantCheck, 0, 4)
+	for _, c := range cs {
+		key := c.Invariant
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Invariant < out[j].Invariant })
+	return out
 }
