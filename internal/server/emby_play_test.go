@@ -1,10 +1,11 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestEmbyStreamItemID(t *testing.T) {
@@ -220,14 +221,32 @@ func TestForwardedClientIP(t *testing.T) {
 }
 
 // TestEmbyDirectPlayLocationUsesRequestHost：直链拦截的 302 Location 按当次请求 Host 派生。
+// 前提：请求携带有效 Emby 用户 token，且经 mock Emby 上游验证通过。
 func TestEmbyDirectPlayLocationUsesRequestHost(t *testing.T) {
 	const publicBase = "http://103.39.66.167:60725/play"
-	seed := func(s *Server) {
-		s.embyPick = map[string]embyPickEntry{"7": {pickcode: "pc-abc123", expireAt: time.Now().Add(time.Minute)}}
-	}
-	do := func(t *testing.T, s *Server, remoteAddr, host string, headers map[string]string) string {
+	const userToken = "user-token-xyz"
+
+	var rel string
+	var itemAPIHits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Items" {
+			itemAPIHits.Add(1)
+		}
+		if r.Header.Get("X-Emby-Token") != userToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"Items":[{"Id":%q,"Path":%q}]}`, "7", "/media/"+rel)
+	}))
+	defer upstream.Close()
+
+	do := func(t *testing.T, s *Server, remoteAddr, host, rawTarget string, headers map[string]string) string {
 		t.Helper()
-		r := httptest.NewRequest(http.MethodGet, "/emby/Videos/7/stream?static=true", nil)
+		s.embyMu.Lock()
+		s.embyPick = nil
+		s.embyMu.Unlock()
+		r := httptest.NewRequest(http.MethodGet, rawTarget, nil)
 		r.RemoteAddr = remoteAddr
 		r.Host = host
 		for k, v := range headers {
@@ -243,34 +262,67 @@ func TestEmbyDirectPlayLocationUsesRequestHost(t *testing.T) {
 		return rec.Header().Get("Location")
 	}
 
-	// 显式配置公网入口 + 可信代理（回环）转发头 → 302 到转发 host（内网地址）
-	s, _, _, _, _ := newPlayTestServer(t)
-	s.cfg.Playback.BaseURL = publicBase
-	seed(s)
-	if got := do(t, s, "127.0.0.1:5555", "192.168.1.5:8080", map[string]string{"X-Forwarded-Host": "192.168.1.5:8080"}); got != "http://192.168.1.5:8080/play/pc-abc123" {
-		t.Fatalf("Location=%q", got)
+	newSrv := func() *Server {
+		s, _, _, _, r := newPlayTestServer(t)
+		rel = r
+		s.cfg.Emby.BaseURL = upstream.URL
+		s.cfg.Emby.MediaMount = "/media"
+		return s
+	}
+
+	// 三种 token 携带方式都要能完成鉴权并命中拦截
+	carriers := []struct {
+		name   string
+		target string
+		header map[string]string
+	}{
+		{"X-Emby-Token 头", "/emby/Videos/7/stream?static=true", map[string]string{"X-Emby-Token": userToken}},
+		{"Authorization MediaBrowser Token 头", "/emby/Videos/7/stream?static=true", map[string]string{"Authorization": `MediaBrowser Token="` + userToken + `"`}},
+		{"api_key query", "/emby/Videos/7/stream?static=true&api_key=" + userToken, nil},
+	}
+	for _, c := range carriers {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSrv()
+			s.cfg.Playback.BaseURL = publicBase
+			h := map[string]string{"X-Forwarded-Host": "192.168.1.5:8080"}
+			for k, v := range c.header {
+				h[k] = v
+			}
+			if got := do(t, s, "127.0.0.1:5555", "192.168.1.5:8080", c.target, h); got != "http://192.168.1.5:8080/play/pc-abc123" {
+				t.Fatalf("Location=%q", got)
+			}
+		})
 	}
 
 	// 显式配置公网入口 + 不可信直连伪造 X-Forwarded-Host → 忽略转发头，302 用 r.Host
-	s4, _, _, _, _ := newPlayTestServer(t)
+	s4 := newSrv()
 	s4.cfg.Playback.BaseURL = publicBase
-	seed(s4)
-	if got := do(t, s4, "203.0.113.9:4567", "192.168.1.5:8080", map[string]string{"X-Forwarded-Host": "evil.example:9999"}); got != "http://192.168.1.5:8080/play/pc-abc123" {
+	if got := do(t, s4, "203.0.113.9:4567", "192.168.1.5:8080", "/emby/Videos/7/stream?static=true", map[string]string{"X-Emby-Token": userToken, "X-Forwarded-Host": "evil.example:9999"}); got != "http://192.168.1.5:8080/play/pc-abc123" {
 		t.Fatalf("Location=%q", got)
 	}
 
 	// 显式配置公网入口 + 不带转发头 → 302 到 r.Host
-	s2, _, _, _, _ := newPlayTestServer(t)
+	s2 := newSrv()
 	s2.cfg.Playback.BaseURL = publicBase
-	seed(s2)
-	if got := do(t, s2, "203.0.113.9:4567", "192.168.1.5:8080", nil); got != "http://192.168.1.5:8080/play/pc-abc123" {
+	if got := do(t, s2, "203.0.113.9:4567", "192.168.1.5:8080", "/emby/Videos/7/stream?static=true", map[string]string{"X-Emby-Token": userToken}); got != "http://192.168.1.5:8080/play/pc-abc123" {
 		t.Fatalf("Location=%q", got)
 	}
 
 	// 未显式配置 playback.base_url → Location 仍为原配置值（回归保护）
-	s3, _, _, _, _ := newPlayTestServer(t)
-	seed(s3)
-	if got := do(t, s3, "127.0.0.1:5555", "192.168.1.5:8080", map[string]string{"X-Forwarded-Host": "192.168.1.5:8080"}); got != "http://entry.test:60725/play/pc-abc123" {
+	s3 := newSrv()
+	if got := do(t, s3, "127.0.0.1:5555", "192.168.1.5:8080", "/emby/Videos/7/stream?static=true", map[string]string{"X-Emby-Token": userToken, "X-Forwarded-Host": "192.168.1.5:8080"}); got != "http://entry.test:60725/play/pc-abc123" {
 		t.Fatalf("Location=%q", got)
+	}
+
+	// 无 token → 不拦截、不打上游 /Items 接口
+	before := itemAPIHits.Load()
+	s5 := newSrv()
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/emby/Videos/7/stream?static=true", nil)
+	if s5.tryEmbyDirectPlay(rec, r, "/Videos/7/stream") || rec.Code == http.StatusFound {
+		t.Fatalf("无 token 不应拦截，code=%d", rec.Code)
+	}
+	if got := itemAPIHits.Load(); got != before {
+		t.Fatalf("无 token 不应请求上游 /Items，调用次数变化 %d → %d", before, got)
 	}
 }

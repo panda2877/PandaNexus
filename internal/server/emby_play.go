@@ -2,8 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -24,11 +25,17 @@ import (
 // 中枢按 Emby item.Path 反查中枢条目 → 302 到 `<PlayBaseURL>/<pickcode>`（换链端点），
 // 客户端随后拿自己的 UA 直连 115 CDN。中枢只发一个 302，不碰播放载荷。
 
-// embyPickTTL 是 emby item id → pickcode 映射的缓存时间。
-const embyPickTTL = 5 * time.Minute
+// embyPickTTL 是正向缓存（token 有效且条目可见可播）的时间；
+// embyPickNegTTL 是负向缓存（token 无效 / item 不可见 / 非本库条目 / 上游错误）的时间，防止随机 ID 放大打爆 Emby API。
+const (
+	embyPickTTL        = 5 * time.Minute
+	embyPickNegTTL     = 30 * time.Second
+	embyPickMaxEntries = 4096
+)
 
 type embyPickEntry struct {
 	pickcode string
+	ok       bool
 	expireAt time.Time
 }
 
@@ -78,7 +85,12 @@ func (s *Server) tryEmbyDirectPlay(w http.ResponseWriter, r *http.Request, embyP
 	if !strings.EqualFold(q.Get("static"), "true") && hasTranscodeHints(q) {
 		return false
 	}
-	pick, ok := s.embyPickcode(r.Context(), id)
+	// 必须先验证调用方持有有效 Emby 用户凭证，防止匿名遍历 item id 拖走全库直链。
+	token := embyTokenFromRequest(r)
+	if token == "" {
+		return false
+	}
+	pick, ok := s.embyPickcode(r.Context(), id, token)
 	if !ok {
 		return false
 	}
@@ -262,38 +274,108 @@ func hasTranscodeHints(q url.Values) bool {
 	return false
 }
 
-// embyPickcode 用 Emby item id 反查中枢条目的 115 pickcode（带短缓存）。
-// 路径：Emby GET /Items?Ids={id}&Fields=Path → Path 去掉 media_mount 前缀 = strm_rel_path → media_item。
-func (s *Server) embyPickcode(ctx context.Context, itemID string) (string, bool) {
-	if s.embyPick == nil {
-		s.embyPick = map[string]embyPickEntry{}
+// embyTokenFromRequest 从请求中提取调用方的 Emby 用户 token。
+// 优先级：X-Emby-Token 头 → Authorization: MediaBrowser Token="..."（兼容大小写/无引号）→ ?api_key=。
+func embyTokenFromRequest(r *http.Request) string {
+	if r == nil {
+		return ""
 	}
+	if t := strings.TrimSpace(r.Header.Get("X-Emby-Token")); t != "" {
+		return t
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
+		const scheme = "mediabrowser"
+		if len(auth) >= len(scheme) && strings.ToLower(auth[:len(scheme)]) == scheme {
+			rest := strings.TrimSpace(auth[len(scheme):])
+			for _, part := range strings.Split(rest, ",") {
+				k, v, ok := strings.Cut(part, "=")
+				if !ok || !strings.EqualFold(strings.TrimSpace(k), "token") {
+					continue
+				}
+				v = strings.TrimSpace(v)
+				v = strings.Trim(v, `"'`)
+				if v = strings.TrimSpace(v); v != "" {
+					return v
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(r.URL.Query().Get("api_key"))
+}
+
+// embyPickCacheKey 缓存 key 绑定 token 指纹（sha256 前 16 字节 hex）与 itemID，
+// 防止 A 用户验证通过的缓存被 B 用户或未授权者复用。
+func embyPickCacheKey(itemID, token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:16]) + ":" + itemID
+}
+
+// embyPickcode 用调用方的用户 token 查 Emby item 可见性并反查中枢条目的 115 pickcode（带正负短缓存）。
+// 路径：Emby GET /Items?Ids={id}&Fields=Path（X-Emby-Token 头携带用户 token）
+// → Path 去掉 media_mount 前缀 = strm_rel_path → media_item。
+func (s *Server) embyPickcode(ctx context.Context, itemID, token string) (string, bool) {
+	token = strings.TrimSpace(token)
+	base := strings.TrimRight(strings.TrimSpace(s.cfg.Emby.BaseURL), "/")
+	if token == "" || base == "" {
+		return "", false
+	}
+	cacheKey := embyPickCacheKey(itemID, token)
+
 	s.embyMu.Lock()
-	if e, ok := s.embyPick[itemID]; ok && time.Now().Before(e.expireAt) {
-		s.embyMu.Unlock()
-		return e.pickcode, true
+	if s.embyPick != nil {
+		if e, ok := s.embyPick[cacheKey]; ok && time.Now().Before(e.expireAt) {
+			s.embyMu.Unlock()
+			return e.pickcode, e.ok
+		}
 	}
 	s.embyMu.Unlock()
 
-	base := strings.TrimRight(strings.TrimSpace(s.cfg.Emby.BaseURL), "/")
-	key := strings.TrimSpace(s.cfg.Emby.APIKey)
-	if base == "" || key == "" {
-		return "", false
+	store := func(pick string, ok bool) {
+		ttl := embyPickNegTTL
+		if ok {
+			ttl = embyPickTTL
+		}
+		now := time.Now()
+		s.embyMu.Lock()
+		defer s.embyMu.Unlock()
+		if s.embyPick == nil {
+			s.embyPick = map[string]embyPickEntry{}
+		} else if len(s.embyPick) >= embyPickMaxEntries {
+			// 防随机 itemID 刷爆内存：先清过期项，仍超限则整体重置。
+			for k, e := range s.embyPick {
+				if !now.Before(e.expireAt) {
+					delete(s.embyPick, k)
+				}
+			}
+			if len(s.embyPick) >= embyPickMaxEntries {
+				s.embyPick = make(map[string]embyPickEntry, 128)
+			}
+		}
+		s.embyPick[cacheKey] = embyPickEntry{pickcode: pick, ok: ok, expireAt: now.Add(ttl)}
 	}
+
 	// Emby 没有 GET /Items/{id}（404 找不到文件）；批量查询用 GET /Items?Ids=… 并带 Fields=Path。
-	u := fmt.Sprintf("%s/Items?api_key=%s&Fields=Path&Ids=%s", base, url.QueryEscape(key), url.QueryEscape(itemID))
+	// token 只放 X-Emby-Token 头，不拼进 URL query，避免泄漏进访问日志。
+	q := url.Values{}
+	q.Set("Ids", itemID)
+	q.Set("Fields", "Path")
+	u := base + "/Items?" + q.Encode()
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, http.MethodGet, u, nil)
 	if err != nil {
+		store("", false)
 		return "", false
 	}
+	req.Header.Set("X-Emby-Token", token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
+		store("", false)
 		return "", false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		store("", false)
 		return "", false
 	}
 	var body struct {
@@ -302,25 +384,24 @@ func (s *Server) embyPickcode(ctx context.Context, itemID string) (string, bool)
 		} `json:"Items"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		store("", false)
 		return "", false
 	}
 	if len(body.Items) == 0 {
+		store("", false)
 		return "", false
 	}
 	rel, ok := s.strmRelFromEmbyPath(body.Items[0].Path)
 	if !ok {
+		store("", false)
 		return "", false
 	}
 	m, err := s.st.GetMediaItemByStrmRelPath(ctx, rel)
 	if err != nil || m.P115Pickcode == "" {
+		store("", false)
 		return "", false
 	}
-	s.embyMu.Lock()
-	if s.embyPick == nil {
-		s.embyPick = map[string]embyPickEntry{}
-	}
-	s.embyPick[itemID] = embyPickEntry{pickcode: m.P115Pickcode, expireAt: time.Now().Add(embyPickTTL)}
-	s.embyMu.Unlock()
+	store(m.P115Pickcode, true)
 	return m.P115Pickcode, true
 }
 
