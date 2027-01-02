@@ -15,7 +15,7 @@ func ValidateRuleSet(rs RuleSet) error {
 			return fmt.Errorf("organize: 规则 #%d（%s）缺少 target", i+1, r.Name)
 		}
 		c := r.When
-		if len(c.Language) == 0 && len(c.Country) == 0 && len(c.Genre) == 0 && c.YearFrom == 0 && c.YearTo == 0 {
+		if len(c.Kind) == 0 && len(c.Language) == 0 && len(c.Country) == 0 && len(c.Genre) == 0 && c.YearFrom == 0 && c.YearTo == 0 {
 			return fmt.Errorf("organize: 规则 #%d（%s）条件为空，会命中全部条目", i+1, r.Name)
 		}
 		if c.YearFrom > 0 && c.YearTo > 0 && c.YearFrom > c.YearTo {
