@@ -97,7 +97,7 @@ func TestProbeLoopRaiseResolveAndNoSignal(t *testing.T) {
 		}},
 	}, LoopConfig{})
 
-	// 失败 → 落 probe_record + Raise 告警（去重键固定）。
+	// 首次失败（默认阈值 2）：落 probe_record + fails=1，但不 Raise 告警（V-5e 防抖）。
 	results := l.RunOnce(t.Context())
 	if results[0].Result != ResultFailed || results[0].Target != "svc" || results[0].Kind != KindAlive {
 		t.Fatalf("result[0]=%+v", results[0])
@@ -105,6 +105,14 @@ func TestProbeLoopRaiseResolveAndNoSignal(t *testing.T) {
 	if results[1].Result != ResultNoSignal {
 		t.Fatalf("result[1]=%+v", results[1])
 	}
+	if _, err := st.GetAlertState(t.Context(), "probe:svc"); err == nil {
+		t.Fatalf("首次失败不应立即告警（默认连续 2 次才告）")
+	}
+	if l.fails["svc"] != 1 {
+		t.Errorf("fails=%d want 1", l.fails["svc"])
+	}
+	// 第二次连续失败（fails=2）→ Raise 告警（去重键固定）。
+	l.RunOnce(t.Context())
 	a, err := st.GetAlertState(t.Context(), "probe:svc")
 	if err != nil {
 		t.Fatalf("expected open alert for svc: %v", err)
@@ -120,22 +128,22 @@ func TestProbeLoopRaiseResolveAndNoSignal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recs) != 2 {
-		t.Fatalf("probe records=%d", len(recs))
+	if len(recs) != 4 {
+		t.Fatalf("probe records=%d want 4 (2 rounds x 2 targets)", len(recs))
 	}
 	// 连续失败写入次数累加，去重仍只有一条 open 告警。
 	l.RunOnce(t.Context())
 	if a2, _ := st.GetAlertState(t.Context(), "probe:svc"); a2.State != "open" {
 		t.Errorf("alert state after repeat=%s", a2.State)
 	}
-	if l.fails["svc"] != 2 {
-		t.Errorf("fails=%d want 2", l.fails["svc"])
+	if l.fails["svc"] != 3 {
+		t.Errorf("fails=%d want 3", l.fails["svc"])
 	}
 
 	// no_signal 不清零失败计数（无法确认恢复）。
 	noSignal = true
 	l.RunOnce(t.Context())
-	if l.fails["svc"] != 2 {
+	if l.fails["svc"] != 3 {
 		t.Errorf("no_signal must not reset fails, got %d", l.fails["svc"])
 	}
 
@@ -236,8 +244,12 @@ func TestProbeLoopCustomAlertKey(t *testing.T) {
 		}},
 	}, LoopConfig{})
 	l.RunOnce(t.Context())
+	if _, err := st.GetAlertState(t.Context(), "cross_validate:tmdb"); err == nil {
+		t.Fatal("首次失败不应告警（默认阈值 2）")
+	}
+	l.RunOnce(t.Context())
 	if _, err := st.GetAlertState(t.Context(), "cross_validate:tmdb"); err != nil {
-		t.Fatalf("expected alert under custom key: %v", err)
+		t.Fatalf("expected alert under custom key after 2 consecutive failures: %v", err)
 	}
 }
 

@@ -1613,7 +1613,17 @@ func verifyBR7(ctx context.Context, st *store.Store, v *verifier) {
 	}
 	results := loop.RunOnce(ctx)
 	alerts, _ := st.ListAlertStates(ctx, "")
-	var failOpen, noSignalOpen bool
+	var failOpen bool
+	for _, a := range alerts {
+		if a.DedupeKey == "probe:verify_loop_deep_fail" && a.State == "open" {
+			failOpen = true
+		}
+	}
+	firstFailOpen := failOpen
+	// V-5e 防抖：默认连续 2 次失败才 Raise，所以再跑一轮才会告警。
+	results = loop.RunOnce(ctx)
+	alerts, _ = st.ListAlertStates(ctx, "")
+	var noSignalOpen bool
 	for _, a := range alerts {
 		switch a.DedupeKey {
 		case "probe:verify_loop_deep_fail":
@@ -1623,8 +1633,11 @@ func verifyBR7(ctx context.Context, st *store.Store, v *verifier) {
 		}
 	}
 	v.check("BR-7", "巡检器按 kind 调度并执行全部探测项",
-		len(results) == 3 && atomic.LoadInt32(&aliveRuns) == 1 && atomic.LoadInt32(&failRuns) == 1 && atomic.LoadInt32(&noSignalRuns) == 1,
+		len(results) == 3 && atomic.LoadInt32(&aliveRuns) == 2 && atomic.LoadInt32(&failRuns) == 2 && atomic.LoadInt32(&noSignalRuns) == 2,
 		fmt.Sprintf("results=%d alive=%d fail=%d no_signal=%d", len(results), aliveRuns, failRuns, noSignalRuns))
+	v.check("BR-7", "探测连续失败达 2 次才告警（V-5e 防抖）",
+		!firstFailOpen && failOpen,
+		fmt.Sprintf("first_open=%v after_second_open=%v", firstFailOpen, failOpen))
 	v.check("BR-7", "探测失败落告警、no_signal 不告警且不算失败",
 		failOpen && !noSignalOpen,
 		fmt.Sprintf("fail_open=%v no_signal_open=%v", failOpen, noSignalOpen))
@@ -1779,7 +1792,7 @@ func verifyBR7(ctx context.Context, st *store.Store, v *verifier) {
 		defer p115St.Close()
 		_ = p115St.Migrate(ctx)
 		pmgr := health.NewManager(p115St, nil)
-		runP115 := func(cookie string) (health.ProbeResult, bool) {
+		runP115 := func(cookie string, rounds int) (health.ProbeResult, bool) {
 			cfg115 := config.Default()
 			cfg115.Data.Dir = p115Dir
 			cfg115.Netdisk.P115Cookie = cookie
@@ -1788,20 +1801,25 @@ func verifyBR7(ctx context.Context, st *store.Store, v *verifier) {
 			if !found {
 				return health.ProbeResult{}, false
 			}
-			out := health.NewProbeLoop(pmgr, []health.ProbeSpec{spec}, health.LoopConfig{}).RunOnce(ctx)
+			loop115 := health.NewProbeLoop(pmgr, []health.ProbeSpec{spec}, health.LoopConfig{})
+			var out []health.ProbeResult
+			for i := 0; i < rounds; i++ {
+				out = loop115.RunOnce(ctx)
+			}
 			if len(out) != 1 {
 				return health.ProbeResult{}, false
 			}
 			return out[0], true
 		}
 
-		noSig, okNoSig := runP115("")
+		noSig, okNoSig := runP115("", 1)
 		_, noSigAlertErr := p115St.GetAlertState(ctx, "probe:p115")
 		v.check("BR-7", "115 探测缺凭据标 no_signal 且不告警",
 			okNoSig && noSig.Result == health.ResultNoSignal && strings.Contains(noSig.Detail, "未绑定 115 凭据") && noSigAlertErr != nil,
 			fmt.Sprintf("ok=%v result=%s detail=%q alert_err=%v", okNoSig, noSig.Result, noSig.Detail, noSigAlertErr))
 
-		failRes, okFail := runP115("UID=bad; CID=c; SEID=s; KID=k")
+		// V-5e 防抖：连续 2 次失败才告警（默认 fail_alert_threshold=2），所以同一个 loop 跑 2 轮。
+		failRes, okFail := runP115("UID=bad; CID=c; SEID=s; KID=k", 2)
 		failAlert, failAlertErr := p115St.GetAlertState(ctx, "probe:p115")
 		v.check("BR-7", "115 探测凭据失效标 failed 并落 warning 告警",
 			okFail && failRes.Result == health.ResultFailed && strings.Contains(failRes.Detail, "115 Cookie 无效") &&
@@ -1811,7 +1829,7 @@ func verifyBR7(ctx context.Context, st *store.Store, v *verifier) {
 		p115BodyMu.Lock()
 		p115Body = `{"state":0,"error":"","check_ssd":true,"data":{"user_id":594267360}}`
 		p115BodyMu.Unlock()
-		okRes, okRecover := runP115("UID=good; CID=c; SEID=s; KID=k")
+		okRes, okRecover := runP115("UID=good; CID=c; SEID=s; KID=k", 1)
 		recoveredAlert, recoveredErr := p115St.GetAlertState(ctx, "probe:p115")
 		v.check("BR-7", "115 探测恢复有效标 ok 并解除告警",
 			okRecover && okRes.Result == health.ResultOK && recoveredErr == nil && recoveredAlert.State == "resolved",

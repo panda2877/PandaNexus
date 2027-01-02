@@ -420,12 +420,16 @@ func TestP115ProbeAlertRaiseResolveClosure(t *testing.T) {
 		t.Fatalf("no_signal 不应落告警")
 	}
 
-	// 凭据失效 → failed + warning 告警 open。
+	// 凭据失效 → 连续 2 次 failed（V-5e 默认阈值 2）后 warning 告警 open。
 	s.cfg.Netdisk.P115Cookie = "UID=bad; CID=c; SEID=s; KID=k"
 	res = loop.RunOnce(ctx)
 	if res[0].Result != health.ResultFailed {
 		t.Fatalf("invalid cookie results=%+v", res)
 	}
+	if _, err := st.GetAlertState(ctx, "probe:p115"); err == nil {
+		t.Fatalf("首次失败不应立即告警（默认阈值 2）")
+	}
+	res = loop.RunOnce(ctx)
 	a, err := st.GetAlertState(ctx, "probe:p115")
 	if err != nil || a.State != "open" || a.Level != health.LevelWarning {
 		t.Fatalf("失效应 open/warning: %+v err=%v", a, err)

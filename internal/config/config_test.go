@@ -262,11 +262,15 @@ func TestSearchHistoryDaysDefaultAndDisable(t *testing.T) {
 	}
 }
 
-// TestHealthRecordRetentionDaysAndProbeTimeoutDefault 覆盖 BR-7 V-5b/V-5c：
-// health.probe_timeout_sec 默认 3；health.record_retention_days 默认 30，显式 0 表示不清理（不被回填），显式其它天数生效。
+// TestHealthRecordRetentionDaysAndProbeTimeoutDefault 覆盖 BR-7 V-5b/V-5c/V-5e：
+// health.probe_timeout_sec 默认 8（V-5e 由 3 回调）；health.fail_alert_threshold 默认 2；
+// health.record_retention_days 默认 30，显式 0 表示不清理（不被回填），显式其它天数生效。
 func TestHealthRecordRetentionDaysAndProbeTimeoutDefault(t *testing.T) {
-	if got := Default().Health.ProbeTimeoutSec; got != 3 {
-		t.Fatalf("default health.probe_timeout_sec = %d want 3", got)
+	if got := Default().Health.ProbeTimeoutSec; got != 8 {
+		t.Fatalf("default health.probe_timeout_sec = %d want 8", got)
+	}
+	if got := Default().Health.FailAlertThreshold; got != 2 {
+		t.Fatalf("default health.fail_alert_threshold = %d want 2", got)
 	}
 	if got := Default().Health.RecordRetentionDays; got != 30 {
 		t.Fatalf("default health.record_retention_days = %d want 30", got)
@@ -284,17 +288,17 @@ func TestHealthRecordRetentionDaysAndProbeTimeoutDefault(t *testing.T) {
 		t.Fatalf("explicit 0 got %d want 0（不清理）", c0.Health.RecordRetentionDays)
 	}
 	p2 := filepath.Join(dir, "config2.yaml")
-	if err := os.WriteFile(p2, []byte("health:\n  record_retention_days: 7\n  probe_timeout_sec: 5\n"), 0o600); err != nil {
+	if err := os.WriteFile(p2, []byte("health:\n  record_retention_days: 7\n  probe_timeout_sec: 5\n  fail_alert_threshold: 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c7, err := Load(p2)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if c7.Health.RecordRetentionDays != 7 || c7.Health.ProbeTimeoutSec != 5 {
-		t.Fatalf("override got retention=%d timeout=%d want 7/5", c7.Health.RecordRetentionDays, c7.Health.ProbeTimeoutSec)
+	if c7.Health.RecordRetentionDays != 7 || c7.Health.ProbeTimeoutSec != 5 || c7.Health.FailAlertThreshold != 1 {
+		t.Fatalf("override got retention=%d timeout=%d fail_alert_threshold=%d want 7/5/1", c7.Health.RecordRetentionDays, c7.Health.ProbeTimeoutSec, c7.Health.FailAlertThreshold)
 	}
-	// 未配置该键时保持默认 30 / 3。
+	// 未配置该键时保持默认 30 / 8 / 2。
 	p3 := filepath.Join(dir, "config3.yaml")
 	if err := os.WriteFile(p3, []byte("server:\n  addr: 127.0.0.1:8080\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -303,8 +307,8 @@ func TestHealthRecordRetentionDaysAndProbeTimeoutDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cDef.Health.RecordRetentionDays != 30 || cDef.Health.ProbeTimeoutSec != 3 {
-		t.Fatalf("unset got retention=%d timeout=%d want 30/3", cDef.Health.RecordRetentionDays, cDef.Health.ProbeTimeoutSec)
+	if cDef.Health.RecordRetentionDays != 30 || cDef.Health.ProbeTimeoutSec != 8 || cDef.Health.FailAlertThreshold != 2 {
+		t.Fatalf("unset got retention=%d timeout=%d fail_alert_threshold=%d want 30/8/2", cDef.Health.RecordRetentionDays, cDef.Health.ProbeTimeoutSec, cDef.Health.FailAlertThreshold)
 	}
 }
 

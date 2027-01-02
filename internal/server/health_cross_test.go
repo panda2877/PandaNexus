@@ -181,9 +181,16 @@ func TestCrossValidateNetdiskLoopRaiseAndResolve(t *testing.T) {
 		t.Error("no_signal should not raise alert cross_validate:quark")
 	}
 
-	// 矛盾 → Raise 到固定去重键。
+	// 矛盾 → 连续 2 次失败（V-5e 防抖默认阈值 2）后 Raise 到固定去重键。
 	s.SeedProbeSnapshot("p115", health.ProbeResult{Target: "p115", Result: health.ResultFailed, Detail: "115 Cookie 无效"})
 	s.SeedProbeSnapshot("quark", health.ProbeResult{Target: "quark", Result: health.ResultFailed, Detail: "HTTP 401"})
+	results = loop.RunOnce(ctx)
+	if len(results) != 2 || results[0].Result != health.ResultFailed || results[1].Result != health.ResultFailed {
+		t.Fatalf("conflict results=%+v", results)
+	}
+	if _, err := st.GetAlertState(ctx, "cross_validate:netdisk_115"); err == nil {
+		t.Error("首次失败不应立即告警（默认阈值 2）")
+	}
 	results = loop.RunOnce(ctx)
 	if len(results) != 2 || results[0].Result != health.ResultFailed || results[1].Result != health.ResultFailed {
 		t.Fatalf("conflict results=%+v", results)

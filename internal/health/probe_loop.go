@@ -27,9 +27,12 @@ type LoopConfig struct {
 	DeepInterval     time.Duration // 默认 10min
 	BackoffBase      time.Duration // 失败退避起始，默认 30s
 	BackoffMax       time.Duration // 失败退避封顶，默认 10min
-	Now              func() time.Time
-	sleep            func(ctx context.Context, d time.Duration) error // 测试注入
-	OnResult         func(ProbeResult)                                // 每轮结果回调（可选）
+	// FailAlertThreshold 是连续失败达到该次数才 Raise 告警（防单次抖动刷告警，V-5e）；<= 0 视为默认 2。
+	// 1 = 首次失败即告警。
+	FailAlertThreshold int
+	Now                func() time.Time
+	sleep              func(ctx context.Context, d time.Duration) error // 测试注入
+	OnResult           func(ProbeResult)                                // 每轮结果回调（可选）
 	// Reporter 是报告落点（BR-11.1：每次巡检输出一份报告，保留探测值/耗时/错误详情/raw）。
 	// nil = 不落报告；由 server/serve 注入 report.Service（接口注入，health 不依赖 server）。
 	Reporter RoundReporter
@@ -173,7 +176,18 @@ func (l *ProbeLoop) RunOnce(ctx context.Context) []ProbeResult {
 	return out
 }
 
+// defaultFailAlertThreshold 是连续失败告警阈值默认值（V-5e：单次抖动不告警）。
+const defaultFailAlertThreshold = 2
+
+func (l *ProbeLoop) failAlertThreshold() int {
+	if l.cfg.FailAlertThreshold > 0 {
+		return l.cfg.FailAlertThreshold
+	}
+	return defaultFailAlertThreshold
+}
+
 // runOne 执行单个探测项：落 probe_record，失败/恢复时 Raise/Resolve 告警（去重键稳定）。
+// 连续失败达 FailAlertThreshold 次才 Raise（默认 2）；恢复 ok 立即 Resolve。
 func (l *ProbeLoop) runOne(ctx context.Context, sp ProbeSpec) ProbeResult {
 	start := l.cfg.Now()
 	var res ProbeResult
@@ -210,8 +224,9 @@ func (l *ProbeLoop) runOne(ctx context.Context, sp ProbeSpec) ProbeResult {
 	case ResultFailed, ResultTimeout:
 		l.mu.Lock()
 		l.fails[sp.Name]++
+		failN := l.fails[sp.Name]
 		l.mu.Unlock()
-		if l.mgr != nil {
+		if l.mgr != nil && failN >= l.failAlertThreshold() {
 			level := LevelWarning
 			if sp.Kind == KindAlive {
 				level = LevelCritical

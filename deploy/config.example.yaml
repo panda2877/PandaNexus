@@ -186,7 +186,8 @@ health:
   deep_interval_sec: 600      # 深探测周期（秒）：直链失效比例、失败任务、待整理滞留、交叉验证
   backoff_base_sec: 30        # 探测失败指数退避起始（秒）
   backoff_max_sec: 600        # 探测失败指数退避封顶（秒）
-  probe_timeout_sec: 3        # 单次探测超时（秒）
+  probe_timeout_sec: 8        # 单次探测超时（秒）；V-5e：3s 对 TMDB 探测偏紧（p99≈2.9s），回到 8s
+  fail_alert_threshold: 2     # 连续失败达 N 次才上报告警（1=首次失败即告）；V-5e 防单次抖动刷告警
   record_retention_days: 30   # probe_record 保留天数，默认 30；<= 0 表示不清理（启动与每日各清理一次）
   invalid_ratio_threshold: 0.01  # 直链失效比例告警阈值（0.01 = 1%）
   failed_task_threshold: 5    # 失败转存任务数告警阈值

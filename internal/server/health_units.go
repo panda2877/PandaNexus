@@ -159,11 +159,12 @@ func (s *Server) prepareHealth() {
 	}
 
 	loopCfg := health.LoopConfig{
-		AliveInterval:    time.Duration(s.cfg.Health.AliveIntervalSec) * time.Second,
-		FunctionInterval: time.Duration(s.cfg.Health.FunctionIntervalSec) * time.Second,
-		DeepInterval:     time.Duration(s.cfg.Health.DeepIntervalSec) * time.Second,
-		BackoffBase:      time.Duration(s.cfg.Health.BackoffBaseSec) * time.Second,
-		BackoffMax:       time.Duration(s.cfg.Health.BackoffMaxSec) * time.Second,
+		AliveInterval:      time.Duration(s.cfg.Health.AliveIntervalSec) * time.Second,
+		FunctionInterval:   time.Duration(s.cfg.Health.FunctionIntervalSec) * time.Second,
+		DeepInterval:       time.Duration(s.cfg.Health.DeepIntervalSec) * time.Second,
+		BackoffBase:        time.Duration(s.cfg.Health.BackoffBaseSec) * time.Second,
+		BackoffMax:         time.Duration(s.cfg.Health.BackoffMaxSec) * time.Second,
+		FailAlertThreshold: s.cfg.Health.FailAlertThreshold,
 		OnResult: func(res health.ProbeResult) {
 			s.healthMu.Lock()
 			if s.healthResults == nil {

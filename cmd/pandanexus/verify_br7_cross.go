@@ -72,9 +72,15 @@ func verifyBR7Cross(ctx context.Context, st *store.Store, v *verifier) {
 	v.check("BR-7", "交叉验证缺凭据（no_signal）不判矛盾也不告警", noSignalOK,
 		fmt.Sprintf("results=%d alert115_err=%v alertQ_err=%v", len(res), err115, errQ))
 
-	// 3) 矛盾（外部失败 × 内部声称正常）→ Raise 到固定去重键。
+	// 3) 矛盾（外部失败 × 内部声称正常）→ 连续 2 次失败（V-5e 防抖默认阈值 2）后 Raise 到固定去重键。
 	srv.SeedProbeSnapshot("p115", health.ProbeResult{Target: "p115", Result: health.ResultFailed, Detail: "115 Cookie 无效"})
 	srv.SeedProbeSnapshot("quark", health.ProbeResult{Target: "quark", Result: health.ResultFailed, Detail: "HTTP 401"})
+	res = loop.RunOnce(ctx)
+	_, e115First := crossSt.GetAlertState(ctx, "cross_validate:netdisk_115")
+	_, eQFirst := crossSt.GetAlertState(ctx, "cross_validate:quark")
+	v.check("BR-7", "交叉验证首次失败不告警（V-5e 连续失败阈值 2）",
+		len(res) == 2 && e115First != nil && eQFirst != nil,
+		fmt.Sprintf("results=%d alert115_err=%v alertQ_err=%v", len(res), e115First, eQFirst))
 	res = loop.RunOnce(ctx)
 	a115, e115 := crossSt.GetAlertState(ctx, "cross_validate:netdisk_115")
 	aQ, eQ := crossSt.GetAlertState(ctx, "cross_validate:quark")
@@ -108,11 +114,12 @@ func verifyBR7Cross(ctx context.Context, st *store.Store, v *verifier) {
 	v.check("BR-7", "交叉验证一致时探测 ok 并 Resolve 去重键告警", consistentOK,
 		fmt.Sprintf("p115=%s(%s) quark=%s(%s)", res[0].Result, a115.State, res[1].Result, aQ.State))
 
-	// 5) 反向矛盾（外部正常 × 内部异常）：账号风控冷却未过期 → 判矛盾并 Raise。
+	// 5) 反向矛盾（外部正常 × 内部异常）：账号风控冷却未过期 → 连续 2 次失败后判矛盾并 Raise。
 	if err := crossSt.SetAccountCooldown(ctx, "p115", 1, time.Now().Add(time.Hour)); err != nil {
 		v.check("BR-7", "交叉验证写入 115 风控冷却", false, err.Error())
 		return
 	}
+	res = loop.RunOnce(ctx)
 	res = loop.RunOnce(ctx)
 	a115, e115 = crossSt.GetAlertState(ctx, "cross_validate:netdisk_115")
 	reverseOK := len(res) == 2 &&
