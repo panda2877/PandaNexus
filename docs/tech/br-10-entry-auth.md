@@ -45,7 +45,7 @@
 |---|---|---|
 | `/` 前端 | 中枢 | 未登录跳登录页 |
 | `/api/*` | 中枢 | 会话 cookie；无会话返回 401 |
-| `/emby/*` | **Emby 自己** | 入口层放行，原样转发（含 `X-Emby-*` 等头），不改鉴权 |
+| `/emby/*` | **Emby 自己** | 入口层原样转发（含 `X-Emby-*` 等头），不改鉴权。**例外**：直链 302 拦截（`tryEmbyDirectPlay`）必须先提取请求方用户 token（`X-Emby-Token` / `Authorization: MediaBrowser Token="..."` / `api_key`），用该用户 token 调 Emby `/Items` 校验可见性后才发 `/play/<pickcode>` 302；无 token/无效 token 一律不拦截、透传给上游 Emby 自行返回 401/403。缓存 key 绑定 token 指纹（sha256），正缓存 5 分钟、负缓存 30 秒 |
 | `/play/{pickcode}` | 无（公开） | 302 换链端点，供播放器按当次 UA 取链（BR-5 方案 1+2） |
 | `/healthz`、`/api/v1/health`、`/login`、`/setup`、`/logout` | 公开 | 探活、登录页、首次建号、退出 |
 
@@ -55,8 +55,8 @@
 ### 4. 登录与防爆破（BR-10.7）
 
 - 单账号 + 密码，登录成功发会话 cookie；可选 TOTP 二次验证（**当前未实现，未纳入本轮落地**）。
-- 失败限速：同 IP / 同账号失败次数超阈值后指数退避 + 临时锁定。
-- 所有登录尝试记 `login_log`（时间、来源 IP、结果、UA）。
+- 失败限速：同 IP / 同账号真实密码错误次数超阈值后指数退避 + 临时锁定。
+- 所有登录尝试记 `login_log`（时间、来源 IP、结果、UA、锁定拒绝标记 `locked`）；`locked=1`（锁定期被拒绝、未校验口令）的记录不参与 `CountRecentLoginFailures` 与 `LatestLoginFailureAt` 计算，攻击者持续发请求不会延长锁定期或推高退避档位，原始锁定期满后合法用户可用正确密码登录。
 
 ### 5. 公网暴露面（决策：只开中枢入口一个口）
 

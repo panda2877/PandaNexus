@@ -48,8 +48,8 @@
 | 中枢登录账号 | 唯一的用户名 + 口令；首次访问 `/login` 且尚无账号时自动显示 `/setup` 建号（用户名必填，口令 ≥8 位） |
 | 会话 | Cookie `pn_session`（HttpOnly、SameSite=Lax），有效期 7 天 |
 | 播放端用户 | Emby 自己的用户（线上示例名 `panda`）；`/emby/*` 路径由 Emby 自己认证，中枢不覆盖 |
-| 未登录行为 | 页面请求 303 → `/login`；`/api/v1/*` 返回 401；`/healthz`、`/api/v1/health`、`/play/{pickcode}`、`/emby/*` 公开 |
-| 登录保护 | 同账号 / 同 IP 15 分钟窗口失败 ≥5 次触发锁定，按 `窗口 × 2^(fails-5)` 指数退避，封顶 24h；所有尝试写入 `login_log` |
+| 未登录行为 | 页面请求 303 → `/login`；`/api/v1/*` 返回 401；`/healthz`、`/api/v1/health`、`/play/{pickcode}` 公开；`/emby/*` 透传给 Emby 认证，其中直链拉流拦截（`/emby/Videos/{id}/stream` 等返回 `/play/` 302 的路径）必须携带有效 Emby 用户 token（`X-Emby-Token` / `Authorization: MediaBrowser Token=` / `api_key`），无 token 或无效 token 不拦截、由上游 Emby 返回 401/403 |
+| 登录保护 | 同账号 / 同 IP 15 分钟窗口**真实密码错误** ≥5 次触发锁定，按 `窗口 × 2^(fails-5)` 指数退避，封顶 24h；所有尝试写入 `login_log`（`locked=1` 标记锁定期拒绝记录，不计入失败次数、不刷新锁定起点，防止持续请求无限续期锁定） |
 
 > 原型要求：登录页需要能表达「首次设置」与「正常登录」两种状态；错误提示要能表达「用户名或口令错误」「已锁定，稍后再试」两类。
 

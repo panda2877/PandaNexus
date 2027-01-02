@@ -173,7 +173,7 @@ docs/                 # 需求/技术/设计/交付
 | | `app_setting` | 运行时设置（如 p115 目录选择的槽位值、开关等） |
 | **认证** | `account` | 唯一账号：用户名、口令哈希（Argon2/bcrypt 之类，见 auth 包）、创建时间 |
 | | `session` | 登录会话（token 哈希、过期 7 天、UA/IP） |
-| | `login_log` | 登录尝试日志（用户名、IP、成功/失败、时间、锁定记录） |
+| | `login_log` | 登录尝试日志（用户名、IP、成功/失败、`locked` 是否锁定期拒绝记录、时间） |
 | **迁移** | `migration_run` / `migration_check` | 迁移执行记录 / 校验（如 emby-progress 保留率、path-check 失配数） |
 
 ### 3.2 关键状态机（对应需求 §8）
@@ -200,7 +200,8 @@ docs/                 # 需求/技术/设计/交付
 ### 4.2 登录、会话与限速
 
 - 首次：无账号时 `/login` 渲染「首次设置」（也可直接访问 `/setup`），`POST /setup` 创建唯一账号（用户名 + 口令 ≥8）。
-- 登录：`POST /login` 校验口令；失败写 `login_log`；同账号/同 IP 15 分钟窗口失败 ≥5 次 → 锁定，按 `窗口 × 2^(fails-5)` 指数退避（封顶 24h）；成功签发 `session`。
+- 登录：`POST /login` 校验口令；失败写 `login_log`；同账号/同 IP 15 分钟窗口真实密码错误（`locked=0`）≥5 次 → 锁定，按 `窗口 × 2^(fails-5)` 指数退避（封顶 24h）；锁定期内拒绝的尝试写 `locked=1` 且不计数、不刷新锁定起点；成功签发 `session`。
+- `/emby/*` 直链 302 拦截（`internal/server/emby_play.go`）：先取调用方用户 token（`X-Emby-Token` / `Authorization: MediaBrowser Token="..."` / `api_key`），再以 `X-Emby-Token` 头携带该用户 token 查 Emby `/Items?Ids=…&Fields=Path` 验证 item 可见性并反查本库 `media_item`，命中才 302 到 `/play/<pickcode>`；无 token/无效 token/不可见返回 false 交由上游 Emby 处理（401/403）。缓存按 token 指纹隔离，正 5 分钟 / 负 30 秒，全字段读写均在互斥锁内。
 - 退出：`POST /logout` 清会话。
 
 ### 4.3 REST API 清单（`/api/v1`，JSON）
