@@ -7,3 +7,10 @@
 # 真实配置（只提交 example）
 /config.yaml
 .DS_Store
+# 本地测试方案/报告与实测截图证据（仅本地留存，不入库）
+/docs/tech/test-plan-egolite.md
+/docs/tech/test-report-egolite-local.md
+/docs/design/style-proposal/screenshots/library-link-ops-*.png
+/docs/design/style-proposal/screenshots/search-v3-*.png
+/docs/design/style-proposal/screenshots/search-v4-*.png
+/docs/design/style-proposal/screenshots/search-v5-*.png
