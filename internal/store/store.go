@@ -167,6 +167,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 		{"upstream_notice", "adopted_kind", "ALTER TABLE upstream_notice ADD COLUMN adopted_kind TEXT NOT NULL DEFAULT ''"},
 		{"upstream_notice", "adopted_url", "ALTER TABLE upstream_notice ADD COLUMN adopted_url TEXT NOT NULL DEFAULT ''"},
 		{"upstream_notice", "adopted_at", "ALTER TABLE upstream_notice ADD COLUMN adopted_at TEXT NOT NULL DEFAULT ''"},
+		// BR-10.7：锁定期间被拒绝的尝试标记 locked=1，不参与失败计数与锁定起点计算。
+		{"login_log", "locked", "ALTER TABLE login_log ADD COLUMN locked INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, a := range additions {
 		has, err := s.hasColumn(ctx, a.table, a.col)

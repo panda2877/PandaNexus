@@ -430,6 +430,7 @@ CREATE TABLE IF NOT EXISTS login_log (
     ip         TEXT    NOT NULL DEFAULT '',
     ua         TEXT    NOT NULL DEFAULT '',
     ok         INTEGER NOT NULL DEFAULT 0,
+    locked     INTEGER NOT NULL DEFAULT 0,
     created_at TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_login_log_time ON login_log(ip, created_at);

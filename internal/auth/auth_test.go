@@ -98,7 +98,8 @@ func TestAuthenticateExponentialBackoff(t *testing.T) {
 		t.Fatalf("backoff locked err=%v", err)
 	}
 
-	// 上一步被拒也计为一次失败（fails=5 → 60 分钟档）；61 分钟后应放行。
+	// 上一步锁定拒绝记 locked=1，不增加真实失败次数（仍为 fails=4 → 30 分钟档）；
+	// 距第 4 次真实失败已过去 81 分钟（>30 分钟），正确口令可登录。
 	now = now.Add(61 * time.Minute)
 	tok, err := svc.Authenticate(ctx, "panda", "Password123", "10.0.0.1", "ua")
 	if err != nil || tok == "" {

@@ -107,19 +107,20 @@ func (s *Service) HasAccount(ctx context.Context) bool {
 
 // Authenticate 校验口令，成功创建会话并记登录日志；失败限速（BR-10.7）。
 //
-// 限速口径：同 IP 或同账号在 LockWindow 内的失败次数达到 MaxFails 后进入临时锁定；
-// 超过阈值后每次继续失败按失败次数指数退避（LockWindow × 2^(fails-MaxFails)，封顶 LockMax），
-// 锁定起点为最近一次失败时间。所有尝试（含被锁定拒绝的尝试）都记 login_log。
+// 限速口径：同 IP 或同账号在 LockWindow 内的真实密码错误次数达到 MaxFails 后进入临时锁定；
+// 锁定期满后再次真实失败按失败次数指数退避（LockWindow × 2^(fails-MaxFails)，封顶 LockMax），
+// 锁定起点为最近一次真实密码错误时间。锁定期内被拒绝的尝试记 locked=1 日志，
+// 不计入失败次数、不刷新锁定起点，防止攻击者持续续期锁定。
 func (s *Service) Authenticate(ctx context.Context, username, password, ip, ua string) (string, error) {
 	now := s.cfg.Now()
-	logAttempt := func(ok bool) {
+	logAttempt := func(ok, locked bool) {
 		_ = s.st.InsertLoginLog(ctx, store.LoginLog{
-			Username: username, IP: ip, UA: ua, OK: ok,
+			Username: username, IP: ip, UA: ua, OK: ok, Locked: locked && !ok,
 			CreatedAt: now.UTC().Format(time.RFC3339Nano),
 		})
 	}
 	// 退避统计窗口取 LockMax（默认 24h），保证超过 LockWindow 的连续失败仍能逐级延长锁定；
-	// 是否仍处于锁定期由「最近一次失败时间 + 当前档位锁定时长」决定。
+	// 是否仍处于锁定期由「最近一次真实密码错误时间 + 当前档位锁定时长」决定。
 	window := s.cfg.LockMax
 	if window < s.cfg.LockWindow {
 		window = s.cfg.LockWindow
@@ -130,14 +131,14 @@ func (s *Service) Authenticate(ctx context.Context, username, password, ip, ua s
 		last, ok, err := s.st.LatestLoginFailureAt(ctx, username, ip)
 		if err != nil || ok {
 			if err != nil || !ok || now.Sub(last) < lockDur {
-				logAttempt(false)
+				logAttempt(false, true)
 				return "", ErrTooManyAttempts
 			}
 		}
 	}
 	acc, err := s.st.GetAccount(ctx, username)
 	if err != nil {
-		logAttempt(false)
+		logAttempt(false, false)
 		return "", ErrInvalidCredentials
 	}
 	hash, _, err := HashPassword(password, acc.PWSalt)
@@ -145,14 +146,14 @@ func (s *Service) Authenticate(ctx context.Context, username, password, ip, ua s
 		return "", err
 	}
 	if subtle.ConstantTimeCompare([]byte(hash), []byte(acc.PWHash)) != 1 {
-		logAttempt(false)
+		logAttempt(false, false)
 		return "", ErrInvalidCredentials
 	}
 	token, err := randomToken(32)
 	if err != nil {
 		return "", err
 	}
-	logAttempt(true)
+	logAttempt(true, false)
 	if err := s.st.CreateSession(ctx, store.Session{
 		Token: token, Username: username,
 		ExpiresAt: now.Add(s.cfg.SessionTTL).UTC().Format(time.RFC3339),

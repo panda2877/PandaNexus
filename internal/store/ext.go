@@ -1277,6 +1277,7 @@ type LoginLog struct {
 	IP        string
 	UA        string
 	OK        bool
+	Locked    bool // true 表示因处于锁定期被拒绝，未真实校验密码
 	CreatedAt string
 }
 
@@ -1285,30 +1286,34 @@ func (s *Store) InsertLoginLog(ctx context.Context, l LoginLog) error {
 	if l.OK {
 		ok = 1
 	}
+	locked := 0
+	if l.Locked && !l.OK {
+		locked = 1
+	}
 	createdAt := l.CreatedAt
 	if createdAt == "" {
 		createdAt = nowRFC()
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO login_log (username, ip, ua, ok, created_at) VALUES (?, ?, ?, ?, ?)`,
-		l.Username, l.IP, l.UA, ok, createdAt)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO login_log (username, ip, ua, ok, locked, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		l.Username, l.IP, l.UA, ok, locked, createdAt)
 	return err
 }
 
-// CountRecentLoginFailures 统计某 IP 或账号在窗口内的失败次数（限速依据）。
+// CountRecentLoginFailures 统计某 IP 或账号在窗口内真实密码错误的次数（限速依据，不含锁定期拒绝记录）。
 func (s *Store) CountRecentLoginFailures(ctx context.Context, username, ip string, since time.Time) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM login_log WHERE ok = 0 AND created_at >= ? AND (username = ? OR ip = ?)`,
+SELECT COUNT(*) FROM login_log WHERE ok = 0 AND locked = 0 AND created_at >= ? AND (username = ? OR ip = ?)`,
 		since.UTC().Format(time.RFC3339Nano), username, ip).Scan(&n)
 	return n, err
 }
 
-// LatestLoginFailureAt 返回某 IP 或账号最近一次登录失败时间（指数退避锁定起点）。
+// LatestLoginFailureAt 返回某 IP 或账号最近一次真实密码错误时间（指数退避锁定起点，不含锁定期拒绝记录）。
 func (s *Store) LatestLoginFailureAt(ctx context.Context, username, ip string) (time.Time, bool, error) {
 	var ts string
 	// 按自增 id 取最近一条，避免 RFC3339 有无小数秒混用时的字典序歧义。
 	err := s.db.QueryRowContext(ctx, `
-SELECT created_at FROM login_log WHERE ok = 0 AND (username = ? OR ip = ?) ORDER BY id DESC LIMIT 1`,
+SELECT created_at FROM login_log WHERE ok = 0 AND locked = 0 AND (username = ? OR ip = ?) ORDER BY id DESC LIMIT 1`,
 		username, ip).Scan(&ts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, false, nil
@@ -1332,7 +1337,7 @@ func (s *Store) ListLoginLogs(ctx context.Context, limit int) ([]LoginLog, error
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, username, ip, ua, ok, created_at FROM login_log ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, username, ip, ua, ok, locked, created_at FROM login_log ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1340,11 +1345,12 @@ func (s *Store) ListLoginLogs(ctx context.Context, limit int) ([]LoginLog, error
 	var out []LoginLog
 	for rows.Next() {
 		var l LoginLog
-		var ok int
-		if err := rows.Scan(&l.ID, &l.Username, &l.IP, &l.UA, &ok, &l.CreatedAt); err != nil {
+		var ok, locked int
+		if err := rows.Scan(&l.ID, &l.Username, &l.IP, &l.UA, &ok, &locked, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		l.OK = ok != 0
+		l.Locked = locked != 0
 		out = append(out, l)
 	}
 	return out, rows.Err()
