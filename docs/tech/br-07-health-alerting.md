@@ -146,7 +146,7 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 - **已部署并真机验收（commit `ef5e64a`，2026-12-30，xibei16g）**：重启后日志出现「健康周期巡检已启用（alive=60s function=300s deep=600s backoff=30s..600s）」；`probe_record` 12 个目标全部落库且均 ok——`central`/`proxy`(127.0.0.1:7890)/`emby`(8096)/`mihomo`(9090) 每 60s 一条、`tmdb`(669ms)/`p115`/`quark`/`emby_api` 走 function 周期、`invalid_ratio`（失效 0.00%，已检测 182 条）/`transfer_failed`（0 条）/`organize_backlog`（无滞留）/`cross_validate_tmdb` 走 deep 周期；`alert_state` 仍只有三条已 resolved 的 INV-1/2/3，**无新增误报**；`/healthz`=ok、`/api/v1/health` db=ok、`/api/v1/health/units` 匿名 401、`/health` 匿名 303→`/login`，公网入口同路径均正常。
 
 - **代理可达性判定不读 Clash API**：直接用 TMDB 实际请求是否成功判断（更贴近业务真实，也不耦合代理面板 API）。
-- 失败指数退避：**已落默认值（2026-12-31）**——`backoff_base_sec`=30 起 ×2、`backoff_max_sec`=600、`probe_timeout_sec`=3（V-5c 由 8→3）；**实测结论（V-5，2026-12-30）：默认值保持不动**（loadavg 0.05、进程 CPU 0.19% 单核、RSS 38.3MB，调大 alive 无收益），已经实测关闭。
+- 失败指数退避：**已落默认值（2026-12-31）**——`backoff_base_sec`=30 起 ×2、`backoff_max_sec`=600、`probe_timeout_sec`=3（V-5c 由 8→3）；**实测结论（V-5，2026-12-30 + 24h 观察）：默认 60/300/600 保持不动**（24h：loadavg 1m mean 0.13、进程 CPU mean 0.38%、RSS mean 40MiB，调大 alive 无收益）；但 24h 观察发现 tmdb 探测失败率 11.6~15.6%（见 V-5e），3s 超时对该项偏紧。
 - 覆盖静默故障（BR-7.5）：
   - 刮削出口不可达 → 接 BR-4 的 `suspended_network` 事件
   - 115 限流信号 → 接 BR-2 的 `rate_limited` 状态
@@ -235,4 +235,10 @@ CLI：`pandanexus notify test`（发测试消息）/ `pandanexus notify bots`（
 3. **V-5c 单次探测超时 8s 偏长 ✅ 已落地**：`health.probe_timeout_sec` 默认 8→3（`proxy.probe_timeout_sec` 仍为 8，不混淆）。
 4. **V-5d 快速连续重启的启动瞬间 ✅ 已落地（2026-12-31，主干 `f581dc6`）**：`PRAGMA journal_mode=WAL` 报 `database is locked (5)`（16:34、18:05 各 1 次）。根因：pragma 顺序里 `journal_mode` 在 `busy_timeout` 之前，且 SQLite 切 journal_mode 不走 busy handler（先设 busy_timeout 也仍立刻 SQLITE_BUSY）。修法：`internal/store/store.go` 将 `PRAGMA busy_timeout=5000` 前置 + `execPragmaWith` 仅对 SQLITE_BUSY/SQLITE_LOCKED 短重试（总窗口 5s、间隔 100ms 起 ×2 封顶 500ms，支持 ctx 取消，耗尽后保留 `store: pragma %q` 前缀），`Open` 签名不变；测试 `internal/store/store_open_test.go`（持写锁等释放后成功 / 窗口耗尽报错 / 非锁不重试 / pragma 顺序）；`deploy/README.md` 补重启后 `sleep 2` + `is-active`/`/healthz` 确认提示。
 
-**待补 24h 观察**（现有数据仅覆盖 12-30 10:24Z 起 ~3.3h；服务当日重启 12 次、journal 仅保留 56M）：跨夜间窗口（02:00–08:00 转存+刮削全速）宿主负载与巡检耗时、周期漂移/漏轮、DB/WAL 增长曲线、告警抖动频率。**采样器已启动（2026-12-30T13:56Z）**：`deploy/load-sample.sh`（每 60s 一行，1440 次=24h，只读：load/pid/rss/cpu/mem_available/db_bytes/wal_bytes/probe_rows）在 xibei16g 后台运行，日志 `/tmp/pnx-load-24h.log`；分析用 `deploy/load-sample-report.py`（按小时聚合 probe_record 延迟/失败、alert_state 开合、采样峰值）。
+**24h 观察结果（2026-12-30T13:56Z → 2026-12-31T13:55Z，1440/1440 样本，采样器已正常结束）**：
+- **宿主/进程**：loadavg 1m mean 0.13 / p95 0.37 / max 1.81；夜间窗口（02:00–08:00 CST）load1 mean 0.06 / max 0.67；中枢 RSS mean 40.1MiB / p95 50.7MiB / max 54MiB；%CPU mean 0.38% / p95 0.70%（单样本峰值 69.2%）；MemAvailable min 12.91GiB。采样间隔中位 60.0s、最大 61s、>90s 缺口 0 次。
+- **存储增长**：DB 5.60→14.93MiB（+9.33MiB/24h，其后由 30 天保留期抵扣）；WAL mean 3.97MiB / max 7.2MiB；probe_record 1488→9874 行（+8386/天 ≈ 5.83 行/分），30 天保留期下稳态 ~25 万行。
+- **巡检自身**：alive 4×1450 全 ok；emby_api 304/304 ok；organize_backlog / transfer_failed / invalid_ratio 160/160 ok；exposure 148 次中 9 次 failed（均为对 `127.0.0.1:8080/healthz` connect refused，集中在中枢重启/部署窗口）。
+- **新发现（V-5e，待决策）**：`tmdb` 功能探测失败率 **11.6%（35/301，采样窗口）~15.6%（最近 24h 60/385）**，失败全为 `elapsed≈3001–3003ms: context deadline exceeded`；ok 延迟 p50 0.82s / p95 2.31s / p99 2.89s，**紧贴 3s 超时**。按 probe_record 推导近 48h `probe:tmdb` 开合 **68 次**（`cross_validate_tmdb` 39 次），均为「单次失败就开 5 分钟」。疑因 V-5c 把 `health.probe_timeout_sec` 8→3 偏紧 + TMDB 经代理偶发尖刺；告警通道一旦启用会刷屏。待定方案：① 该值调回 5–8s；或 ② 连续 2 次失败才 Raise。
+
+**采样器与报告**：`deploy/load-sample.sh`（每 60s 一行，1440 次=24h，只读：load/pid/rss/cpu/mem_available/db_bytes/wal_bytes/probe_rows）在 xibei16g 后台运行，日志 `/tmp/pnx-load-24h.log`；分析用 `deploy/load-sample-report.py`（按小时聚合 probe_record 延迟/失败、alert_state 开合、采样峰值）。
